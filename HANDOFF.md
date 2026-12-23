@@ -12,10 +12,12 @@ Name: `oxicaster` (Rust-Oxid + Caster), am 2026-12-23 frei auf crates.io und im 
 
 ## Offene Entscheidungen für Felix
 
-1. **Protokoll-Basis:** `openstentor-protocol` nutzen (Empfehlung: rund 800 Zeilen, kein I/O; nicht auf crates.io, also Git-Abhängigkeit mit festem Commit) oder selbst schreiben.
-2. **Lizenz** von oxicaster. `openstentor-protocol` ist MPL-2.0: Änderungen an dessen Dateien müssen bei Weitergabe offengelegt werden, der eigene Code nicht.
+1. **Protokoll-Basis:** `openstentor-protocol` nutzen (Empfehlung: rund 800 Zeilen, kein I/O; nicht auf crates.io, also Git-Abhängigkeit mit festem Commit) oder selbst schreiben. Es ist MPL-2.0: Änderungen an dessen Dateien müssen bei Weitergabe offengelegt werden, der eigene Code nicht.
 
-Entschieden am 2026-12-23: GUI-Toolkit ist `gpui`, dazu `gpui_remote` für die Headless-Prüfung.
+Entschieden am 2026-12-23:
+
+- GUI-Toolkit ist `gpui`, dazu `gpui_remote` für die Headless-Prüfung.
+- Lizenz ist `MIT OR Apache-2.0`.
 
 ## Plan
 
@@ -88,7 +90,7 @@ RØDE veröffentlicht keine Spezifikation, soweit gefunden. Alles hier stammt au
 | [CasterManager](https://github.com/ernestoacostame/CasterManager) | `c01b150` | MIT | Einzige gefundene Quelle für den Streamer X: `src/backend/state_manager.py`, `patches/` |
 | [rcp2-cli](https://github.com/x1h0/rcp2-cli) | `c2f5591` | MIT | Rust-CLI, Grundlage von CasterManager |
 | [rodey](https://github.com/seanheiney/rodey) | `bc3e70a` | MIT | `docs/PROTOCOL.md`: Handshake und Gefahren |
-| [AccessCaster](https://github.com/ShaunPreece/AccessCaster) | `1dd8fe8` | GPL-3.0 | `docs/RODECASTER_PROTOCOL.txt`; nur nachlesen, Code nur bei GPL-Lizenz übernehmen |
+| [AccessCaster](https://github.com/ShaunPreece/AccessCaster) | `1dd8fe8` | GPL-3.0 | `docs/RODECASTER_PROTOCOL.txt`; nur nachlesen, keinen Code übernehmen (oxicaster ist MIT/Apache) |
 
 ## Windows-VM für Schritt 2
 

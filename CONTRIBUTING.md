@@ -3,6 +3,10 @@
 The rules for access to the device are in [AGENTS.md](AGENTS.md#device-safety).
 They apply to people and AI agents alike.
 
+Contributions are dual licensed as stated in the
+[License](README.md#license) section of the README. Never copy code from
+GPL-licensed projects such as AccessCaster; reading them for facts is fine.
+
 ## Setup
 
 - Linux, Rust 1.100 or newer (`rust-version` in `Cargo.toml`).
