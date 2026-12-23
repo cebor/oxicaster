@@ -140,6 +140,16 @@ Felix hat jeden Fader einzeln bewegt, die Kopplung vorher gelöst (Headset und W
 | `channelPan` | 100 % links bis 100 % rechts | 0,5 ist Mitte |
 
   Quadratisch heißt `min + (max - min)·x²`, logarithmisch `min·(max/min)^x`. Beim Ziehen rundet die App meist auf 0,01; Standardwerte wie 0,527 liegen dazwischen. Nicht bewegt: die EQ-Bandschalter und `eq*Q`.
+- Schalter „Processing“ ist `channelBypassProcessing`, umgekehrt: `true` heißt aus. Er ändert keine anderen Werte.
+- Ohne Advanced zeigt die App nur die Regler Depth, Sparkle und Punch (`channelDepth`, `channelSparkle`, `channelPunch`, double 0 bis 1). Die App sendet nur diesen einen Wert; das Gerät rechnet daraus die echten Effektwerte aus und meldet sie. Aus den Endpunkten und dem Wert bei 0,6 abgeleitet:
+
+| Regler (0 bis 1) | Setzt |
+|---|---|
+| Depth `d` | `eqLowGain` und `eqHighGain` = 0,5 + 0,125·d, `eqMidGain` = 0,5 - 0,0625·d, `aphexBBDrive` = 0,9·d |
+| Sparkle `s` | `aphexAEMix` = 0,9·s |
+| Punch `p` | `compressorThreshold` = 0,7667 - 0,2667·p, `compressorGain` = p/3, `deesserThreshold` = 0,5833 - 0,0833·p, `noiseGateThreshold` = 0,25 + p/6, `noiseGateRange` = √(0,13·p) |
+
+  Die Schalter wie `noiseGateOn` ändern sie nicht. Bei 0,6 ergeben sie **nicht** die Standardwerte von Advanced: Wer einen der drei Regler bewegt, verliert diese, bis Advanced aus- und die Effekte damit zurückgesetzt werden.
 - **Vorsicht:** `channelAdvancedProcessing` auf `false` setzt die Effekte des Kanals zurück, und zwar im Gerät. Die App sendet nur diese eine Nachricht (vorher fragt sie nach), das Gerät meldet danach selbst die geänderten Werte. Im Mitschnitt waren das genau die 19 Regler, die vom Standard abwichen. `noiseGateOn` war an und blieb an; ob Schalter zurückgesetzt werden, ist offen. Laut Dump unterscheiden sich die Effektwerte des Mic von Headset und Wireless nur bei Noise Gate, Advanced (`channelAdvancedProcessing`) und `channelBypassProcessing`.
 - Die App zeigt den Mic-Gain als „54dB“ an, also gleich dem Rohwert.
 
