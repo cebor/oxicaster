@@ -6,8 +6,8 @@ with [GPUI](https://www.gpui.rs).
 **Unofficial. Not affiliated with, endorsed by or supported by RØDE.**
 
 Early stage: oxicaster shows the state tree of the device with live changes.
-With `--write`, it changes the mix levels and links them. Gain and microphone
-effects are built, but not yet tested on a real device and blocked there.
+With `--write`, it changes the mix levels and links them. Gain is being tested
+on a real device; microphone effects are built, but still blocked there.
 
 ```sh
 cargo run              # the app, read-only

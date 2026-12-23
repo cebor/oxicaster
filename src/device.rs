@@ -21,7 +21,7 @@ use crate::settings::{Group, Write as Change};
 
 /// The groups of settings Felix has approved for the real device. Add one only
 /// on his word.
-const APPROVED: &[Group] = &[Group::MixLevels];
+const APPROVED: &[Group] = &[Group::MixLevels, Group::Gain];
 
 const VENDOR: &str = "000019F7";
 const STREAMER_X: &str = "00000038";
