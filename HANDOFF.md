@@ -117,12 +117,17 @@ Der Baum hat 359 Knoten, 222 davon direkt unter der Wurzel. Zwischen den beiden 
 
 ## Windows-VM für Schritt 2
 
-Liegt in `~/vms/windows` (dockur/windows, Windows 11). Windows ist installiert. Beim Schreiben dieses Dokuments war die RØDECaster App dort nicht nachweislich installiert und USB-Passthrough ungetestet.
+Liegt in `~/vms/windows` (dockur/windows, Windows 11, QEMU 11.1). Windows startet; die RØDECaster App ist noch nicht installiert (Stand 2026-12-23, Download: `https://update.rode.com/rc-app/RODECaster_App_WIN.zip`). USB-Passthrough ist ungetestet.
 
 ```bash
 cd ~/vms/windows
-docker compose -f compose.yml -f compose.usb.yml up -d   # http://127.0.0.1:8006
+docker compose -f compose.yml up -d                          # ohne USB, http://127.0.0.1:8006
+docker compose -f compose.yml -f compose.capture.yml up -d   # mit USB und Mitschnitt, ohne Netzwerk
 docker compose down
 ```
 
-Solange die VM mit USB läuft, fehlt der Streamer X unter Linux samt Audio. App und `oxicaster` können also nur abwechselnd zugreifen: verstellen, VM beenden, dumpen. Firmware-Updates in der VM ablehnen, denn dockur unterstützt kein USB-Hotplug.
+`compose.capture.yml` reicht nur `19f7:0038` durch. QEMU schreibt den USB-Verkehr nach `storage/streamer-x.pcap`: So sehen wir, was die App je Regler sendet, ohne nach jedem Regler zu dumpen (ungetestet). Der Mitschnitt enthält Seriennummer und Ton und kommt nicht ins Repo.
+
+Solange die VM mit USB läuft, fehlt der Streamer X unter Linux samt Audio. App und `oxicaster` können also nur abwechselnd zugreifen. Firmware-Updates in der VM ablehnen, denn dockur unterstützt kein USB-Hotplug; ohne Netzwerk kann die App auch keine laden, solange sie keine mitbringt. Auch das Formatieren von Laufwerken ablehnen: Das Gerät meldet einen Massenspeicher.
+
+Nach einem gescheiterten Firmware-Update hilft laut [RØDE](https://help.rode.com/hc/en-us/articles/8280402442255): P48-Taste beim Einstecken an USB 1 halten, auf dem erscheinenden Laufwerk `usb-update.img` löschen, neu einstecken, Update wiederholen (laut RØDE nur unter Windows 10).
