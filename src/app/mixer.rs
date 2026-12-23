@@ -12,7 +12,7 @@ use super::controls::Way;
 use super::parts::{
     BODY, LARGE, SMALL, focusable, icon, knob, panel, pressable, said, tab, toggled,
 };
-use super::{Oxicaster, graph, theme};
+use super::{Oxicaster, frame, graph, theme};
 use crate::settings::{ChannelReading, Control, MicrophoneReading, Reading, Source};
 use crate::sound::SILENCE;
 
@@ -36,11 +36,12 @@ pub struct Sizes {
 
 impl Sizes {
     pub fn new(window: &Window) -> Self {
-        let is_low = window.viewport_size().height < px(696.0);
+        let size = frame::content_size(window);
+        let is_low = size.height < px(696.0);
         // What the window needs besides the tracks.
-        let free = window.viewport_size().height - px(if is_low { 394.0 } else { 452.0 });
+        let free = size.height - px(if is_low { 396.0 } else { 454.0 });
         // 0 at the smallest width of the window, 1 at a wide one.
-        let room = ((window.viewport_size().width - px(960.0)) / px(960.0)).clamp(0.0, 1.0);
+        let room = ((size.width - px(960.0)) / px(960.0)).clamp(0.0, 1.0);
         Self {
             mixer: (free * 0.56).clamp(px(115.0), px(440.0)),
             effects: (free * 0.44).clamp(px(90.0), px(340.0)),

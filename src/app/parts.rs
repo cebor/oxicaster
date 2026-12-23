@@ -38,15 +38,19 @@ assets![
     "icons/activity.svg",
     "icons/chevron-down.svg",
     "icons/chevron-right.svg",
+    "icons/copy.svg",
     "icons/headset.svg",
     "icons/layout-grid.svg",
     "icons/link.svg",
     "icons/mic.svg",
     "icons/mic-off.svg",
+    "icons/minus.svg",
     "icons/monitor.svg",
     "icons/radio.svg",
     "icons/rotate-ccw.svg",
+    "icons/square.svg",
     "icons/usb.svg",
+    "icons/x.svg",
 ];
 
 /// Barlow, under the SIL Open Font License (`assets/fonts/OFL.txt`).

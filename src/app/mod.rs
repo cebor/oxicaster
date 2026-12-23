@@ -2,6 +2,7 @@
 
 mod controls;
 mod effects;
+mod frame;
 mod graph;
 mod inspector;
 mod mixer;
@@ -19,8 +20,8 @@ use std::time::{Duration, Instant};
 use async_channel::{Receiver, Sender};
 use gpui::{
     App, Bounds, Context, FocusHandle, KeyBinding, KeyDownEvent, Pixels, ScrollHandle, Size, Task,
-    TitlebarOptions, UniformListScrollHandle, Window, WindowBounds, WindowOptions, actions,
-    prelude::*, px, size,
+    TitlebarOptions, UniformListScrollHandle, Window, WindowBackgroundAppearance, WindowBounds,
+    WindowDecorations, WindowOptions, actions, prelude::*, px, size,
 };
 
 use crate::backup;
@@ -84,9 +85,16 @@ fn open(options: Options, cx: &mut App) {
     let window = WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
             None,
-            size(px(1280.0), px(800.0)),
+            // With the shadow around it.
+            size(
+                px(1280.0) + frame::SHADOW * 2.0,
+                px(800.0) + frame::SHADOW * 2.0,
+            ),
             cx,
         ))),
+        window_decorations: Some(WindowDecorations::Client),
+        // For the shadow and the round corners.
+        window_background: WindowBackgroundAppearance::Transparent,
         window_min_size: Some(size(px(960.0), px(600.0))),
         titlebar: Some(TitlebarOptions {
             title: Some("oxicaster".into()),
@@ -184,6 +192,8 @@ pub struct Oxicaster {
     effect: Effect,
     motors: motion::Motors,
     scrolls: Scrolls,
+    /// Whether the title bar is pressed, so that a movement moves the window.
+    moves_window: bool,
     /// The size of the large picture of an effect, as drawn last.
     picture: Rc<Cell<Size<Pixels>>>,
     /// The font feature for figures of equal width.
@@ -236,6 +246,8 @@ impl Oxicaster {
         });
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
+        cx.observe_button_layout_changed(window, |_, _, cx| cx.notify())
+            .detach();
         // The faders of another microphone or effect are others.
         cx.on_focus_lost(window, |this, window, cx| window.focus(&this.focus, cx))
             .detach();
@@ -251,6 +263,7 @@ impl Oxicaster {
                 details: ScrollHandle::new(),
                 latest: ScrollHandle::new(),
             },
+            moves_window: false,
             picture: Rc::default(),
             figures: Arc::new(vec![("tnum".into(), 1)]),
             wants_live: true,

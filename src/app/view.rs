@@ -10,14 +10,14 @@ use super::mixer::Sizes;
 use super::parts::{BODY, FONT, SMALL, TITLE, button, panel, primary_button, scroll, tab};
 use super::{
     Cancel, ChooseHeadset, ChooseMicrophone, ChooseWireless, FocusNext, FocusPrevious, Oxicaster,
-    Page, Status, theme,
+    Page, Status, frame, theme,
 };
 use crate::session::FREEZE_HINT;
 use crate::settings::{self, Group, Source};
 use crate::state::Node;
 
 impl Oxicaster {
-    fn header(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn header(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
         let status = match &self.status {
             Status::Disconnected => "Disconnected",
             Status::Connecting => "Connecting",
@@ -26,11 +26,14 @@ impl Oxicaster {
         };
         let can_change = Group::ALL.into_iter().any(|group| self.can_change(group));
         div()
+            .relative()
             .flex()
             .flex_none()
             .items_center()
             .gap_4()
             .h(px(32.0))
+            .children(self.title_bar(window, cx))
+            .children(self.window_buttons(true, window, cx))
             .child(
                 div()
                     .text_size(TITLE)
@@ -56,14 +59,16 @@ impl Oxicaster {
                     }),
             )
             .when(self.can_connect() && self.tree.is_some(), |header| {
-                header.child(self.connect_button(cx))
+                header.child(self.connect_button(cx).occlude())
             })
+            .children(self.window_buttons(false, window, cx))
     }
 
     fn pages(&self, cx: &mut Context<Self>) -> impl IntoElement {
         div()
             .id("pages")
             .role(Role::TabList)
+            .occlude()
             .flex()
             .gap_1()
             .p(px(2.0))
@@ -237,9 +242,10 @@ impl Oxicaster {
         what: String,
         dismiss: Stateful<Div>,
         go_on: Stateful<Div>,
+        window: &Window,
         cx: &mut Context<Self>,
     ) -> Div {
-        div()
+        frame::round(div(), window)
             .track_focus(&self.hint_focus)
             .absolute()
             .inset_0()
@@ -268,17 +274,18 @@ impl Oxicaster {
             )
     }
 
-    fn close_hint(&self, cx: &mut Context<Self>) -> Div {
+    fn close_hint(&self, window: &Window, cx: &mut Context<Self>) -> Div {
         self.dialog(
             FREEZE_HINT.to_owned(),
             button("stay", "Keep open")
                 .on_click(cx.listener(|this, _, window, cx| this.dismiss(window, cx))),
             primary_button("close", "Close").on_click(|_, window, _| window.remove_window()),
+            window,
             cx,
         )
     }
 
-    fn question(&self, cx: &mut Context<Self>) -> Option<Div> {
+    fn question(&self, window: &Window, cx: &mut Context<Self>) -> Option<Div> {
         let question = self.open_question()?;
         Some(
             self.dialog(
@@ -287,6 +294,7 @@ impl Oxicaster {
                     .on_click(cx.listener(|this, _, window, cx| this.dismiss(window, cx))),
                 primary_button("confirm", question.confirm)
                     .on_click(cx.listener(|this, _, window, cx| this.answer(true, window, cx))),
+                window,
                 cx,
             ),
         )
@@ -311,7 +319,7 @@ impl Render for Oxicaster {
             (Some(_), Page::Device) => self.inspector(cx).into_any_element(),
         };
         let has_dialog = self.closing || self.asking.is_some();
-        div()
+        let content = div()
             .id("oxicaster")
             .track_focus(&self.focus)
             .when(is_mixer && !has_dialog, |root| root.key_context("Mixer"))
@@ -348,11 +356,12 @@ impl Render for Oxicaster {
             .text_color(theme::text())
             .text_size(BODY)
             .line_height(relative(1.4))
-            .child(self.header(cx))
+            .child(self.header(window, cx))
             .children(self.notices())
             .child(page)
             .child(Self::drag_listener(cx))
-            .children(self.question(cx))
-            .when(self.closing, |root| root.child(self.close_hint(cx)))
+            .children(self.question(window, cx))
+            .when(self.closing, |root| root.child(self.close_hint(window, cx)));
+        frame::around(content, window)
     }
 }

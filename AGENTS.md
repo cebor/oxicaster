@@ -62,7 +62,7 @@ device, and never while the app is open.
 | `src/cli.rs` | arguments, `dump` |
 | `src/sound.rs` | the stream mix from PipeWire, its levels and spectrum |
 | `src/curves.rs` | what the effects do to a sound, computed |
-| `src/app/` | the app: `mod.rs` state and updates, `controls.rs` changing settings, `view.rs` the window, `mixer.rs` and `effects.rs` the mixer page, `graph.rs` pictures of effects, `motion.rs` motor faders, `inspector.rs` the device page, `parts.rs` shared parts, `theme.rs` colors |
+| `src/app/` | the app: `mod.rs` state and updates, `controls.rs` changing settings, `view.rs` the window, `mixer.rs` and `effects.rs` the mixer page, `frame.rs` shadow, edges and title bar of the window, `graph.rs` pictures of effects, `motion.rs` motor faders, `inspector.rs` the device page, `parts.rs` shared parts, `theme.rs` colors |
 | `tests/support/` | simulated Streamer X and message encoder |
 
 `tests/fixtures/streamer-x.reports` is a redacted dump of Felix's Streamer X
@@ -123,7 +123,9 @@ EOF
 
 Every visible string is `text!(..)` or `said(..)`, clickables have an id and a
 role; otherwise the accessibility tree does not show them. While connected, `quit`
-takes 5 seconds: the close hint holds the window open first.
+takes 5 seconds: the close hint holds the window open first. The headless window
+has its frame too: add 24 px to the size the content shall have. Controls in the
+title bar need `occlude()`, or pressing them also moves the window.
 
 ## Agent skills
 

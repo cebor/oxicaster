@@ -606,6 +606,28 @@ fn closing_a_session_shows_the_hint_first() {
 }
 
 #[test]
+fn the_close_button_closes_the_window_after_the_hint() {
+    let (mut app, device, _scratch) = setup();
+    let link = app.connect(&device, &small_tree());
+    app.tap("#window-close");
+    app.tap_when_shown("#stay");
+    app.loses("Keep open");
+    app.shows("Connected");
+    app.tap("#window-close");
+    app.ctl(&["wait-for", "#close"]);
+    // The app may be gone before it answers.
+    let _ = app.try_ctl(&["tap", "#close"]);
+    assert!(app.host.wait().unwrap().success());
+    assert_eq!(link.received_after_handshake(), b"");
+
+    // Without a session there is nothing to warn of.
+    let (mut app, _device, _scratch) = setup();
+    app.shows("Disconnected");
+    let _ = app.try_ctl(&["tap", "#window-close"]);
+    assert!(app.host.wait().unwrap().success());
+}
+
+#[test]
 fn nothing_but_the_handshake_is_sent_whatever_is_pressed() {
     let (mut app, device, _scratch) = setup();
     let mut link = app.connect(&device, &small_tree());
