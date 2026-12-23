@@ -1,0 +1,103 @@
+# Handoff: oxicaster
+
+Stand: 2026-12-23. Das Repo enthält das Grundgerüst (leeres GPUI-Fenster, Repo-Regeln), noch keinen Gerätecode. Felix will dieses Dokument zu Beginn der nächsten Session gemeinsam durchgehen; danach folgt Schritt 1.
+
+## Idee
+
+Native Rust-App für Linux, die das RØDE Streamer X einstellt: **Fader (Gain und Mix-Pegel), Effekte, eventuell Pads**. RØDE bietet die nötige „RØDECaster App“ nur für Windows und macOS an. Die Einstellungen bleiben laut Felix im Gerät gespeichert.
+
+Außerhalb des Umfangs: Firmware-Updates (Risiko, das Gerät unbrauchbar zu machen) und UNIFY/Multitrack.
+
+Name: `oxicaster` (Rust-Oxid + Caster), am 2026-12-23 frei auf crates.io und im AUR. Die README braucht den Hinweis „inoffiziell, nicht mit RØDE verbunden“; RØDE-Logo und „Rode“ im Namen bleiben draußen.
+
+## Offene Entscheidungen für Felix
+
+1. **Protokoll-Basis:** `openstentor-protocol` nutzen (Empfehlung: rund 800 Zeilen, kein I/O; nicht auf crates.io, also Git-Abhängigkeit mit festem Commit) oder selbst schreiben.
+2. **Lizenz** von oxicaster. `openstentor-protocol` ist MPL-2.0: Änderungen an dessen Dateien müssen bei Weitergabe offengelegt werden, der eigene Code nicht.
+
+Entschieden am 2026-12-23: GUI-Toolkit ist `gpui`, dazu `gpui_remote` für die Headless-Prüfung.
+
+## Plan
+
+1. **`oxicaster dump`**: Session öffnen, Zustandsbaum lesen, als JSON ausgeben. Fertig, wenn zwei Dumps ohne Änderung am Gerät dieselbe Struktur haben und `CHANNEL`- und `INPUTSOURCE`-Knoten enthalten.
+2. **Abgleich mit der RØDECaster App**: Dump, einen Regler in der VM verstellen, erneut Dump, vergleichen. Fertig, wenn jede Eigenschaft, die Schritt 3 schreiben soll, am Streamer X mit Pfad, Typ, Bereich und Umrechnung belegt ist.
+3. **Schreiben**: Gain, Mix-Pegel, Effekte. Fertig, wenn jeder geschriebene Wert in einem frischen Dump steht und einen Stromausfall des Geräts übersteht.
+4. **Oberfläche**, danach Pads. Das Laden von Sounds kommt zuletzt.
+
+## Sicherheitsregeln
+
+Schreibzugriffe auf das echte Gerät erst nach Felix' Zustimmung.
+
+- **Report 1 sendet ausschließlich `N` (0x4E).** Laut rodey startet `U` (0x55) einen Firmware-Flash und `M` (0x4D) den Update-Modus. Im Code als festen Befehl anlegen, nicht als freies Byte.
+- **Schreiben nur über eine Allowlist**, und nur auf Eigenschaften, die der Knoten im aktuellen Dump schon hat. Blindes Schreiben hat beim Pro II dauerhaft falsche Eigenschaften angelegt.
+- **Knoten zur Laufzeit im Baum suchen** (Name plus `inputId`/`channelInputSource`). Die festen Indizes in CasterManager dienen nur zum Gegenprüfen.
+- **Sofort und durchgehend lesen.** Der Dump beginnt direkt nach dem Öffnen der Session; bei verzögertem Lesen fehlt sein Anfang. Laut CasterManager kann das Gerät einfrieren, wenn Reports ungelesen bleiben, auch nach dem Schließen des Handles. Gegenmittel dort: Hintergrunddienst und Kernel-Quirk `HID_QUIRK_ALWAYS_POLL`.
+- **Roh-Dumps nicht committen**, bevor sie geprüft sind: Der Baum enthält die Seriennummer und möglicherweise Netzwerkdaten.
+
+## Gerät
+
+Am Gerät geprüft, nur passiv gelesen:
+
+| USB-ID | Inhalt |
+|---|---|
+| `19f7:0038` | Audio, Massenspeicher (Interface 5), **Steuerung: HID-Interface 6**, Tastatur-HID (Interface 7) |
+| `19f7:0051` | Video/HDMI-Audio, eigenes HID (Interface 7, Zweck unbekannt) |
+
+- Der Deskriptor von Interface 6 (Usage Page `0xFF00`) passt zum dokumentierten Protokoll: Report 1 raus und 2 rein mit je 63 Byte, Report 3 raus und 4 rein mit je 255 Byte.
+- `bcdDevice` ist `0x0121`, vermutlich Firmware 1.2.1 (die neueste am 2026-12-23).
+- Das hidraw-Gerät über VID, PID und Interface suchen; die Nummer (zuletzt `hidraw9`) wechselt.
+- Im Multitrack-Modus meldet sich das Gerät laut CasterManager als `19f7:0055` statt `0038`.
+
+**Zugriff:** `/dev/hidraw*` des Geräts gehört root, eine udev-Regel fehlt noch. Felix muss `sudo` selbst bestätigen (YubiKey oder Passwort). Vorschlag für `/etc/udev/rules.d/70-oxicaster.rules`, danach Regeln neu laden und Gerät neu einstecken:
+
+```
+KERNEL=="hidraw*", SUBSYSTEM=="hidraw", ATTRS{idVendor}=="19f7", ATTRS{idProduct}=="0038", TAG+="uaccess"
+```
+
+## Protokoll
+
+RØDE veröffentlicht keine Spezifikation, soweit gefunden. Alles hier stammt aus Reverse Engineering, überwiegend an **RØDECaster Pro II und Duo**. Am Streamer X ist noch kein Protokollverkehr getestet.
+
+- Das Gerät hält einen JUCE-`ValueTree` und gleicht ihn über `ValueTreeSynchroniser`-Nachrichten ab.
+- Nachricht = `u32` Länge (little-endian) + Inhalt, in 255-Byte-Blöcke zerlegt.
+- Start: `N` auf Report 1, dann `AD 10 A7 B0` als Nachricht auf Report 3. Antwort ist der komplette Baum auf Report 4, danach kommen nur Änderungen.
+- Eigene Schreibzugriffe meldet das Gerät laut rodey nicht an denselben Client zurück; zur Kontrolle neu dumpen.
+- rodeys „Objekt-IDs“ sind Kind-Indizes ab der Wurzel: `01 01 01 01 1C` bedeutet „Eigenschaft geändert, Pfad der Länge 1, Index 28“.
+
+### Streamer X laut CasterManager (zu bestätigen)
+
+| Regler | Knoten-Index | Eigenschaft | Bereich |
+|---|---|---|---|
+| Mic-Gain | 191 | `inputMicrophoneGain` (u32) | 0–76 dB |
+| Headset-Gain | 192 | `inputMicrophoneGain` (u32) | 0–40 dB |
+| Mix-Pegel USB 1 / USB 2 / Pads / HDMI | 182 / 184 / 187 / 188 | `streammixmixLevel` (f64) | 0–1 |
+| Effekte Mic / Headset | `CHANNEL` 28 / 29 | `noiseGate*`, `compressor*`, `deesser*`, `eq*`, `hpf*`, `aphex*` | f64 0–1, Schalter bool |
+
+- Kanalquellen ab Werk, in Reihenfolge der `CHANNEL`-Knoten: 0 Mic, 1 Headset, 2 Wireless, 11 Pads, 7 USB 1, 8 USB 2/Chat, 9 HDMI.
+- Pads: 4 pro Bank, 8 Bänke.
+- Umrechnung der Effektwerte in dB/Hz/ms: `values.md` von OpenStentor, Abschnitte 5.1 und 5.2. Pads: Abschnitte 6 und 7.3.
+- Sounds: `transferModeType = 2` blendet beim Pro II den Pad-Speicher als USB-Laufwerk ein, `0` beendet das.
+
+**Widerspruch:** Bei `channelOutputMute` heißt `true` laut rodey „Ton an“, CasterManager schreibt `true` zum Stummschalten. Vor dem ersten Schreiben am Gerät klären.
+
+## Quellen
+
+| Projekt | Commit | Lizenz | Wofür |
+|---|---|---|---|
+| [OpenStentor](https://github.com/BaptGosse/OpenStentor) | `d3a26ac` | MPL-2.0 | Rust: `crates/protocol`, Sitzung in `crates/device/src/session.rs`; Werte in `docs/protocol/values.md` |
+| [CasterManager](https://github.com/ernestoacostame/CasterManager) | `c01b150` | MIT | Einzige gefundene Quelle für den Streamer X: `src/backend/state_manager.py`, `patches/` |
+| [rcp2-cli](https://github.com/x1h0/rcp2-cli) | `c2f5591` | MIT | Rust-CLI, Grundlage von CasterManager |
+| [rodey](https://github.com/seanheiney/rodey) | `bc3e70a` | MIT | `docs/PROTOCOL.md`: Handshake und Gefahren |
+| [AccessCaster](https://github.com/ShaunPreece/AccessCaster) | `1dd8fe8` | GPL-3.0 | `docs/RODECASTER_PROTOCOL.txt`; nur nachlesen, Code nur bei GPL-Lizenz übernehmen |
+
+## Windows-VM für Schritt 2
+
+Liegt in `~/vms/windows` (dockur/windows, Windows 11). Windows ist installiert. Beim Schreiben dieses Dokuments war die RØDECaster App dort nicht nachweislich installiert und USB-Passthrough ungetestet.
+
+```bash
+cd ~/vms/windows
+docker compose -f compose.yml -f compose.usb.yml up -d   # http://127.0.0.1:8006
+docker compose down
+```
+
+Solange die VM mit USB läuft, fehlt der Streamer X unter Linux samt Audio. App und `oxicaster` können also nur abwechselnd zugreifen: verstellen, VM beenden, dumpen. Firmware-Updates in der VM ablehnen, denn dockur unterstützt kein USB-Hotplug.
