@@ -1,0 +1,58 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>io.github.cebor.oxicaster</id>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>MIT OR Apache-2.0</project_license>
+  <name>oxicaster</name>
+  <summary>Unofficial settings app for the RØDE Streamer X</summary>
+  <developer id="io.github.cebor">
+    <name>Felix Itzenplitz</name>
+  </developer>
+  <description>
+    <p>The Streamer X has no faders, and its maker offers an app only for Windows and macOS. oxicaster sets the same things on Linux, in one native window:</p>
+    <ul>
+      <li>gain of Microphone, Headset and Wireless</li>
+      <li>mix levels of all seven sources, for the stream and for the headphones</li>
+      <li>high-pass filter, de-esser, noise gate, compressor, equalizer, exciter and panning, with the live sound in their pictures</li>
+    </ul>
+    <p>oxicaster is not affiliated with, endorsed by or supported by RØDE. It never touches the firmware. The device needs a udev rule before your user may open it; the app shows it when it is missing.</p>
+  </description>
+  <launchable type="desktop-id">io.github.cebor.oxicaster.desktop</launchable>
+  <provides>
+    <binary>oxicaster</binary>
+    <modalias>usb:v19F7p0038d*</modalias>
+  </provides>
+  <url type="homepage">https://github.com/cebor/oxicaster</url>
+  <url type="bugtracker">https://github.com/cebor/oxicaster/issues</url>
+  <url type="vcs-browser">https://github.com/cebor/oxicaster</url>
+  <branding>
+    <color type="primary" scheme_preference="light">#ffb3d5</color>
+    <color type="primary" scheme_preference="dark">#4a1230</color>
+  </branding>
+  <screenshots>
+    <screenshot type="default">
+      <caption>Gain, mix levels and effects in one window</caption>
+      <image>https://raw.githubusercontent.com/cebor/oxicaster/main/docs/images/mixer.png</image>
+    </screenshot>
+    <screenshot>
+      <caption>The noise gate closes in the pauses of the voice</caption>
+      <image>https://raw.githubusercontent.com/cebor/oxicaster/main/docs/images/noise-gate.png</image>
+    </screenshot>
+  </screenshots>
+  <content_rating type="oars-1.1"/>
+  <supports>
+    <control>pointing</control>
+    <control>keyboard</control>
+  </supports>
+  <requires>
+    <display_length compare="ge">960</display_length>
+  </requires>
+  <releases>
+    <release version="0.1.0" date="2026-12-23">
+      <url>https://github.com/cebor/oxicaster/releases/tag/v0.1.0</url>
+      <description>
+        <p>The first release.</p>
+      </description>
+    </release>
+  </releases>
+</component>

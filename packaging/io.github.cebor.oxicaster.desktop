@@ -1,0 +1,13 @@
+[Desktop Entry]
+Type=Application
+Name=oxicaster
+GenericName=Audio Mixer
+Comment=Set gain, mix levels and effects of the RØDE Streamer X
+Comment[de]=Gain, Mix-Pegel und Effekte des RØDE Streamer X einstellen
+Exec=oxicaster
+Icon=io.github.cebor.oxicaster
+Terminal=false
+Categories=AudioVideo;Audio;Mixer;
+Keywords=rode;streamer x;microphone;gain;equalizer;compressor;
+StartupNotify=true
+StartupWMClass=io.github.cebor.oxicaster

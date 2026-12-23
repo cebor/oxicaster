@@ -69,7 +69,8 @@ const OPEN_SESSION: [u8; 256] = {
     report
 };
 
-const UDEV_RULE: &str = r#"KERNEL=="hidraw*", SUBSYSTEM=="hidraw", ATTRS{idVendor}=="19f7", ATTRS{idProduct}=="0038", TAG+="uaccess""#;
+/// The rule the packages install.
+const UDEV_RULE: &str = include_str!("../packaging/70-oxicaster.rules");
 
 /// The environment variable that keeps oxicaster away from the real device. The
 /// tests set it, so that no mistake in a test or in the app can reach it.
@@ -113,8 +114,9 @@ impl fmt::Display for OpenError {
                 f,
                 "No access to {}. Put this line into /etc/udev/rules.d/70-oxicaster.rules, \
                  run `sudo udevadm control --reload`, then unplug the device and plug it in \
-                 again:\n{UDEV_RULE}",
-                node.display()
+                 again:\n{}",
+                node.display(),
+                UDEV_RULE.trim_end()
             ),
             Self::Replaced => {
                 f.write_str("The device changed while it was opened. Nothing was sent to it.")

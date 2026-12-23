@@ -1,0 +1,23 @@
+# Packs what packaging/build.sh has built; there is nothing to compile here.
+id: io.github.cebor.oxicaster
+runtime: org.freedesktop.Platform
+runtime-version: "25.08"
+sdk: org.freedesktop.Sdk
+command: oxicaster
+finish-args:
+  - --share=ipc
+  - --socket=wayland
+  - --socket=fallback-x11
+  # The GPU, and /dev/hidraw* of the Streamer X: Flatpak has no narrower
+  # permission for hidraw.
+  - --device=all
+  # pw-dump and pw-cat for the live displays.
+  - --filesystem=xdg-run/pipewire-0
+modules:
+  - name: oxicaster
+    buildsystem: simple
+    build-commands:
+      - cp -r bin share /app/
+    sources:
+      - type: dir
+        path: ../target/packages/tree

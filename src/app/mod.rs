@@ -100,7 +100,8 @@ fn open(options: Options, cx: &mut App) {
             title: Some("oxicaster".into()),
             ..Default::default()
         }),
-        app_id: Some("oxicaster".into()),
+        // The name of the desktop file, which gives the window its icon.
+        app_id: Some("io.github.cebor.oxicaster".into()),
         ..Default::default()
     };
     cx.open_window(window, |window, cx| {

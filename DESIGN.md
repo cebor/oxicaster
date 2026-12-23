@@ -145,6 +145,10 @@ Tonal: `background`, `surface`, `raised`, and `groove` for what lies below the s
 - **Estimates** begin with the word "Estimate". The device does not say what its effects do.
 - **Motion:** 320 ms, ease-out-quint, for faders, curves and the color together, around the color wheel. Steps of up to 3 % are not animated. Nothing moves at rest.
 
+## Icon
+
+The signature in one picture: the wave of a voice whose middle is a motor fader, in the color of the Microphone on matte black. The source is `packaging/io.github.cebor.oxicaster.svg`; the packages make the bitmaps from it. No blur in it, because not every desktop draws that.
+
 ## Do's and Don'ts
 
 - Do show a value as a fader, and the same fader everywhere.

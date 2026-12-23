@@ -1,0 +1,45 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <defs>
+    <linearGradient id="body" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#333"/>
+      <stop offset="1" stop-color="#0f0f0f"/>
+    </linearGradient>
+    <linearGradient id="rim" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#7a7a7a"/>
+      <stop offset="1" stop-color="#2e2e2e"/>
+    </linearGradient>
+    <linearGradient id="cap" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#fff"/>
+      <stop offset=".48" stop-color="#e4e4e4"/>
+      <stop offset=".52" stop-color="#cfcfcf"/>
+      <stop offset="1" stop-color="#a9a9a9"/>
+    </linearGradient>
+  </defs>
+  <rect x="35" y="35" width="442" height="442" rx="104" fill="url(#body)"/>
+  <rect x="38" y="38" width="436" height="436" rx="101" fill="none" stroke="url(#rim)" stroke-width="6"/>
+  <!-- The voice. -->
+  <g fill="#ff4fa0">
+    <rect x="82" y="206" width="48" height="100" rx="24"/>
+    <rect x="157" y="128" width="48" height="242" rx="24"/>
+    <rect x="307" y="150" width="48" height="246" rx="24"/>
+    <rect x="382" y="214" width="48" height="108" rx="24"/>
+  </g>
+  <!-- The fader in the middle of it. -->
+  <rect x="232" y="84" width="48" height="344" rx="24" fill="#050505"/>
+  <rect x="232" y="214" width="48" height="214" rx="24" fill="#ff4fa0"/>
+  <!-- Its shadow, in steps: not every desktop draws blur in an SVG. -->
+  <g fill="#000" fill-opacity=".07">
+    <rect x="162" y="165" width="188" height="122" rx="39"/>
+    <rect x="164" y="167" width="184" height="118" rx="37"/>
+    <rect x="166" y="169" width="180" height="114" rx="35"/>
+    <rect x="168" y="171" width="176" height="110" rx="33"/>
+    <rect x="170" y="173" width="172" height="106" rx="31"/>
+    <rect x="172" y="175" width="168" height="102" rx="29"/>
+    <rect x="174" y="177" width="164" height="98" rx="27"/>
+    <rect x="176" y="179" width="160" height="94" rx="25"/>
+    <rect x="178" y="181" width="156" height="90" rx="23"/>
+    <rect x="180" y="183" width="152" height="86" rx="21"/>
+  </g>
+  <rect x="180" y="171" width="152" height="86" rx="21" fill="url(#cap)"/>
+  <rect x="180" y="208" width="152" height="12" fill="#0c0c0c"/>
+</svg>
