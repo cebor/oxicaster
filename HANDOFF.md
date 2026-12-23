@@ -79,7 +79,7 @@ Der Baum hat 359 Knoten, 222 davon direkt unter der Wurzel. Zwischen den beiden 
 | Mute-Taste an | `EMERGENCYMUTE` | `emergencyMuteActive` (bool) | false → true |
 | Pads auf Seite 2 | `GUI` | `selectedBank` (int) | 0 → 1 |
 
-- Die Mute-Taste ändert `channelOutputMute` nicht.
+- Die Mute-Taste ändert `channelOutputMute` nicht. Laut Felix kommt `emergencyMuteActive` wohl bei jedem gewählten Kanal. Danach meldet das Gerät dreimal `mutePressed` false → false, an den `SOLOMUTEBUTTON`-Knoten 93, 94 und 95 unter `PHYSICALINTERFACE`. Offen ist, was die Taste hörbar stummschaltet.
 - Nach dem ersten Dump lief der Ton weiter, und die Regler reagierten auch nach dem Schließen.
 - Die Knoten-Indizes und die Reihenfolge der Kanalquellen unten stimmen mit dem Dump überein. Die 12 `STREAMERXSTREAMMIX`-Knoten (179–190) enthalten nur `streammixmixLevel`; welcher zu welcher Quelle gehört, ist offen.
 - Ein dritter Dump nach dem Zurückstellen zeigt wieder 54, `false` und 0. Die Struktur ist in allen drei Dumps gleich.
