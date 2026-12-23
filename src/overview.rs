@@ -65,7 +65,7 @@ impl Item {
 }
 
 /// Source: CasterManager c01b150, `state_manager.py`.
-const fn gain(input: i32, confirmed: Option<&'static str>) -> Item {
+const fn gain(input: i32, confirmed: &'static str) -> Item {
     Item {
         label: "Gain",
         place: Some(Place {
@@ -75,7 +75,7 @@ const fn gain(input: i32, confirmed: Option<&'static str>) -> Item {
             property: "inputMicrophoneGain",
             unit: Unit::Decibel,
         }),
-        confirmed,
+        confirmed: Some(confirmed),
     }
 }
 
@@ -103,7 +103,7 @@ const MIX_LEVEL: Item = Item {
     confirmed: None,
 };
 
-const fn voice(input: i32, gain_confirmed: Option<&'static str>) -> [Item; 8] {
+const fn voice(input: i32, gain_confirmed: &'static str) -> [Item; 8] {
     [
         gain(input, gain_confirmed),
         MIX_LEVEL,
@@ -118,9 +118,12 @@ const fn voice(input: i32, gain_confirmed: Option<&'static str>) -> [Item; 8] {
 
 const MICROPHONE: [Item; 8] = voice(
     0,
-    Some("dumps of 2026-12-23: 54 -> 46 when Felix turned the microphone down"),
+    "dumps of 2026-12-23: 54 -> 46 when Felix turned the microphone down",
 );
-const HEADSET: [Item; 8] = voice(1, None);
+const HEADSET: [Item; 8] = voice(
+    1,
+    "dumps of 2026-12-23 show it; 15 -> 14 -> 15 live when Felix selected the headset and turned the gain",
+);
 
 /// `channelOutputMute` is missing on purpose: rodey reads `true` as audible,
 /// CasterManager writes `true` to mute. The mute button of the Streamer X leaves

@@ -84,7 +84,7 @@ Der Baum hat 359 Knoten, 222 davon direkt unter der Wurzel. Zwischen den beiden 
 - Die Knoten-Indizes und die Reihenfolge der Kanalquellen unten stimmen mit dem Dump überein. Die 12 `STREAMERXSTREAMMIX`-Knoten (179–190) enthalten nur `streammixmixLevel`; welcher zu welcher Quelle gehört, ist offen.
 - Ein dritter Dump nach dem Zurückstellen zeigt wieder 54, `false` und 0. Die Struktur ist in allen drei Dumps gleich.
 - Mic-Gain: Der Rohwert ist der Wert in dB. 54 stand laut Felix so in der RØDECaster App; das Gerät selbst zeigt keinen Gain an. Die App zeigt Änderungen live. Offen ist der Bereich.
-- Headset: Felix hat Gain und Mute am Gerät ausprobiert, in der App erschien nichts, und der Headset-Gain blieb im Dump bei 15. Vermutlich ändert der Regler die Kopfhörer-Lautstärke, die die Firmware laut CasterManager nicht meldet.
+- Der Gain-Regler wirkt auf den gewählten Eingang. Beim Wechsel von Mic auf Headset ging `systemChannelSelected` (Knoten `SYSTEM`) von 0 auf 1, danach änderte der Regler `inputMicrophoneGain` von `INPUTSOURCE` mit `inputId` 1 (15 → 14 → 15, live in der App gesehen).
 
 ### Streamer X laut CasterManager (sonst unbestätigt)
 
