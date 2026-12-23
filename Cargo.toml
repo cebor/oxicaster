@@ -1,0 +1,29 @@
+[package]
+name = "oxicaster"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.100"
+description = "Unofficial Linux app for the settings of the RØDE Streamer X"
+repository = "https://github.com/cebor/oxicaster"
+publish = false
+
+[dependencies]
+# gpui, gpui_platform and gpui_remote move together: one gpui minor version,
+# `cargo tree -i gpui` shows one copy.
+gpui = "0.3"
+gpui_platform = { version = "0.3", features = ["wayland", "x11"] }
+gpui_remote = { version = "0.1", optional = true }
+
+[features]
+# Headless remote control for development; never in a release build.
+remote = ["dep:gpui_remote"]
+
+[lints.rust]
+unsafe_code = "forbid"
+
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+opt-level = 2
+debug = false

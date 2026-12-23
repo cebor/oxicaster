@@ -1,0 +1,92 @@
+# oxicaster
+
+Native Linux app (Rust, GPUI) for the settings of the RØDE Streamer X: faders,
+effects, maybe pads. RØDE ships its RØDECaster App only for Windows and macOS.
+Out of scope: firmware updates and UNIFY/multitrack.
+
+`HANDOFF.md` (German) holds the plan, the protocol notes, the open decisions
+and the sources with their pinned commits. Read it before any work on the
+device or the protocol. `CONTRIBUTING.md` is the process: checks, commits,
+changelog trailers.
+
+The user writes German. Code, comments, commits and repo docs are English.
+
+## Device safety
+
+The Streamer X is Felix's working device and must not be damaged or bricked.
+These rules outrank every task:
+
+- **No output report reaches the real device without Felix's approval** for
+  that kind of access. The handshake of a dump is an output report too.
+- **Never touch firmware.** Report 1 sends `N` (0x4E) and nothing else: `U`
+  (0x55) starts a firmware flash, `M` (0x4D) update mode. The code has a fixed
+  command for it, no function that takes a byte.
+- **Property writes go through an allowlist**, and only to properties the node
+  already has in the current dump. Blind writes left permanent bogus
+  properties on a Pro II.
+- **Find nodes at run time** by name plus `inputId`/`channelInputSource`,
+  never by a fixed index.
+- **Read at once and without pause** while the device is open. It may freeze
+  when reports stay unread, even after the handle is closed.
+- **Evidence before writes.** Most protocol knowledge comes from the Pro II
+  and Duo. A property counts as known for the Streamer X only when a dump of
+  this device shows its path, type, range and conversion. State the source of
+  every protocol claim (project and commit, or own dump); mark the rest as
+  unconfirmed.
+- **Never commit raw dumps.** They contain the serial number and maybe network
+  data. They go to `/dumps/` (gitignored); fixtures are redacted first.
+
+Tests and the headless app never open the device.
+
+## Stack
+
+- `gpui` and `gpui_platform` from crates.io, one minor version with
+  `gpui_remote`; `cargo tree -i gpui` shows one copy.
+- `gpui_remote` (cebor/gpui_remote, Felix's own) runs the app headless for
+  agents, behind the feature `remote`; release builds never enable it. Its
+  checkout is `../gpui_remote` and may be changed when oxicaster needs it: its
+  own `AGENTS.md` applies there, and the change is committed there. Build
+  against the checkout with
+  `cargo --config 'patch.crates-io.gpui_remote.path="../gpui_remote"' build --features remote`
+  and do not commit the `Cargo.lock` this leaves; a commit here depends on a
+  published version.
+
+## UI
+
+Design work: skill `impeccable`, with `gpui-design` for everything specific to
+GPUI. Both are vendored in `.omp/skills/`; update them with their installers,
+never by hand:
+
+```sh
+npx impeccable update --project --providers=omp
+(cd ../gpui_remote && cargo run --bin gpui-remote -- install --agent omp --yes ../oxicaster)
+```
+
+Check the UI headless, never on the user's desktop:
+
+```sh
+cargo build --features remote
+setsid target/debug/oxicaster --headless --control /tmp/oxicaster-agent-1.sock 2>/tmp/oxicaster-agent-1.log &
+target/debug/oxicaster ctl /tmp/oxicaster-agent-1.sock - <<'EOF'
+tree
+screenshot /tmp/oxicaster.png
+quit
+EOF
+```
+
+Every visible string is `text!(..)`, clickables have an id and a role;
+otherwise the accessibility tree does not show them.
+
+## Agent skills
+
+### Issue tracker
+
+Issues live in GitHub Issues of `cebor/oxicaster` (`gh` CLI). See `docs/agents/issue-tracker.md`.
+
+### Triage labels
+
+The five default labels: needs-triage, needs-info, ready-for-agent, ready-for-human, wontfix. See `docs/agents/triage-labels.md`.
+
+### Domain docs
+
+Single-context: `GLOSSARY.md` and `docs/adr/` at the repo root. See `docs/agents/domain.md`.
