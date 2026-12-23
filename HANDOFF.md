@@ -81,7 +81,7 @@ Der Baum hat 359 Knoten, 222 davon direkt unter der Wurzel. Zwischen den beiden 
 
 - Die Mute-Taste ändert `channelOutputMute` nicht. Laut Felix kommt `emergencyMuteActive` wohl bei jedem gewählten Kanal. Danach meldet das Gerät dreimal `mutePressed` false → false, an den `SOLOMUTEBUTTON`-Knoten 93, 94 und 95 unter `PHYSICALINTERFACE`. Stumm ist dabei laut Felix nur das Mic, alles andere bleibt hörbar.
 - Nach dem ersten Dump lief der Ton weiter, und die Regler reagierten auch nach dem Schließen.
-- Die Knoten-Indizes und die Reihenfolge der Kanalquellen unten stimmen mit dem Dump überein. Die 12 `STREAMERXSTREAMMIX`-Knoten (179–190) enthalten nur `streammixmixLevel`; welcher zu welcher Quelle gehört, ist offen.
+- Die Knoten-Indizes und die Reihenfolge der Kanalquellen unten stimmen mit dem Dump überein. Ausnahme sind die Mix-Pegel sowie HDMI und USB 2, siehe unten.
 - Ein dritter Dump nach dem Zurückstellen zeigt wieder 54, `false` und 0. Die Struktur ist in allen drei Dumps gleich.
 - Mic-Gain: Der Rohwert ist der Wert in dB. 54 stand laut Felix so in der RØDECaster App; das Gerät selbst zeigt keinen Gain an. Die App zeigt Änderungen live.
 - Gain-Bereiche, von Felix am Regler ausgefahren: Mic 0 bis 76, Headset 0 bis 40, Wireless -24 bis 12.
@@ -89,16 +89,37 @@ Der Baum hat 359 Knoten, 222 davon direkt unter der Wurzel. Zwischen den beiden 
 - Wireless ist Eingang 2 und hat ebenfalls `inputMicrophoneGain` (`inputId` 2). Der Regler änderte ihn live von 0 auf 12. Dass auch dieser Wert in dB ist, ist angenommen, nicht belegt.
 - Vor dem Wechsel des Eingangs meldet das Gerät den Gain noch einmal mit gleichem Wert (15 → 15, 0 → 0). Eine Meldung allein heißt also nicht, dass sich etwas geändert hat.
 
+### Was die RØDECaster App sendet (USB-Mitschnitt vom 2026-12-23, Firmware 1.2.1)
+
+Die App öffnet die Session mit denselben zwei Nachrichten wie oxicaster. Danach sendet sie je Änderung eine Nachricht „Eigenschaft geändert“; das Gerät meldet diese nicht zurück.
+
+Felix hat jeden Fader einzeln bewegt, die Kopplung vorher gelöst:
+
+| Quelle | Stream-Pegel: `STREAMERXSTREAMMIX.streammixmixLevel` (double 0–1) | Kopfhörer-Pegel: `MIX.mixLevelWithAnchor` (Text) |
+|---|---|---|
+| Mic | 179 | 59 |
+| Pads | 182 | 169 |
+| USB 1 | 183 | 129 |
+| HDMI | 184 | 139 |
+| USB 2 | 185 | 149 |
+
+- Der Kopfhörer-Pegel ist ein Text wie `0.71|-1`: Pegel 0 bis 1, dann ein Anker (Bedeutung offen, bisher immer -1).
+- Das Kettensymbol ist `MIX.mixLink` am selben Knoten wie der Kopfhörer-Pegel.
+- Die 120 `MIX`-Knoten (59–178) sind 12 Blöcke zu je 10, ein Block je Eingang; der erste im Block ist der Kopfhörer-Mix. Die Stream-Knoten stehen dagegen in der Reihenfolge der `CHANNEL`-Knoten. Beides zusammen ergibt: Eingang 8 ist HDMI und 9 ist USB 2, umgekehrt zu CasterManager. Headset (180) und Wireless (181) sind daraus nur abgeleitet.
+- Die Pegel-Knoten haben kein Merkmal, das die Quelle nennt; sie unterscheiden sich nur durch die Position.
+- Beim Verbinden schreibt die App von sich aus. Beobachtet: Kopfhörer-Pegel Mic sowie Stream-Pegel USB 1 und USB 2 von 0 auf 0,71, `channelAdvancedProcessing` an `CHANNEL` 37 auf `true`.
+- Effektschalter: Noise Gate des Mic ist `noiseGateOn` an `CHANNEL` mit `channelInputSource` 0.
+
 ### Streamer X laut CasterManager (sonst unbestätigt)
 
 | Regler | Knoten-Index | Eigenschaft | Bereich |
 |---|---|---|---|
 | Mic-Gain | 191 | `inputMicrophoneGain` (laut Dump int, nicht u32) | 0–76 dB, belegt |
 | Headset-Gain | 192 | `inputMicrophoneGain` (laut Dump int, nicht u32) | 0–40 dB, belegt |
-| Mix-Pegel USB 1 / USB 2 / Pads / HDMI | 182 / 184 / 187 / 188 | `streammixmixLevel` (f64) | 0–1 |
+| Mix-Pegel USB 1 / USB 2 / Pads / HDMI | 182 / 184 / 187 / 188, **widerlegt**, siehe oben | `streammixmixLevel` (f64) | 0–1 |
 | Effekte Mic / Headset | `CHANNEL` 28 / 29 | `noiseGate*`, `compressor*`, `deesser*`, `eq*`, `hpf*`, `aphex*` | f64 0–1, Schalter bool |
 
-- Kanalquellen ab Werk, in Reihenfolge der `CHANNEL`-Knoten: 0 Mic, 1 Headset, 2 Wireless, 11 Pads, 7 USB 1, 8 USB 2/Chat, 9 HDMI.
+- Kanalquellen ab Werk, in Reihenfolge der `CHANNEL`-Knoten: 0 Mic, 1 Headset, 2 Wireless, 11 Pads, 7 USB 1, 8 USB 2/Chat, 9 HDMI. 8 und 9 sind laut Mitschnitt vertauscht.
 - Pads: 4 pro Bank, 8 Bänke.
 - Umrechnung der Effektwerte in dB/Hz/ms: `values.md` von OpenStentor, Abschnitte 5.1 und 5.2. Pads: Abschnitte 6 und 7.3.
 - Sounds: `transferModeType = 2` blendet beim Pro II den Pad-Speicher als USB-Laufwerk ein, `0` beendet das.
