@@ -82,7 +82,9 @@ Der Baum hat 359 Knoten, 222 davon direkt unter der Wurzel. Zwischen den beiden 
 - Die Mute-Taste ändert `channelOutputMute` nicht.
 - Nach dem ersten Dump lief der Ton weiter, und die Regler reagierten auch nach dem Schließen.
 - Die Knoten-Indizes und die Reihenfolge der Kanalquellen unten stimmen mit dem Dump überein. Die 12 `STREAMERXSTREAMMIX`-Knoten (179–190) enthalten nur `streammixmixLevel`; welcher zu welcher Quelle gehört, ist offen.
-- Offen beim Gain: ob der Rohwert den dB auf dem Gerät entspricht, und der Bereich.
+- Ein dritter Dump nach dem Zurückstellen zeigt wieder 54, `false` und 0. Die Struktur ist in allen drei Dumps gleich.
+- Mic-Gain: Der Rohwert ist der Wert in dB. 54 stand laut Felix so in der RØDECaster App; das Gerät selbst zeigt keinen Gain an. Die App zeigt Änderungen live. Offen ist der Bereich.
+- Headset: Felix hat Gain und Mute am Gerät ausprobiert, in der App erschien nichts, und der Headset-Gain blieb im Dump bei 15. Vermutlich ändert der Regler die Kopfhörer-Lautstärke, die die Firmware laut CasterManager nicht meldet.
 
 ### Streamer X laut CasterManager (sonst unbestätigt)
 
