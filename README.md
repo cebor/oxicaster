@@ -1,43 +1,241 @@
+<div align="center">
+
 # oxicaster
 
-A native Linux app for the settings of the RØDE Streamer X, written in Rust
-with [GPUI](https://www.gpui.rs).
+**The RØDE Streamer X, at home on Linux.**
 
-**Unofficial. Not affiliated with, endorsed by or supported by RØDE.**
+Gain, mix levels and effects in one native window, with your voice live in it.
 
-Early stage: oxicaster changes the gain and the effects of the microphone, the
-headset and the wireless microphone, and the mix levels of all sources. It is
-tested on one Streamer X with firmware 1.2.1.
+[![License: MIT OR Apache-2.0](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-ff4fa3.svg)](#license)
+[![Platform: Linux](https://img.shields.io/badge/platform-Linux-27c93f.svg)](#install)
+[![Rust 1.100+](https://img.shields.io/badge/Rust-1.100%2B-ff9326.svg)](https://www.rust-lang.org)
+[![UI: GPUI](https://img.shields.io/badge/UI-GPUI-a06bff.svg)](https://www.gpui.rs)
+
+[Install](#install) · [Using it](#using-it) · [Is it safe?](#is-it-safe-for-my-device) · [Troubleshooting](#troubleshooting) · [Contributing](#contributing)
+
+<img src="docs/images/mixer.png" width="960" alt="The mixer of oxicaster: pads for Microphone, Headset and Wireless, glowing faders for gain and mix levels, faders for Pads, HDMI, USB 1 and USB 2, a level meter, and below them the equalizer with the live spectrum of a voice behind its curve">
+
+</div>
+
+The Streamer X has no faders, and RØDE makes its app only for Windows and
+macOS. oxicaster is a native app for the same settings on Linux: no virtual
+machine, no browser, no account.
+
+> [!NOTE]
+> **Unofficial.** oxicaster is not affiliated with, endorsed by or supported by
+> RØDE. It is young and tested on one Streamer X with firmware 1.2.1.
+
+## What it does
+
+- **Mix everything.** Every source has one fader for the stream mix and one for
+  your headphones. Close the chain and the two move together.
+- **Set all three microphone inputs.** Microphone, Headset and Wireless each
+  have their own gain and effects. The one you choose in the app is the one
+  selected on the device.
+- **Shape your voice.** High-pass filter, de-esser, noise gate, compressor,
+  equalizer, exciter and panning. Drag the points of the equalizer right in its
+  curve.
+- **See what you hear.** The sound runs live through the pictures of the effects:
+  what the gate shuts out, what the compressor takes away.
+- **Stay in sync.** Turn the dial on the device and the fader in the app moves.
+- **Look inside.** The Device page shows the whole state of the Streamer X and
+  every change as it happens.
+
+<table>
+  <tr>
+    <td width="50%"><img src="docs/images/noise-gate.png" alt="The noise gate: the level of the voice over the last seconds as a surface, the threshold as a line, and the level after the gate dropping in the pauses"></td>
+    <td width="50%"><img src="docs/images/compressor.png" alt="The compressor of the headset in green: the peaks above the threshold stand out over the line of the level after the compressor"></td>
+  </tr>
+  <tr>
+    <td><b>Noise gate.</b> The surface is your voice, the line is what is left of it. In the pauses, the gate closes.</td>
+    <td><b>Compressor.</b> Whatever stands out above the line was taken away.</td>
+  </tr>
+</table>
+
+Three faders are enough for a start: with **Advanced** off, Depth, Sparkle and
+Punch set the effects for you.
+
+<img src="docs/images/simple.png" alt="The effects of the wireless microphone in blue, set by three faders: Depth, Sparkle and Punch">
+
+### What works
+
+| | Shown | Changed |
+|---|:---:|:---:|
+| Gain of Microphone, Headset and Wireless | ✅ | ✅ |
+| Mix levels of all seven sources, and their link | ✅ | ✅ |
+| All effects, Depth, Sparkle and Punch | ✅ | ✅ |
+| Selected microphone | ✅ | ✅ |
+| Mute | ✅ | – |
+| Sound pads | – | – |
+| Phantom power, instrument input | – | – |
+
+Out of scope: firmware updates and the multitrack mode.
+
+## Install
+
+There are no packages yet, so you build oxicaster yourself.
+
+**1. Get what it needs.** Rust 1.100 or newer, a graphics driver with Vulkan or
+OpenGL, and these libraries:
 
 ```sh
-cargo run              # the app
-cargo run -- dump      # print the state tree as JSON
+# Arch
+sudo pacman -S --needed base-devel libxkbcommon-x11 wayland fontconfig libx11 libxcb
+
+# Debian, Ubuntu
+sudo apt install build-essential libxkbcommon-x11-dev libwayland-dev \
+    libfontconfig-dev libx11-xcb-dev libxcb1-dev
 ```
 
-oxicaster needs access to the control interface. Put this line into
-`/etc/udev/rules.d/70-oxicaster.rules`:
+The live displays also need PipeWire with its tools `pw-cat` and `pw-dump`.
 
+**2. Build it.**
+
+```sh
+cargo install --git https://github.com/cebor/oxicaster --locked
 ```
-KERNEL=="hidraw*", SUBSYSTEM=="hidraw", ATTRS{idVendor}=="19f7", ATTRS{idProduct}=="0038", TAG+="uaccess"
+
+**3. Let your user talk to the device.** Without this rule only root may:
+
+```sh
+echo 'KERNEL=="hidraw*", SUBSYSTEM=="hidraw", ATTRS{idVendor}=="19f7", ATTRS{idProduct}=="0038", TAG+="uaccess"' \
+    | sudo tee /etc/udev/rules.d/70-oxicaster.rules
+sudo udevadm control --reload
 ```
 
-Then run `sudo udevadm control --reload`, unplug the device and plug it in
-again.
+Then unplug the Streamer X and plug it in again.
 
-After `dump` or the app has ended, the Streamer X may stop reacting to its
-controls, because it waits until its reports are read. If it does, unplug it
-and plug it in again. A dump contains the serial number of the device.
+## Using it
 
-The live displays need PipeWire with `pw-cat` and `pw-dump`. For them oxicaster
-listens to the stream mix, which contains your microphone, as long as it is
-connected. It keeps none of it, and **Live** turns it off. What an effect takes
-away is an estimate, because the device does not report it; it is only right
-while the microphone is alone in the stream mix.
+Start `oxicaster` and press **Connect**. From then on every change takes effect
+at once, also on a voice others are hearing right now.
 
-Changes take effect at once. Each time the app connects, it saves a dump to
-`~/.local/state/oxicaster/`, readable only by you, and keeps the last ten.
+| Key | Does |
+|---|---|
+| <kbd>1</kbd> <kbd>2</kbd> <kbd>3</kbd> | choose Microphone, Headset or Wireless |
+| <kbd>Tab</kbd> | go to the next control |
+| Arrow keys | move the fader by one step |
+| <kbd>Esc</kbd> | bring back the value while you drag |
 
-See [CONTRIBUTING.md](CONTRIBUTING.md) for the setup and the checks.
+Faders move only when you drag them or use the keyboard. A click or the mouse
+wheel never changes a value by accident.
+
+### About the live displays
+
+The Streamer X does not report levels. oxicaster therefore listens to the stream
+mix that your computer receives as USB audio, as long as it is connected. That
+includes your microphone. **Nothing is recorded or sent anywhere**, and the
+switch **Live** turns it off.
+
+What an effect takes away is calculated from your settings, so the app calls it
+an estimate. It is only right while the microphone is alone in the stream mix.
+
+### On the command line
+
+```sh
+oxicaster dump > state.json   # the whole state of the device as JSON
+```
+
+> [!CAUTION]
+> A dump contains the serial number of your device. Remove it before you share
+> the file.
+
+## Is it safe for my device?
+
+RØDE publishes no documentation of the protocol. What oxicaster knows comes from
+other open projects, from recordings of RØDE's own app, and from tests on a real
+device. No one can promise you anything here, but these rules are built in:
+
+- **No firmware, ever.** oxicaster cannot start an update; there is no code for it.
+- **Only known settings.** It changes what is on a fixed list, and each of these
+  settings was tested on a real Streamer X.
+- **Only what is there.** It writes a value only if your device already has it, in
+  the same type. If the device looks different than expected, the control is
+  locked.
+- **Unknown firmware, fewer controls.** The mix levels can only be changed on the
+  firmware release they were tested on.
+- **A backup first.** Each time you connect, it saves the state of the device to
+  `~/.local/state/oxicaster/`, readable only by you. The last ten stay. They are
+  for looking things up; oxicaster cannot load them back.
+
+## Troubleshooting
+
+<details>
+<summary><b>The Streamer X no longer reacts to its own controls after I closed the app</b></summary>
+
+Unplug it and plug it in again. The device waits until its messages are read, and
+after oxicaster is closed nobody reads them. Your settings stay. The app reminds
+you of this when you close it.
+</details>
+
+<details>
+<summary><b>"No access to /dev/hidraw…"</b></summary>
+
+The udev rule is missing or not active yet. Do step 3 of [Install](#install), and
+do not forget to unplug the device.
+</details>
+
+<details>
+<summary><b>"The Streamer X is in multitrack mode"</b></summary>
+
+oxicaster only supports the stereo mode. Switch the device back to it.
+</details>
+
+<details>
+<summary><b>The live displays stay empty</b></summary>
+
+Check that PipeWire runs and that `pw-cat` and `pw-dump` are installed. The
+displays show the stream mix: a microphone whose Stream fader is all the way down
+is not in it.
+</details>
+
+<details>
+<summary><b>I only see a close button, or no window buttons at all</b></summary>
+
+oxicaster shows the buttons your desktop is set to show. You can always drag the
+window by its header and double-click it to maximize.
+</details>
+
+<details>
+<summary><b>Does it work with the RØDECaster Pro II or Duo?</b></summary>
+
+No. They speak a similar protocol, but oxicaster only opens a Streamer X, because
+nothing else was tested.
+</details>
+
+## Contributing
+
+Bug reports, ideas and patches are welcome. The most useful thing you can tell is
+how oxicaster does on **your** Streamer X, above all with another firmware.
+
+[CONTRIBUTING.md](CONTRIBUTING.md) has the setup and the checks. You do not need
+the device: the tests, and `--simulate`, run against a simulated one.
+
+```sh
+git clone https://github.com/cebor/oxicaster
+cd oxicaster
+cargo run -- --simulate tests/fixtures/streamer-x.reports
+```
+
+How the app looks and why is in [DESIGN.md](DESIGN.md), the words it uses are in
+[GLOSSARY.md](GLOSSARY.md), and the notes on the protocol are in
+[HANDOFF.md](HANDOFF.md) (in German).
+
+## Thanks
+
+oxicaster stands on the work of people who took the protocol of the RØDECaster
+family apart before:
+[OpenStentor](https://github.com/BaptGosse/OpenStentor),
+[CasterManager](https://github.com/ernestoacostame/CasterManager),
+[rcp2-cli](https://github.com/x1h0/rcp2-cli),
+[rodey](https://github.com/seanheiney/rodey) and
+[AccessCaster](https://github.com/ShaunPreece/AccessCaster).
+It took facts from them, not code.
+
+It is drawn with [GPUI](https://www.gpui.rs), the UI framework of Zed, in the
+typeface [Barlow](https://github.com/jpt/barlow)
+([OFL](assets/fonts/OFL.txt)) and with icons from [Lucide](https://lucide.dev)
+([ISC and MIT](assets/icons/LICENSE)).
 
 ## License
 
@@ -47,3 +245,6 @@ Licensed under either of [Apache License, Version 2.0](LICENSE-APACHE) or
 Unless you explicitly state otherwise, any contribution intentionally submitted
 for inclusion in this project by you, as defined in the Apache-2.0 license,
 shall be dual licensed as above, without any additional terms or conditions.
+
+RØDE, RØDECaster and Streamer X are names of their owner and are used here only
+to say what oxicaster works with.
