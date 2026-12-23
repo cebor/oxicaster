@@ -177,12 +177,22 @@ fn find() -> Result<String, Error> {
 }
 
 fn record(node: &str) -> Result<Child, Error> {
+    // Without --raw, the pw-cat of PipeWire 1.4 writes a header first. That of
+    // 1.0 does not know the option and writes none.
+    let help = Command::new("pw-cat")
+        .arg("--help")
+        .stdin(Stdio::null())
+        .output()
+        .map_err(|e| Error::Tools("pw-cat", e))?;
+    let raw = String::from_utf8_lossy(&help.stdout).contains("--raw");
     Command::new("pw-cat")
-        .args(["--record", "--raw", "--format", "f32"])
+        .args(["--record", "--format", "f32"])
+        .args(raw.then_some("--raw"))
         .args(["--rate", &RATE.to_string()])
         .args(["--channels", &CHANNELS.to_string()])
         .args(["--latency", "20ms", "--target", node])
-        // Never another microphone when this one is gone.
+        // Never another microphone when this one is gone. WirePlumber 0.4 knows
+        // only the second, which counts once the recording runs.
         .args([
             "--properties",
             "{ node.name = oxicaster node.dont-fallback = true node.dont-reconnect = true }",
