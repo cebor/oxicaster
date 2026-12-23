@@ -19,7 +19,7 @@ These rules outrank every task:
 - **No output report reaches the real device without Felix's approval** for
   that kind of access. Approved so far: the handshake, once Felix has made the
   first dump himself. Settings are approved per group (`APPROVED` in
-  `device.rs`, empty so far); add a group only when Felix asks to test it.
+  `device.rs`); add a group only when Felix asks to test it.
   Even then Felix makes the changes, in the app: an agent never changes a
   setting of the real device unless he allows that very test.
 - **Never touch firmware.** Report 1 sends `N` (0x4E) and nothing else: `U`

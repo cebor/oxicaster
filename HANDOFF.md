@@ -1,6 +1,6 @@
 # Handoff: oxicaster
 
-Stand: 2026-12-23. `oxicaster dump` und die nur lesende App sind fertig. Die Dumps vom echten Gerät liegen lokal in `/dumps/`, ein bereinigter in `tests/fixtures/streamer-x.reports`. Bestätigt sind Gain (Mic, Headset, Wireless) und Mute. Schritt 2 ist für das Mic erledigt: Mix-Pegel aller Quellen und Effekte des Mic sind per USB-Mitschnitt der RØDECaster App belegt, und oxicaster zeigt sie an. Schritt 3 ist gebaut und gegen das simulierte Gerät geprüft (Issue #2); am echten Gerät ist noch keine Gruppe freigegeben und nichts getestet. Die Effekte von Headset und Wireless hat niemand bewegt; Felix und der Aufbau im Dump sprechen dafür, dass sie gleich funktionieren.
+Stand: 2026-12-23. `oxicaster dump` und die nur lesende App sind fertig. Die Dumps vom echten Gerät liegen lokal in `/dumps/`, ein bereinigter in `tests/fixtures/streamer-x.reports`. Bestätigt sind Gain (Mic, Headset, Wireless) und Mute. Schritt 2 ist für das Mic erledigt: Mix-Pegel aller Quellen und Effekte des Mic sind per USB-Mitschnitt der RØDECaster App belegt, und oxicaster zeigt sie an. Schritt 3 ist gebaut und gegen das simulierte Gerät geprüft (Issue #2); am echten Gerät hat Felix die Mix-Pegel zum Testen freigegeben, das Ergebnis steht noch aus. Die Effekte von Headset und Wireless hat niemand bewegt; Felix und der Aufbau im Dump sprechen dafür, dass sie gleich funktionieren.
 
 ## Idee
 
@@ -19,7 +19,7 @@ Stand 2026-12-23:
 - Vorerst kein Schutz gegen Einfrieren: Hängt das Gerät nach dem Schließen, wird es aus- und eingesteckt. Der Kernel-Quirk bleibt die Alternative; `usbhid` ist hier fest im Kernel, er muss also als `usbhid.quirks=0x19f7:0x0038:0x400` in die Kernel-Zeile (Limine), nicht nach `modprobe.d`.
 - GUI-Toolkit ist `gpui`, dazu `gpui_remote` für die Headless-Prüfung.
 - Lizenz ist `MIT OR Apache-2.0`.
-- Das Schreiben ist geplant und von Felix bestätigt, der Spec steht in [Issue #2](https://github.com/cebor/oxicaster/issues/2). Freigegeben ist am echten Gerät noch keine Gruppe; Agenten schreiben nur, wenn Felix den konkreten Test erlaubt.
+- Das Schreiben ist geplant und von Felix bestätigt, der Spec steht in [Issue #2](https://github.com/cebor/oxicaster/issues/2). Freigegebene Gruppen stehen in `APPROVED` (`src/device.rs`); Agenten schreiben nur, wenn Felix den konkreten Test erlaubt.
 
 ## Plan
 
