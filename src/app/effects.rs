@@ -223,14 +223,17 @@ impl Oxicaster {
         let picture = self.picture(reading, window);
         let gutter = graph::gutter(reading.effect);
         let offset = self.on_the_way(channel, microphone);
+        let is_working = is_on && microphone.processing.is_on() && offset.is_some();
         let live = self.listening.as_ref().and_then(|listening| {
             Live::new(listening, offset, |behind| match picture {
+                _ if !is_working || behind <= f64::from(SILENCE) => behind,
                 Some(Picture::Compressor {
                     threshold,
                     ratio,
                     gain,
-                }) if behind > f64::from(SILENCE) => {
-                    behind - gain + curves::reduction(threshold, ratio, gain, behind)
+                }) => behind - gain + curves::reduction(threshold, ratio, gain, behind),
+                Some(Picture::NoiseGate { threshold, range }) => {
+                    curves::before_gate(threshold, range, behind)
                 }
                 _ => behind,
             })

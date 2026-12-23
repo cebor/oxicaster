@@ -93,6 +93,16 @@ pub fn gate(threshold: f64, range: f64, level: f64) -> f64 {
     }
 }
 
+/// The level before a noise gate, estimated from the one behind it.
+pub fn before_gate(threshold: f64, range: f64, behind: f64) -> f64 {
+    if behind < threshold {
+        // Louder than the threshold, it would have opened the gate.
+        (behind - range).min(threshold)
+    } else {
+        behind
+    }
+}
+
 /// What a mix level adds to the sound, in dB. Source: OpenStentor d3a26ac,
 /// `values.md` 4.1, measured on a Pro II; not confirmed on a Streamer X.
 pub fn mix_level(position: f64) -> f64 {
@@ -174,6 +184,16 @@ mod tests {
             let behind = compress(-20.0, 3.0, 2.0, level);
             near(reduction(-20.0, 3.0, 2.0, behind), level + 2.0 - behind);
         }
+    }
+
+    #[test]
+    fn the_level_before_the_gate_is_the_one_that_went_in() {
+        for level in [-80.0, -50.0, -40.0, -10.0] {
+            let behind = gate(-40.0, -16.0, level);
+            near(before_gate(-40.0, -16.0, behind), level);
+        }
+        // On its way from open to closed.
+        near(before_gate(-40.0, -16.0, -45.0), -40.0);
     }
 
     #[test]

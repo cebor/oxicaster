@@ -58,8 +58,9 @@ pub enum Picture {
 pub struct Live {
     bands: [f32; BANDS],
     peaks: [f32; 2],
-    /// The last levels of the microphone.
-    levels: Vec<f32>,
+    /// The last levels of the microphone, before and after the effect.
+    before: Vec<f32>,
+    after: Vec<f32>,
     /// Whether the microphone is part of what sounds.
     is_heard: bool,
 }
@@ -75,14 +76,12 @@ impl Live {
     ) -> Option<Self> {
         let now = listening.now.as_ref()?;
         let level = |level: f32| without(level, offset.unwrap_or(0.0));
+        let after = listening.levels.iter().map(|at| level(*at));
         Some(Self {
             bands: now.bands.map(|band| level(band) as f32),
             peaks: now.peaks,
-            levels: listening
-                .levels
-                .iter()
-                .map(|at| before(level(*at)) as f32)
-                .collect(),
+            before: after.clone().map(|at| before(at) as f32).collect(),
+            after: after.map(|at| at as f32).collect(),
             is_heard: offset.is_some(),
         })
     }
@@ -312,8 +311,8 @@ impl Ink {
         self.shape(window, &points, zero);
     }
 
-    /// The level after an effect for each level before it, and next to it the
-    /// last seconds.
+    /// The last seconds: the level before an effect as a surface, the one after
+    /// it as a line. Without sound, the level after it for each level before.
     fn dynamics(
         &self,
         window: &mut Window,
@@ -321,66 +320,47 @@ impl Ink {
         threshold: f64,
         after: impl Fn(f64) -> f64,
     ) {
-        let whole = self.area;
-        let is_split = !self.is_small && whole.size.width > whole.size.height * 1.6;
-        let square = Self {
-            area: if is_split {
-                Bounds::new(whole.origin, size(whole.size.height, whole.size.height))
-            } else {
-                whole
-            },
-            ..*self
-        };
-        let level = |x: f64| FLOOR * (1.0 - x);
         let place = |level: f64| share(level, FLOOR, 0.0);
-        if !self.is_small {
-            // What goes in comes out.
-            square.rule(window, square.at(0.0, 0.0), square.at(1.0, 1.0));
-        }
-        let points: Vec<_> = (0..POINTS)
-            .map(|i| {
-                let x = i as f64 / (POINTS - 1) as f64;
-                square.at(x as f32, place(after(level(x))))
-            })
-            .collect();
-        square.shape(window, &points, 0.0);
-        if !is_split {
+        let Some(live) = live else {
+            if !self.is_small {
+                // What goes in comes out.
+                self.rule(window, self.at(0.0, 0.0), self.at(1.0, 1.0));
+            }
+            let points: Vec<_> = (0..POINTS)
+                .map(|i| {
+                    let x = i as f64 / (POINTS - 1) as f64;
+                    self.at(x as f32, place(after(FLOOR * (1.0 - x))))
+                })
+                .collect();
+            self.shape(window, &points, 0.0);
             return;
-        }
-
-        let gap = px(16.0);
-        let past = Self {
-            area: Bounds::new(
-                whole.origin + point(whole.size.height + gap, px(0.0)),
-                size(
-                    whole.size.width - whole.size.height - gap,
-                    whole.size.height,
-                ),
-            ),
-            ..*self
         };
+
         let height = place(threshold);
-        if let Some(live) = live {
-            let step = 1.0 / (HISTORY - 1) as f32;
-            let missing = HISTORY - live.levels.len();
-            let points: Vec<_> = live
-                .levels
+        let step = 1.0 / (HISTORY - 1) as f32;
+        let past = |levels: &[f32]| -> Vec<_> {
+            let missing = HISTORY - levels.len();
+            levels
                 .iter()
                 .enumerate()
-                .map(|(i, level)| past.at((missing + i) as f32 * step, place(f64::from(*level))))
-                .collect();
-            let color = theme::faint(self.sound_color(live), 0.34);
-            past.fill(window, &points, 0.0, color.into());
-            if live.is_heard {
-                let above = Bounds::from_corners(past.at(0.0, 1.0), past.at(1.0, height));
-                past.lit_inside(window, above, &points);
-            }
+                .map(|(i, level)| self.at((missing + i) as f32 * step, place(f64::from(*level))))
+                .collect()
+        };
+        let before = past(&live.before);
+        let color = theme::faint(self.sound_color(live), 0.34);
+        self.fill(window, &before, 0.0, color.into());
+        if live.is_heard {
+            let above = Bounds::from_corners(self.at(0.0, 1.0), self.at(1.0, height));
+            self.lit_inside(window, above, &before);
         }
-        past.stroke(
+        self.stroke(
             window,
-            &[past.at(0.0, height), past.at(1.0, height)],
+            &[self.at(0.0, height), self.at(1.0, height)],
             self.color,
         );
+        if live.is_heard {
+            self.stroke(window, &past(&live.after), self.bright());
+        }
     }
 
     /// The levels of left and right, and where the voice stands between them.
@@ -405,13 +385,17 @@ impl Ink {
     /// A line with its color faintly below it, down to `base`.
     fn shape(&self, window: &mut Window, points: &[Point<Pixels>], base: f32) {
         self.fill(window, points, base, theme::faint(self.color, 0.16).into());
-        // Brighter than the sound behind it.
         let color = if self.is_small {
             self.color
         } else {
-            theme::between(self.color, theme::text(), 0.55)
+            self.bright()
         };
         self.stroke(window, points, color);
+    }
+
+    /// The color of a line in front of the sound.
+    fn bright(&self) -> Rgba {
+        theme::between(self.color, theme::text(), 0.55)
     }
 
     fn fill(&self, window: &mut Window, points: &[Point<Pixels>], base: f32, with: Background) {
