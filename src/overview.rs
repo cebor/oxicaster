@@ -65,7 +65,7 @@ impl Item {
 }
 
 /// Source: CasterManager c01b150, `state_manager.py`.
-const fn gain(input: i32) -> Item {
+const fn gain(input: i32, confirmed: Option<&'static str>) -> Item {
     Item {
         label: "Gain",
         place: Some(Place {
@@ -75,7 +75,7 @@ const fn gain(input: i32) -> Item {
             property: "inputMicrophoneGain",
             unit: Unit::Decibel,
         }),
-        confirmed: None,
+        confirmed,
     }
 }
 
@@ -103,9 +103,9 @@ const MIX_LEVEL: Item = Item {
     confirmed: None,
 };
 
-const fn voice(input: i32) -> [Item; 8] {
+const fn voice(input: i32, gain_confirmed: Option<&'static str>) -> [Item; 8] {
     [
-        gain(input),
+        gain(input, gain_confirmed),
         MIX_LEVEL,
         effect(input, "Noise gate", "noiseGateOn"),
         effect(input, "Compressor", "compressorOn"),
@@ -116,11 +116,15 @@ const fn voice(input: i32) -> [Item; 8] {
     ]
 }
 
-const MICROPHONE: [Item; 8] = voice(0);
-const HEADSET: [Item; 8] = voice(1);
+const MICROPHONE: [Item; 8] = voice(
+    0,
+    Some("dumps of 2026-12-23: 54 -> 46 when Felix turned the microphone down"),
+);
+const HEADSET: [Item; 8] = voice(1, None);
 
 /// `channelOutputMute` is missing on purpose: rodey reads `true` as audible,
-/// CasterManager writes `true` to mute.
+/// CasterManager writes `true` to mute. The mute button of the Streamer X leaves
+/// it alone and sets `EMERGENCYMUTE.emergencyMuteActive` (dumps of 2026-12-23).
 pub static CHANNELS: [Channel; 7] = [
     Channel {
         name: "Microphone",

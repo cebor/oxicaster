@@ -347,11 +347,11 @@ fn a_dump_that_comes_late_is_still_shown() {
 }
 
 #[test]
-fn unconfirmed_properties_show_no_value() {
+fn only_confirmed_properties_show_a_value() {
     let (app, device, _scratch) = setup();
     let _link = app.connect(&device, &small_tree());
-    app.shows_part("Not confirmed yet: Gain");
-    app.hides("Gain 34 dB");
+    app.shows("Gain 34 dB");
+    app.shows_part("Not confirmed yet: Mix level, Noise gate");
     app.hides("Noise gate on");
 }
 

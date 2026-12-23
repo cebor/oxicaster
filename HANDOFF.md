@@ -1,6 +1,6 @@
 # Handoff: oxicaster
 
-Stand: 2026-12-23. Das Repo enthält das Grundgerüst (leeres GPUI-Fenster, Repo-Regeln), noch keinen Gerätecode. Felix will dieses Dokument zu Beginn der nächsten Session gemeinsam durchgehen; danach folgt Schritt 1.
+Stand: 2026-12-23. `oxicaster dump` und die nur lesende App sind fertig. Zwei Dumps vom echten Gerät liegen lokal in `/dumps/`; jetzt werden die Werte Regler für Regler bestätigt.
 
 ## Idee
 
@@ -61,7 +61,7 @@ KERNEL=="hidraw*", SUBSYSTEM=="hidraw", ATTRS{idVendor}=="19f7", ATTRS{idProduct
 
 ## Protokoll
 
-RØDE veröffentlicht keine Spezifikation, soweit gefunden. Alles hier stammt aus Reverse Engineering, überwiegend an **RØDECaster Pro II und Duo**. Am Streamer X ist noch kein Protokollverkehr getestet.
+RØDE veröffentlicht keine Spezifikation, soweit gefunden. Alles hier stammt aus Reverse Engineering, überwiegend an **RØDECaster Pro II und Duo**. Handshake und Baum funktionieren am Streamer X genauso (eigene Dumps, 2026-12-23).
 
 - Das Gerät hält einen JUCE-`ValueTree` und gleicht ihn über `ValueTreeSynchroniser`-Nachrichten ab.
 - Nachricht = `u32` Länge (little-endian) + Inhalt, in 255-Byte-Blöcke zerlegt.
@@ -69,7 +69,22 @@ RØDE veröffentlicht keine Spezifikation, soweit gefunden. Alles hier stammt au
 - Eigene Schreibzugriffe meldet das Gerät laut rodey nicht an denselben Client zurück; zur Kontrolle neu dumpen.
 - rodeys „Objekt-IDs“ sind Kind-Indizes ab der Wurzel: `01 01 01 01 1C` bedeutet „Eigenschaft geändert, Pfad der Länge 1, Index 28“.
 
-### Streamer X laut CasterManager (zu bestätigen)
+### Am eigenen Streamer X belegt (Dumps vom 2026-12-23)
+
+Der Baum hat 359 Knoten, 222 davon direkt unter der Wurzel. Zwischen den beiden Dumps hat Felix drei Dinge verstellt, und genau drei Eigenschaften haben sich geändert:
+
+| Bedienung | Knoten | Eigenschaft | Änderung |
+|---|---|---|---|
+| Mic leiser gedreht | `INPUTSOURCE` mit `inputId` 0 | `inputMicrophoneGain` (int) | 54 → 46 |
+| Mute-Taste an | `EMERGENCYMUTE` | `emergencyMuteActive` (bool) | false → true |
+| Pads auf Seite 2 | `GUI` | `selectedBank` (int) | 0 → 1 |
+
+- Die Mute-Taste ändert `channelOutputMute` nicht.
+- Nach dem ersten Dump lief der Ton weiter, und die Regler reagierten auch nach dem Schließen.
+- Die Knoten-Indizes und die Reihenfolge der Kanalquellen unten stimmen mit dem Dump überein. Die 12 `STREAMERXSTREAMMIX`-Knoten (179–190) enthalten nur `streammixmixLevel`; welcher zu welcher Quelle gehört, ist offen.
+- Offen beim Gain: ob der Rohwert den dB auf dem Gerät entspricht, und der Bereich.
+
+### Streamer X laut CasterManager (sonst unbestätigt)
 
 | Regler | Knoten-Index | Eigenschaft | Bereich |
 |---|---|---|---|
