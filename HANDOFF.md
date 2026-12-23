@@ -1,6 +1,6 @@
 # Handoff: oxicaster
 
-Stand: 2026-12-23. `oxicaster dump` und die nur lesende App sind fertig. Die Dumps vom echten Gerät liegen lokal in `/dumps/`, ein bereinigter in `tests/fixtures/streamer-x.reports`. Bestätigt sind Gain (Mic, Headset, Wireless) und Mute. Mix-Pegel und Effekte brauchen die RØDECaster App (Schritt 2).
+Stand: 2026-12-23. `oxicaster dump` und die nur lesende App sind fertig. Die Dumps vom echten Gerät liegen lokal in `/dumps/`, ein bereinigter in `tests/fixtures/streamer-x.reports`. Bestätigt sind Gain (Mic, Headset, Wireless) und Mute. Schritt 2 ist für das Mic erledigt: Mix-Pegel aller Quellen und Effekte des Mic sind per USB-Mitschnitt der RØDECaster App belegt. Die Effekte von Headset und Wireless hat niemand bewegt; Felix und der Aufbau im Dump sprechen dafür, dass sie gleich funktionieren.
 
 ## Idee
 
@@ -187,7 +187,7 @@ Felix hat jeden Fader einzeln bewegt, die Kopplung vorher gelöst (Headset und W
 
 ## Windows-VM für Schritt 2
 
-Liegt in `~/vms/windows` (dockur/windows, Windows 11, QEMU 11.1). Windows startet; die RØDECaster App ist noch nicht installiert (Stand 2026-12-23, Download: `https://update.rode.com/rc-app/RODECaster_App_WIN.zip`). USB-Passthrough ist ungetestet.
+Liegt in `~/vms/windows` (dockur/windows, Windows 11, QEMU 11.1). Die RØDECaster App ist installiert, USB-Passthrough und Mitschnitt funktionieren (2026-12-23).
 
 ```bash
 cd ~/vms/windows
@@ -196,8 +196,8 @@ docker compose -f compose.yml -f compose.capture.yml up -d   # mit USB und Mitsc
 docker compose down
 ```
 
-`compose.capture.yml` reicht nur `19f7:0038` durch. QEMU schreibt den USB-Verkehr nach `storage/streamer-x.pcap`: So sehen wir, was die App je Regler sendet, ohne nach jedem Regler zu dumpen (ungetestet). Der Mitschnitt enthält Seriennummer und Ton und kommt nicht ins Repo.
+`compose.capture.yml` reicht nur `19f7:0038` durch. QEMU schreibt den USB-Verkehr nach `storage/streamer-x.pcap`: So sehen wir, was die App je Regler sendet, ohne nach jedem Regler zu dumpen. Der Mitschnitt enthält Seriennummer und Ton, wächst um rund 100 MB je Minute, wird beim nächsten Start überschrieben und kommt nicht ins Repo. Nur die HID-Pakete vom 2026-12-23, ohne Ton, liegen lokal in `/dumps/rode-app.pcap`.
 
-Solange die VM mit USB läuft, fehlt der Streamer X unter Linux samt Audio. App und `oxicaster` können also nur abwechselnd zugreifen. Firmware-Updates in der VM ablehnen, denn dockur unterstützt kein USB-Hotplug; ohne Netzwerk kann die App auch keine laden, solange sie keine mitbringt. Auch das Formatieren von Laufwerken ablehnen: Das Gerät meldet einen Massenspeicher.
+Solange die VM mit USB läuft, fehlt der Streamer X unter Linux samt Audio; nach `docker compose down` ist er ohne Umstecken wieder da, nur die Freigabe per `setfacl` ist weg. App und `oxicaster` können also nur abwechselnd zugreifen. Firmware-Updates in der VM ablehnen, denn dockur unterstützt kein USB-Hotplug; ohne Netzwerk kann die App auch keine laden, solange sie keine mitbringt. Auch das Formatieren von Laufwerken ablehnen: Das Gerät meldet einen Massenspeicher.
 
 Nach einem gescheiterten Firmware-Update hilft laut [RØDE](https://help.rode.com/hc/en-us/articles/8280402442255): P48-Taste beim Einstecken an USB 1 halten, auf dem erscheinenden Laufwerk `usb-update.img` löschen, neu einstecken, Update wiederholen (laut RØDE nur unter Windows 10).
