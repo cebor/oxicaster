@@ -93,19 +93,22 @@ Der Baum hat 359 Knoten, 222 davon direkt unter der Wurzel. Zwischen den beiden 
 
 Die App öffnet die Session mit denselben zwei Nachrichten wie oxicaster. Danach sendet sie je Änderung eine Nachricht „Eigenschaft geändert“; das Gerät meldet diese nicht zurück.
 
-Felix hat jeden Fader einzeln bewegt, die Kopplung vorher gelöst:
+Felix hat jeden Fader einzeln bewegt, die Kopplung vorher gelöst (Headset und Wireless gekoppelt):
 
 | Quelle | Stream-Pegel: `STREAMERXSTREAMMIX.streammixmixLevel` (double 0–1) | Kopfhörer-Pegel: `MIX.mixLevelWithAnchor` (Text) |
 |---|---|---|
 | Mic | 179 | 59 |
+| Headset | 180 | 69 |
+| Wireless | 181 | 79 |
 | Pads | 182 | 169 |
 | USB 1 | 183 | 129 |
 | HDMI | 184 | 139 |
 | USB 2 | 185 | 149 |
 
 - Der Kopfhörer-Pegel ist ein Text wie `0.71|-1`: Pegel 0 bis 1, dann ein Anker (Bedeutung offen, bisher immer -1).
-- Das Kettensymbol ist `MIX.mixLink` am selben Knoten wie der Kopfhörer-Pegel.
-- Die 120 `MIX`-Knoten (59–178) sind 12 Blöcke zu je 10, ein Block je Eingang; der erste im Block ist der Kopfhörer-Mix. Die Stream-Knoten stehen dagegen in der Reihenfolge der `CHANNEL`-Knoten. Beides zusammen ergibt: Eingang 8 ist HDMI und 9 ist USB 2, umgekehrt zu CasterManager. Headset (180) und Wireless (181) sind daraus nur abgeleitet.
+- Das Kettensymbol ist `MIX.mixLink` am selben Knoten wie der Kopfhörer-Pegel. Gekoppelt schreibt die App bei jeder Bewegung beide Pegel; das Gerät koppelt sie nicht selbst, soweit im Mitschnitt zu sehen.
+- Den aktiven Eingang (Mic, Headset, Wireless) wählt die App mit `systemChannelSelected` 0, 1 oder 2.
+- Die 120 `MIX`-Knoten (59–178) sind 12 Blöcke zu je 10, ein Block je Eingang; der erste im Block ist der Kopfhörer-Mix. Die Stream-Knoten stehen dagegen in der Reihenfolge der `CHANNEL`-Knoten. Beides zusammen ergibt: Eingang 8 ist HDMI und 9 ist USB 2, umgekehrt zu CasterManager.
 - Die Pegel-Knoten haben kein Merkmal, das die Quelle nennt; sie unterscheiden sich nur durch die Position.
 - Beim Verbinden schreibt die App von sich aus. Beobachtet: Kopfhörer-Pegel Mic sowie Stream-Pegel USB 1 und USB 2 von 0 auf 0,71, `channelAdvancedProcessing` an `CHANNEL` 37 auf `true`.
 - Effektschalter: Noise Gate des Mic ist `noiseGateOn` an `CHANNEL` mit `channelInputSource` 0.
