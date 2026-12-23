@@ -1,6 +1,6 @@
 # Handoff: oxicaster
 
-Stand: 2026-12-23. `oxicaster dump` und die nur lesende App sind fertig. Zwei Dumps vom echten Gerät liegen lokal in `/dumps/`; jetzt werden die Werte Regler für Regler bestätigt.
+Stand: 2026-12-23. `oxicaster dump` und die nur lesende App sind fertig. Die Dumps vom echten Gerät liegen lokal in `/dumps/`, ein bereinigter in `tests/fixtures/streamer-x.reports`. Bestätigt sind Gain (Mic, Headset, Wireless) und Mute. Mix-Pegel und Effekte brauchen die RØDECaster App (Schritt 2).
 
 ## Idee
 
@@ -79,7 +79,7 @@ Der Baum hat 359 Knoten, 222 davon direkt unter der Wurzel. Zwischen den beiden 
 | Mute-Taste an | `EMERGENCYMUTE` | `emergencyMuteActive` (bool) | false → true |
 | Pads auf Seite 2 | `GUI` | `selectedBank` (int) | 0 → 1 |
 
-- Die Mute-Taste ändert `channelOutputMute` nicht. Laut Felix kommt `emergencyMuteActive` wohl bei jedem gewählten Kanal. Danach meldet das Gerät dreimal `mutePressed` false → false, an den `SOLOMUTEBUTTON`-Knoten 93, 94 und 95 unter `PHYSICALINTERFACE`. Offen ist, was die Taste hörbar stummschaltet.
+- Die Mute-Taste ändert `channelOutputMute` nicht. Laut Felix kommt `emergencyMuteActive` wohl bei jedem gewählten Kanal. Danach meldet das Gerät dreimal `mutePressed` false → false, an den `SOLOMUTEBUTTON`-Knoten 93, 94 und 95 unter `PHYSICALINTERFACE`. Stumm ist dabei laut Felix nur das Mic, alles andere bleibt hörbar.
 - Nach dem ersten Dump lief der Ton weiter, und die Regler reagierten auch nach dem Schließen.
 - Die Knoten-Indizes und die Reihenfolge der Kanalquellen unten stimmen mit dem Dump überein. Die 12 `STREAMERXSTREAMMIX`-Knoten (179–190) enthalten nur `streammixmixLevel`; welcher zu welcher Quelle gehört, ist offen.
 - Ein dritter Dump nach dem Zurückstellen zeigt wieder 54, `false` und 0. Die Struktur ist in allen drei Dumps gleich.

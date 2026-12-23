@@ -355,6 +355,39 @@ fn only_confirmed_properties_show_a_value() {
     app.hides("Noise gate on");
 }
 
+/// The redacted dump of a real Streamer X.
+#[test]
+fn the_overview_reads_the_state_tree_of_a_streamer_x() {
+    let scratch = Scratch::new();
+    let recording = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/streamer-x.reports");
+    let app = App::simulated(&scratch, &recording);
+    app.tap("#connect");
+    app.shows("Gain 54 dB");
+    app.shows("Gain 15 dB");
+    app.shows("Gain 0 dB");
+    app.shows("Mute off");
+    app.hides("unavailable");
+}
+
+#[test]
+fn mute_follows_the_mute_button() {
+    let (app, device, _scratch) = setup();
+    let mut tree = small_tree();
+    tree.children.push(n(
+        "EMERGENCYMUTE",
+        vec![("emergencyMuteActive", V::Bool(false))],
+        vec![],
+    ));
+    let mut link = app.connect(&device, &tree);
+    app.shows("Mute off");
+    link.send(&property_changed(
+        &[5],
+        "emergencyMuteActive",
+        V::Bool(true),
+    ));
+    app.shows("Mute on");
+}
+
 #[test]
 fn confirmed_properties_show_their_value_or_that_they_are_missing() {
     let scratch = Scratch::new();

@@ -12,12 +12,12 @@ pub struct Item {
     confirmed: Option<&'static str>,
 }
 
-/// A property of the node that has `name` and whose `key` is `id`. Positions in
-/// the tree are never used: they differ between devices and firmware versions.
+/// A property of the node that has `name` and, when several share the name, the
+/// property and value in `key`. Positions in the tree are never used: they
+/// differ between devices and firmware versions.
 struct Place {
     name: &'static str,
-    key: &'static str,
-    id: i32,
+    key: Option<(&'static str, i32)>,
     property: &'static str,
     unit: Unit,
 }
@@ -51,7 +51,10 @@ impl Item {
             .children
             .iter()
             .find(|node| {
-                node.name == place.name && node.property(place.key) == Some(&Value::Int(place.id))
+                node.name == place.name
+                    && place
+                        .key
+                        .is_none_or(|(key, id)| node.property(key) == Some(&Value::Int(id)))
             })
             .and_then(|node| node.property(place.property));
         match (&place.unit, value) {
@@ -70,8 +73,7 @@ const fn gain(input: i32, confirmed: &'static str) -> Item {
         label: "Gain",
         place: Some(Place {
             name: "INPUTSOURCE",
-            key: "inputId",
-            id: input,
+            key: Some(("inputId", input)),
             property: "inputMicrophoneGain",
             unit: Unit::Decibel,
         }),
@@ -85,8 +87,7 @@ const fn effect(input: i32, label: &'static str, property: &'static str) -> Item
         label,
         place: Some(Place {
             name: "CHANNEL",
-            key: "channelInputSource",
-            id: input,
+            key: Some(("channelInputSource", input)),
             property,
             unit: Unit::OnOff,
         }),
@@ -103,6 +104,23 @@ const MIX_LEVEL: Item = Item {
     confirmed: None,
 };
 
+/// The mute button of the Streamer X. It silences only the microphone.
+/// `CHANNEL.channelOutputMute` stays out: the button leaves it alone, and the
+/// sources contradict each other (rodey reads `true` as audible, CasterManager
+/// writes `true` to mute).
+const MUTE: Item = Item {
+    label: "Mute",
+    place: Some(Place {
+        name: "EMERGENCYMUTE",
+        key: None,
+        property: "emergencyMuteActive",
+        unit: Unit::OnOff,
+    }),
+    confirmed: Some(
+        "dumps of 2026-12-23: false -> true -> false when Felix pressed the mute button",
+    ),
+};
+
 const fn voice(input: i32, gain_confirmed: &'static str) -> [Item; 8] {
     [
         gain(input, gain_confirmed),
@@ -116,10 +134,15 @@ const fn voice(input: i32, gain_confirmed: &'static str) -> [Item; 8] {
     ]
 }
 
-const MICROPHONE: [Item; 8] = voice(
-    0,
-    "dumps of 2026-12-23: 54 -> 46 when Felix turned the microphone down",
-);
+const MICROPHONE: [Item; 9] = {
+    let [gain, mix_level, gate, compressor, deesser, eq, hpf, aphex] = voice(
+        0,
+        "dumps of 2026-12-23: 54 -> 46 when Felix turned the microphone down",
+    );
+    [
+        gain, MUTE, mix_level, gate, compressor, deesser, eq, hpf, aphex,
+    ]
+};
 const HEADSET: [Item; 8] = voice(
     1,
     "dumps of 2026-12-23 show it; 15 -> 14 -> 15 live when Felix selected the headset and turned the gain",
@@ -133,9 +156,6 @@ const WIRELESS: [Item; 2] = [
     MIX_LEVEL,
 ];
 
-/// `channelOutputMute` is missing on purpose: rodey reads `true` as audible,
-/// CasterManager writes `true` to mute. The mute button of the Streamer X leaves
-/// it alone and sets `EMERGENCYMUTE.emergencyMuteActive` (dumps of 2026-12-23).
 pub static CHANNELS: [Channel; 7] = [
     Channel {
         name: "Microphone",

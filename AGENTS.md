@@ -55,6 +55,10 @@ it for your own experiments too. Never run `oxicaster dump` or the app without
 | `src/app/` | the app: `mod.rs` state and updates, `view.rs` drawing, `theme.rs` colors |
 | `tests/support/` | simulated Streamer X and message encoder |
 
+`tests/fixtures/streamer-x.reports` is a redacted dump of Felix's Streamer X
+(all texts replaced), `small.reports` a small tree built by hand. `--simulate`
+takes both.
+
 A property in `overview.rs` gets `confirmed` only when a dump of Felix's
 Streamer X shows it and it changed with the matching control.
 
