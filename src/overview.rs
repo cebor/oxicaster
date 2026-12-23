@@ -65,7 +65,7 @@ impl Item {
 }
 
 /// Source: CasterManager c01b150, `state_manager.py`.
-const fn gain(input: i32, confirmed: &'static str) -> Item {
+const fn gain(input: i32, confirmed: Option<&'static str>) -> Item {
     Item {
         label: "Gain",
         place: Some(Place {
@@ -75,7 +75,7 @@ const fn gain(input: i32, confirmed: &'static str) -> Item {
             property: "inputMicrophoneGain",
             unit: Unit::Decibel,
         }),
-        confirmed: Some(confirmed),
+        confirmed,
     }
 }
 
@@ -105,7 +105,7 @@ const MIX_LEVEL: Item = Item {
 
 const fn voice(input: i32, gain_confirmed: &'static str) -> [Item; 8] {
     [
-        gain(input, gain_confirmed),
+        gain(input, Some(gain_confirmed)),
         MIX_LEVEL,
         effect(input, "Noise gate", "noiseGateOn"),
         effect(input, "Compressor", "compressorOn"),
@@ -139,7 +139,7 @@ pub static CHANNELS: [Channel; 7] = [
     },
     Channel {
         name: "Wireless",
-        items: &[MIX_LEVEL],
+        items: &[gain(2, None), MIX_LEVEL],
     },
     Channel {
         name: "Pads",

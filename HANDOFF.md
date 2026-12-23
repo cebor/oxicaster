@@ -85,6 +85,7 @@ Der Baum hat 359 Knoten, 222 davon direkt unter der Wurzel. Zwischen den beiden 
 - Ein dritter Dump nach dem Zurückstellen zeigt wieder 54, `false` und 0. Die Struktur ist in allen drei Dumps gleich.
 - Mic-Gain: Der Rohwert ist der Wert in dB. 54 stand laut Felix so in der RØDECaster App; das Gerät selbst zeigt keinen Gain an. Die App zeigt Änderungen live. Offen ist der Bereich.
 - Der Gain-Regler wirkt auf den gewählten Eingang. Beim Wechsel von Mic auf Headset ging `systemChannelSelected` (Knoten `SYSTEM`) von 0 auf 1, danach änderte der Regler `inputMicrophoneGain` von `INPUTSOURCE` mit `inputId` 1 (15 → 14 → 15, live in der App gesehen).
+- Wireless ist Eingang 2 und hat ebenfalls `inputMicrophoneGain` (`inputId` 2). Gesehen wurde bisher nur 0 → 0, also keine Änderung; unbestätigt. Auch beim Headset kam vor dem Wechsel des Eingangs eine Meldung mit gleichem Wert (15 → 15): Eine Meldung allein heißt nicht, dass sich etwas geändert hat.
 
 ### Streamer X laut CasterManager (sonst unbestätigt)
 
