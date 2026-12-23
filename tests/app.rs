@@ -70,6 +70,12 @@ impl App {
         self.ctl(&["wait-gone", "--timeout", "15000", &format!("={text}")]);
     }
 
+    /// Makes room for everything: what is scrolled out of sight is not in the
+    /// accessibility tree.
+    fn enlarge(&self) {
+        self.ctl(&["resize", "1600", "3000"]);
+    }
+
     fn hides(&self, text: &str) {
         let tree = self.tree();
         assert!(!tree.contains(text), "{text} is shown:\n{tree}");
@@ -358,12 +364,68 @@ fn only_confirmed_properties_show_a_value() {
         ],
         vec![],
     ));
+    app.enlarge();
     let _link = app.connect(&device, &tree);
     app.shows("Gain 34 dB");
     app.shows("Noise gate on");
     app.shows("De-esser unavailable");
-    app.shows_part("Not confirmed yet: Mix level, Noise gate");
+    app.shows("Not confirmed yet");
     app.hides("De-esser on");
+}
+
+#[test]
+fn mix_levels_show_at_their_source() {
+    let (app, device, _scratch) = setup();
+    let mut link = app.connect(&device, &mix_tree());
+    let tree = app.tree();
+    let mut rest = tree.as_str();
+    for text in [
+        "Microphone",
+        "Stream mix 10 %",
+        "Headphone mix 20 %",
+        "Headset",
+        "Stream mix 11 %",
+        "Headphone mix 21 %",
+        "Wireless",
+        "Stream mix 12 %",
+        "Headphone mix 22 %",
+        "Pads",
+        "Stream mix 13 %",
+        "Headphone mix 31 %",
+        "USB 1",
+        "Stream mix 14 %",
+        "Headphone mix 27 %",
+        "HDMI",
+        "Stream mix 15 %",
+        "Headphone mix 28 %",
+        "USB 2",
+        "Stream mix 16 %",
+        "Headphone mix 29 %",
+    ] {
+        let at = rest
+            .find(text)
+            .unwrap_or_else(|| panic!("{text} is missing or out of order:\n{tree}"));
+        rest = &rest[at + text.len()..];
+    }
+
+    // HDMI has the sixth stream level; the ten channels come before.
+    link.send(&property_changed(
+        &[15],
+        "streammixmixLevel",
+        V::Double(1.0),
+    ));
+    app.shows("Stream mix 100 %");
+}
+
+#[test]
+fn mix_levels_are_unavailable_when_the_layout_is_not_the_known_one() {
+    let (app, device, _scratch) = setup();
+    let mut link = app.connect(&device, &mix_tree());
+    app.shows("Stream mix 10 %");
+    link.send(&child_moved(&[], 4, 5));
+    app.shows("Stream mix unavailable");
+    app.hides("Stream mix 1");
+    app.hides("Headphone mix 2");
 }
 
 /// The redacted dump of a real Streamer X.
@@ -372,12 +434,55 @@ fn the_overview_reads_the_state_tree_of_a_streamer_x() {
     let scratch = Scratch::new();
     let recording = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/streamer-x.reports");
     let app = App::simulated(&scratch, &recording);
+    app.enlarge();
     app.tap("#connect");
     app.shows("Gain 54 dB");
     app.shows("Gain 15 dB");
     app.shows("Gain 0 dB");
     app.shows("Mute off");
-    app.hides("unavailable");
+    app.shows("Stream mix 71 %");
+    app.shows("Stream mix 0 %");
+    // Its level is a text, and those are redacted.
+    app.shows("Headphone mix unavailable");
+    app.shows("Mixes not linked");
+    app.shows("Mixes linked");
+    // What the RØDECaster App showed for the same raw values.
+    for text in [
+        "Processing on",
+        "Advanced on",
+        "Depth 60 %",
+        "Frequency 70.0 Hz",
+        "Slope 12 dB/Oct",
+        "Threshold -19.8 dB",
+        "Ratio 3.0:1",
+        "Attack 0.70 ms",
+        "Release 210.00 ms",
+        "Frequency 4815.8 Hz",
+        "Threshold -45.0 dB",
+        "Attack 30.00 ms",
+        "Hold 50.00 ms",
+        "Release 200.00 ms",
+        "Range -16.0 dB",
+        "Hysteresis 20 %",
+        "Ratio 2.0:1",
+        "Release 21.00 ms",
+        "Gain 2.0 dB",
+        "Low 100.0 Hz",
+        "Mid 400.0 Hz",
+        "High 10000.0 Hz",
+        "High gain 0.0 dB",
+        "Big Bottom tune 90.0 Hz",
+        "Aural Exciter tune 3500.0 Hz",
+        "Aural Exciter harmonics 55 %",
+        "Pan center",
+    ] {
+        app.shows(text);
+    }
+    assert!(
+        !app.tree()
+            .replace("Headphone mix unavailable", "")
+            .contains("unavailable")
+    );
 }
 
 #[test]
@@ -405,11 +510,12 @@ fn confirmed_properties_show_their_value_or_that_they_are_missing() {
     let device = SimulatedDevice::new(&scratch);
     let path = device.path().to_str().unwrap();
     let app = App::start(&scratch, &["--simulate", path, "--assume-confirmed"]);
+    app.enlarge();
     let mut link = app.connect(&device, &small_tree());
     app.shows("Gain 34 dB");
     app.shows("Noise gate on");
     app.shows("Compressor off");
-    app.shows("Aphex unavailable");
+    app.shows("Exciter unavailable");
     link.send(&property_changed(&[2], "inputMicrophoneGain", V::Int(12)));
     app.shows("Gain 12 dB");
 }

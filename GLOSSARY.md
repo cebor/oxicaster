@@ -9,8 +9,20 @@ The preamplification of a microphone input, in dB.
 _Avoid_: fader, volume
 
 **Mix level**:
-The loudness of one source in the stream mix.
+The loudness of one source in the **Stream mix** or the **Headphone mix**.
 _Avoid_: fader (the Streamer X has none), volume
+
+**Stream mix**:
+What the computer receives from all sources together.
+_Avoid_: main mix, output
+
+**Headphone mix**:
+What the headphones play from all sources together.
+_Avoid_: monitor mix, cue
+
+**Linked**:
+Said of a source whose two **Mix levels** move together.
+_Avoid_: coupled, synced
 
 **State tree**:
 Everything the device reports about itself: nested nodes with named, typed properties.

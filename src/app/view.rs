@@ -6,7 +6,7 @@ use gpui::{
 };
 
 use super::{Cancel, FocusNext, FocusPrevious, Oxicaster, Row, Status, theme};
-use crate::overview::{CHANNELS, Reading};
+use crate::overview::{self, EffectsReading};
 use crate::session::FREEZE_HINT;
 use crate::state::Path;
 
@@ -79,6 +79,16 @@ fn scroll(id: &'static str) -> Stateful<Div> {
         .overflow_y_scroll()
 }
 
+/// Values side by side, wrapping where the line ends.
+fn values(id: &str, values: Vec<String>) -> Div {
+    div().flex().flex_wrap().gap_x_4().children(
+        values
+            .into_iter()
+            .enumerate()
+            .map(|(i, value)| text!(id = SharedString::from(format!("{id}-{i}")), value)),
+    )
+}
+
 fn changed(id: String) -> Div {
     div()
         .text_color(theme::warning())
@@ -142,67 +152,59 @@ impl Oxicaster {
             })
     }
 
-    fn overview(&self) -> impl IntoElement {
-        // At most half of the column, so that the state tree keeps its place.
-        panel()
-            .max_h(relative(0.5))
-            .child(heading("Channels"))
-            .child(
-                scroll("channels")
+    /// The channels, and the effects of those that have some.
+    fn overview(&self) -> (Div, Option<Div>) {
+        let mut channels = Vec::new();
+        let mut effects = Vec::new();
+        for channel in overview::read(self.tree.as_ref(), self.options.assume_confirmed) {
+            let name = channel.name;
+            let id = |what: &str| SharedString::from(format!("{name}-{what}"));
+            channels.push(
+                div()
                     .flex()
-                    .flex_col()
-                    .gap_2()
-                    .children(CHANNELS.iter().map(|channel| {
-                        let id =
-                            |what: &str| SharedString::from(format!("{}-{what}", channel.name));
-                        let mut values = Vec::new();
-                        let mut unconfirmed = Vec::new();
-                        for item in channel.items {
-                            let reading = self.tree.as_ref().map_or(Reading::Unconfirmed, |tree| {
-                                item.read(tree, self.options.assume_confirmed)
-                            });
-                            match reading {
-                                Reading::Unconfirmed => unconfirmed.push(item.label),
-                                Reading::Unavailable => {
-                                    values.push(format!("{} unavailable", item.label))
-                                }
-                                Reading::Value(value) => {
-                                    values.push(format!("{} {value}", item.label))
-                                }
-                            }
-                        }
+                    .gap_3()
+                    .child(
                         div()
-                            .flex()
-                            .gap_3()
-                            .child(
-                                div()
-                                    .w(px(96.0))
-                                    .flex_none()
-                                    .child(text!(id = id("name"), channel.name)),
-                            )
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .child(div().flex().flex_wrap().gap_x_4().children(
-                                        values.into_iter().enumerate().map(|(i, value)| {
-                                            text!(id = id(&format!("value-{i}")), value)
-                                        }),
-                                    ))
-                                    .when(!unconfirmed.is_empty(), |row| {
-                                        row.child(div().text_color(theme::text_muted()).child(
-                                            text!(
-                                                id = id("unconfirmed"),
-                                                format!(
-                                                    "Not confirmed yet: {}",
-                                                    unconfirmed.join(", ")
-                                                )
-                                            ),
-                                        ))
-                                    }),
-                            )
-                    })),
-            )
+                            .w(px(96.0))
+                            .flex_none()
+                            .child(text!(id = id("name"), name)),
+                    )
+                    .child(values(&id("value"), channel.values).flex_1().min_w_0()),
+            );
+            let Some(reading) = channel.effects else {
+                continue;
+            };
+            let section = div().flex().flex_col().gap_1().child(
+                div()
+                    .text_color(theme::text_muted())
+                    .child(text!(id = id("effects"), name)),
+            );
+            effects.push(match reading {
+                EffectsReading::Unconfirmed => section.child(
+                    div()
+                        .text_color(theme::text_muted())
+                        .child(text!(id = id("unconfirmed"), "Not confirmed yet")),
+                ),
+                EffectsReading::Lines(lines) => section.children(
+                    lines
+                        .into_iter()
+                        .enumerate()
+                        .map(|(i, line)| values(&id(&format!("effect-{i}")), line)),
+                ),
+            });
+        }
+        // Limited, so that the panels below keep their place.
+        let panel = |title, id, rows: Vec<Div>| {
+            panel()
+                .max_h(relative(0.5))
+                .child(heading(title))
+                .child(scroll(id).flex().flex_col().gap_2().children(rows))
+        };
+        let has_effects = !effects.is_empty();
+        (
+            panel("Channels", "channels", channels),
+            has_effects.then(|| panel("Effects", "effects", effects)),
+        )
     }
 
     fn search(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -502,6 +504,7 @@ impl Oxicaster {
 
 impl Render for Oxicaster {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let (channels, effects) = self.overview();
         div()
             .id("oxicaster")
             .track_focus(&self.focus)
@@ -539,7 +542,7 @@ impl Render for Oxicaster {
                             .min_w_0()
                             .min_h_0()
                             .gap_3()
-                            .child(self.overview())
+                            .child(channels)
                             .child(self.tree(cx)),
                     )
                     .child(
@@ -550,6 +553,7 @@ impl Render for Oxicaster {
                             .min_w_0()
                             .min_h_0()
                             .gap_3()
+                            .children(effects)
                             .child(self.details())
                             .child(self.latest(cx)),
                     ),

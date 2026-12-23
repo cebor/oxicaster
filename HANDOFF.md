@@ -1,6 +1,6 @@
 # Handoff: oxicaster
 
-Stand: 2026-12-23. `oxicaster dump` und die nur lesende App sind fertig. Die Dumps vom echten Gerät liegen lokal in `/dumps/`, ein bereinigter in `tests/fixtures/streamer-x.reports`. Bestätigt sind Gain (Mic, Headset, Wireless) und Mute. Schritt 2 ist für das Mic erledigt: Mix-Pegel aller Quellen und Effekte des Mic sind per USB-Mitschnitt der RØDECaster App belegt. Die Effekte von Headset und Wireless hat niemand bewegt; Felix und der Aufbau im Dump sprechen dafür, dass sie gleich funktionieren.
+Stand: 2026-12-23. `oxicaster dump` und die nur lesende App sind fertig. Die Dumps vom echten Gerät liegen lokal in `/dumps/`, ein bereinigter in `tests/fixtures/streamer-x.reports`. Bestätigt sind Gain (Mic, Headset, Wireless) und Mute. Schritt 2 ist für das Mic erledigt: Mix-Pegel aller Quellen und Effekte des Mic sind per USB-Mitschnitt der RØDECaster App belegt, und oxicaster zeigt sie an. Die Effekte von Headset und Wireless hat niemand bewegt; Felix und der Aufbau im Dump sprechen dafür, dass sie gleich funktionieren.
 
 ## Idee
 
@@ -110,7 +110,9 @@ Felix hat jeden Fader einzeln bewegt, die Kopplung vorher gelöst (Headset und W
 - Das Kettensymbol ist `MIX.mixLink` am selben Knoten wie der Kopfhörer-Pegel. Gekoppelt schreibt die App bei jeder Bewegung beide Pegel; das Gerät koppelt sie nicht selbst, soweit im Mitschnitt zu sehen.
 - Den aktiven Eingang (Mic, Headset, Wireless) wählt die App mit `systemChannelSelected` 0, 1 oder 2.
 - Die 120 `MIX`-Knoten (59–178) sind 12 Blöcke zu je 10, ein Block je Eingang; der erste im Block ist der Kopfhörer-Mix. Die Stream-Knoten stehen dagegen in der Reihenfolge der `CHANNEL`-Knoten. Beides zusammen ergibt: Eingang 8 ist HDMI und 9 ist USB 2, umgekehrt zu CasterManager.
-- Die Pegel-Knoten haben kein Merkmal, das die Quelle nennt; sie unterscheiden sich nur durch die Position.
+- Die Pegel-Knoten haben kein Merkmal, das die Quelle nennt; sie unterscheiden sich nur durch die Position. oxicaster findet sie deshalb über die Position unter den gleichnamigen Knoten und zeigt sie nur, wenn der Baum so aufgebaut ist wie im Dump (`src/overview.rs`).
+- Pegel in dB: OpenStentor hat eine am Pro II gemessene Tabelle (`values.md`, 4.1). Am Streamer X unbestätigt, oxicaster zeigt deshalb Prozent.
+- Ein Dump nach der Sitzung wich vom Dump davor nur in den sechs Werten ab, die der Mitschnitt vorhersagte.
 - Beim Verbinden schreibt die App von sich aus. Beobachtet: Kopfhörer-Pegel Mic sowie Stream-Pegel USB 1 und USB 2 von 0 auf 0,71, `channelAdvancedProcessing` an `CHANNEL` 37 auf `true`.
 - Effektschalter des Mic, alle an `CHANNEL` mit `channelInputSource` 0: High-Pass `hpfOn`, De-Esser `deesserOn`, Noise Gate `noiseGateOn`, Compressor `compressorOn`, EQ `eqOn`, Aural Exciter (Ax) und Big Bottom (BB) gemeinsam `aphexOn`, Panorama `channelPanOn`. Jeder Klick sendet genau eine Nachricht.
 - Die Effektregler liegen am selben `CHANNEL`-Knoten, alle double 0 bis 1 (Rohwert `x`). An jedem Regler wurden beide Enden und ein Zwischenwert in der App abgelesen (Ausnahmen in der Tabelle):
@@ -123,7 +125,7 @@ Felix hat jeden Fader einzeln bewegt, die Kopplung vorher gelöst (Headset und W
 | `noiseGateAttack` | 0,1 bis 1000 ms | logarithmisch |
 | `noiseGateHold` | 50 bis 2000 ms | nur Enden abgelesen, laut OpenStentor logarithmisch |
 | `noiseGateRelease`, `deesserRelease` | 50 bis 2000 ms | logarithmisch |
-| `noiseGateRange` | 0 bis -100 dB, 0 ist 0 dB | etwa -100·x^1,5, nur an einem Zwischenwert geprüft |
+| `noiseGateRange` | 0 bis -100 dB, 0 ist 0 dB | `-(100 - round(100·√(1 - x)))`, Formel aus OpenStentor, trifft alle abgelesenen Werte |
 | `noiseGateHysteresis` | 0 bis 100 % | linear |
 | `compressorRatio` | 1,5 bis 4,5 | quadratisch |
 | `deesserRatio` | 1 bis 10 | quadratisch |

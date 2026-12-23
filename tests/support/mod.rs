@@ -81,6 +81,40 @@ pub fn small_tree() -> N {
     )
 }
 
+/// A state tree with the mix levels, laid out like the one of a Streamer X.
+/// The n-th stream level is 10 + n percent, the headphone level of input n is
+/// 20 + n percent, and all other mixes are at 99 percent.
+pub fn mix_tree() -> N {
+    const HEADPHONES: [&str; 12] = [
+        "0.20|-1", "0.21|-1", "0.22|-1", "0.23|-1", "0.24|-1", "0.25|-1", "0.26|-1", "0.27|-1",
+        "0.28|-1", "0.29|-1", "0.30|-1", "0.31|-1",
+    ];
+    let mut children = Vec::new();
+    for source in [0, 1, 2, 11, 7, 8, 9, -1, -1, 9] {
+        let props = vec![("channelInputSource", V::Int(source))];
+        children.push(n("CHANNEL", props, vec![]));
+    }
+    for position in 0..12 {
+        let level = V::Double(0.10 + 0.01 * f64::from(position));
+        let props = vec![("streammixmixLevel", level)];
+        children.push(n("STREAMERXSTREAMMIX", props, vec![]));
+    }
+    for input in 0..12 {
+        children.push(n("INPUTSOURCE", vec![("inputId", V::Int(input))], vec![]));
+    }
+    for headphones in HEADPHONES {
+        for mix in 0..10 {
+            let level = if mix == 0 { headphones } else { "0.99|-1" };
+            let props = vec![
+                ("mixLevelWithAnchor", V::Text(level)),
+                ("mixLink", V::Bool(false)),
+            ];
+            children.push(n("MIX", props, vec![]));
+        }
+    }
+    n("ROOT", vec![], children)
+}
+
 fn number(out: &mut Vec<u8>, v: i32) {
     let bytes = v.unsigned_abs().to_le_bytes();
     let used = 4 - bytes.iter().rev().take_while(|b| **b == 0).count();

@@ -26,7 +26,9 @@ These rules outrank every task:
   already has in the current dump. Blind writes left permanent bogus
   properties on a Pro II.
 - **Find nodes at run time** by name plus `inputId`/`channelInputSource`,
-  never by a fixed index.
+  never by a fixed index. The mix levels have no such id: `overview.rs` finds
+  them by their position among the nodes of the same name, after checking the
+  layout of the tree. That is approved for reading only.
 - **Read at once and without pause** while the device is open. It may freeze
   when reports stay unread, even after the handle is closed.
 - **Evidence before writes.** Most protocol knowledge comes from the Pro II
@@ -59,8 +61,9 @@ it for your own experiments too. Never run `oxicaster dump` or the app without
 (all texts replaced), `small.reports` a small tree built by hand. `--simulate`
 takes both.
 
-A property in `overview.rs` gets `confirmed` only when a dump of Felix's
-Streamer X shows it and it changed with the matching control.
+`overview.rs` shows a property only when a dump of Felix's Streamer X shows it
+and it changed with the matching control, on the device or in the RØDECaster
+App. What is only assumed stays behind `--assume-confirmed`.
 
 ## Stack
 
