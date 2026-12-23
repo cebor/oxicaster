@@ -83,17 +83,18 @@ Der Baum hat 359 Knoten, 222 davon direkt unter der Wurzel. Zwischen den beiden 
 - Nach dem ersten Dump lief der Ton weiter, und die Regler reagierten auch nach dem Schließen.
 - Die Knoten-Indizes und die Reihenfolge der Kanalquellen unten stimmen mit dem Dump überein. Die 12 `STREAMERXSTREAMMIX`-Knoten (179–190) enthalten nur `streammixmixLevel`; welcher zu welcher Quelle gehört, ist offen.
 - Ein dritter Dump nach dem Zurückstellen zeigt wieder 54, `false` und 0. Die Struktur ist in allen drei Dumps gleich.
-- Mic-Gain: Der Rohwert ist der Wert in dB. 54 stand laut Felix so in der RØDECaster App; das Gerät selbst zeigt keinen Gain an. Die App zeigt Änderungen live. Offen ist der Bereich.
+- Mic-Gain: Der Rohwert ist der Wert in dB. 54 stand laut Felix so in der RØDECaster App; das Gerät selbst zeigt keinen Gain an. Die App zeigt Änderungen live.
+- Gain-Bereiche, von Felix am Regler ausgefahren: Mic 0 bis 76, Headset 0 bis 40, Wireless -24 bis 12.
 - Der Gain-Regler wirkt auf den gewählten Eingang. Beim Wechsel von Mic auf Headset ging `systemChannelSelected` (Knoten `SYSTEM`) von 0 auf 1, danach änderte der Regler `inputMicrophoneGain` von `INPUTSOURCE` mit `inputId` 1 (15 → 14 → 15, live in der App gesehen).
-- Wireless ist Eingang 2 und hat ebenfalls `inputMicrophoneGain` (`inputId` 2). Der Regler änderte ihn live von 0 auf 12; 12 ist laut Felix das Maximum. Ob 0 das Minimum ist, ist offen.
+- Wireless ist Eingang 2 und hat ebenfalls `inputMicrophoneGain` (`inputId` 2). Der Regler änderte ihn live von 0 auf 12. Dass auch dieser Wert in dB ist, ist angenommen, nicht belegt.
 - Vor dem Wechsel des Eingangs meldet das Gerät den Gain noch einmal mit gleichem Wert (15 → 15, 0 → 0). Eine Meldung allein heißt also nicht, dass sich etwas geändert hat.
 
 ### Streamer X laut CasterManager (sonst unbestätigt)
 
 | Regler | Knoten-Index | Eigenschaft | Bereich |
 |---|---|---|---|
-| Mic-Gain | 191 | `inputMicrophoneGain` (u32) | 0–76 dB |
-| Headset-Gain | 192 | `inputMicrophoneGain` (u32) | 0–40 dB |
+| Mic-Gain | 191 | `inputMicrophoneGain` (laut Dump int, nicht u32) | 0–76 dB, belegt |
+| Headset-Gain | 192 | `inputMicrophoneGain` (laut Dump int, nicht u32) | 0–40 dB, belegt |
 | Mix-Pegel USB 1 / USB 2 / Pads / HDMI | 182 / 184 / 187 / 188 | `streammixmixLevel` (f64) | 0–1 |
 | Effekte Mic / Headset | `CHANNEL` 28 / 29 | `noiseGate*`, `compressor*`, `deesser*`, `eq*`, `hpf*`, `aphex*` | f64 0–1, Schalter bool |
 
