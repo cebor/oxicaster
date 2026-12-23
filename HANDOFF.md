@@ -145,6 +145,7 @@ Felix hat jeden Fader einzeln bewegt, die Kopplung vorher gelöst (Headset und W
   - Typ 3: `inputType` 0, `inputMicrophoneGain` **25**, Depth 0,7, Sparkle 0,75 und die daraus folgenden Effektwerte. `channelBypassProcessing` blieb `true`.
   - Aus- und Einschalten stellt den alten Zustand also nicht wieder her. Vorher war der Typ 0 bei `inputType` 0; die App hat ihn nicht wieder gesetzt. Laut OpenStentor ist 1 Instrument und 3 Kondensator (Gain 25 passt), 0 dort Line-in mit `inputType` 2, was für den Streamer X nicht zum Dump passt.
 - Schalter „Processing“ ist `channelBypassProcessing`, umgekehrt: `true` heißt aus. Er ändert keine anderen Werte.
+- P48 ist `INPUTSOURCE.inputPower` (int): 1 an, 0 aus. Das Gerät ändert dabei sonst nichts. Legt 48 V auf den Eingang, braucht in oxicaster eine Rückfrage.
 - `+` und `-` am Level senden den Gain in Schritten von 1.
 - Ohne Advanced zeigt die App nur die Regler Depth, Sparkle und Punch (`channelDepth`, `channelSparkle`, `channelPunch`, double 0 bis 1). Die App sendet nur diesen einen Wert; das Gerät rechnet daraus die echten Effektwerte aus und meldet sie. Aus den Endpunkten und dem Wert bei 0,6 abgeleitet:
 
