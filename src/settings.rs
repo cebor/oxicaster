@@ -22,7 +22,7 @@ pub enum EffectsReading {
     Lines {
         /// One line for each effect.
         lines: Vec<Vec<Reading>>,
-        /// Advanced is off, so only Processing can be changed.
+        /// Advanced is off, so only it and Processing can be changed.
         is_locked: bool,
     },
 }
@@ -42,6 +42,12 @@ pub struct Reading {
 pub enum Control {
     Switch(bool),
     Slider { position: f64, min: f64, max: f64 },
+}
+
+pub struct Question {
+    pub text: String,
+    /// What the button says that goes on.
+    pub confirm: &'static str,
 }
 
 /// Settings that are tested and approved together.
@@ -203,10 +209,6 @@ impl Setting {
         format!("{channel}-{}", self.property.name)
     }
 
-    pub fn channel(self) -> &'static str {
-        self.channel.name
-    }
-
     /// `None` when oxicaster never changes it.
     pub fn group(self) -> Option<Group> {
         self.property.group
@@ -296,13 +298,27 @@ impl Setting {
             .then(|| self.channel.setting(other))
     }
 
-    /// For the switch that links the mix levels, which are not equal: how the
-    /// two read.
-    pub fn unequal_levels(self, tree: &Node) -> Option<[String; 2]> {
-        if self.property.name != LINK.name {
+    /// What to ask before this switch is flipped, if that has consequences
+    /// beyond the switch itself.
+    pub fn question(self, tree: &Node) -> Option<Question> {
+        let nodes = Nodes::new(tree);
+        let Control::Switch(on) = self.control(&nodes)? else {
+            return None;
+        };
+        let channel = self.channel.name;
+        if self.property.name == ADVANCED.name && on {
+            return Some(Question {
+                text: format!(
+                    "Turning Advanced off makes the device reset the effect values of \
+                     {channel}. Your own values are lost."
+                ),
+                confirm: "Turn off and reset",
+            });
+        }
+        if self.property.name != LINK.name || on {
             return None;
         }
-        let nodes = Nodes::new(tree);
+        // The next movement makes the two levels equal, which may be loud.
         let [stream, headphones] =
             [&STREAM_MIX, &HEADPHONE_MIX].map(|level| self.channel.setting(level));
         let [
@@ -312,7 +328,15 @@ impl Setting {
         else {
             return None;
         };
-        (stream.snap(a) != headphones.snap(b)).then(|| [stream.show(a), headphones.show(b)])
+        (stream.snap(a) != headphones.snap(b)).then(|| Question {
+            text: format!(
+                "The two levels of {channel} differ: {}, {}. Linking leaves them as they are, \
+                 but the next time you move one, both take its value.",
+                stream.show(a),
+                headphones.show(b)
+            ),
+            confirm: "Link",
+        })
     }
 
     fn read(self, nodes: &Nodes, effect: Option<&str>) -> Reading {
@@ -361,8 +385,9 @@ impl Setting {
         match self.property.group? {
             Group::Effects => {
                 let is_confirmed = self.channel.effects == Some(Effects::Confirmed);
-                let is_usable =
-                    matches!(self.property.unit, Unit::Bypass) || self.channel.is_advanced(nodes);
+                let is_usable = self.property.name == ADVANCED.name
+                    || matches!(self.property.unit, Unit::Bypass)
+                    || self.channel.is_advanced(nodes);
                 if !is_confirmed || !is_usable {
                     return None;
                 }
@@ -678,7 +703,8 @@ const fn shown(label: &'static str, name: &'static str, unit: Unit, place: Place
     }
 }
 
-/// A setting on the allowlist: writing it changes nothing else on the device.
+/// A setting on the allowlist: writing it changes nothing else on the device,
+/// or `Setting::question` warns of it.
 const fn changeable(
     label: &'static str,
     name: &'static str,
@@ -730,13 +756,8 @@ static LINK: Property = changeable(
     Place::HeadphoneMix,
     Group::MixLevels,
 );
-/// Off, it makes the device reset the effects of the channel.
-const ADVANCED: Property = shown(
-    "Advanced",
-    "channelAdvancedProcessing",
-    Unit::Switch,
-    Place::Channel,
-);
+/// Turned off, it makes the device reset the effect values of the channel.
+const ADVANCED: Property = effect("Advanced", "channelAdvancedProcessing", Unit::Switch);
 
 static EFFECTS: [&[Property]; 8] = [
     &[

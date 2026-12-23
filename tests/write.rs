@@ -223,7 +223,6 @@ fn every_setting_goes_to_its_own_node() {
     let tree = app.tree();
     for id in [
         "microphone-emergencyMuteActive",
-        "microphone-channelAdvancedProcessing",
         "microphone-channelDepth",
         "microphone-channelSparkle",
         "microphone-channelPunch",
@@ -344,16 +343,16 @@ fn linked_levels_take_the_same_value() {
 fn asks_before_it_links_unequal_levels() {
     let (app, mut link, _device, _scratch) = connected_for_writing(&mix_tree());
     let linked = property_changed(&[34], "mixLink", V::Bool(true));
-    for no in ["tap #keep-apart", "key esc"] {
+    for no in ["tap #cancel", "key esc"] {
         app.tap("#microphone-mixLink");
         app.shows_part("Stream mix 10 %, Headphone mix 20 %. Linking leaves");
         app.ctl(&no.split(' ').collect::<Vec<_>>());
-        app.ctl(&["wait-gone", "#keep-apart"]);
+        app.ctl(&["wait-gone", "#cancel"]);
     }
     assert_eq!(link.changes(), Vec::<Vec<u8>>::new());
 
     app.tap("#microphone-mixLink");
-    app.tap_when_shown("#link");
+    app.tap_when_shown("#confirm");
     // The levels stay as they are until one is moved.
     assert_eq!(link.changes(), [linked]);
     app.shows("Stream mix 10 %");
@@ -367,11 +366,31 @@ fn asks_before_it_links_unequal_levels() {
 }
 
 #[test]
-fn without_advanced_only_processing_can_be_changed() {
+fn turning_advanced_off_asks_and_shows_what_the_device_resets() {
+    let (app, mut link, _scratch) = real_tree();
+    let advanced = |on| property_changed(&[28], "channelAdvancedProcessing", V::Bool(on));
+    app.tap("#microphone-channelAdvancedProcessing");
+    app.shows_part("reset the effect values of Microphone");
+    app.tap("#cancel");
+    app.ctl(&["wait-gone", "#cancel"]);
+    assert_eq!(link.changes(), Vec::<Vec<u8>>::new());
+
+    app.tap("#microphone-channelAdvancedProcessing");
+    app.tap_when_shown("#confirm");
+    assert_eq!(link.changes(), [advanced(false)]);
+    link.send(&property_changed(&[28], "compressorGain", V::Double(1.0)));
+    app.shows("Gain 9.0 dB");
+    // On again without a question: that resets nothing.
+    app.tap("#microphone-channelAdvancedProcessing");
+    assert_eq!(link.changes(), [advanced(true)]);
+}
+
+#[test]
+fn without_advanced_only_it_and_processing_can_be_changed() {
     let (app, mut link, _scratch) = real_tree();
     let advanced = |on| property_changed(&[28], "channelAdvancedProcessing", V::Bool(on));
     link.send(&advanced(false));
-    app.shows("Advanced is off, so only Processing can be changed.");
+    app.shows("Advanced is off, so only it and Processing can be changed.");
     let tree = app.tree();
     assert!(!tree.contains("id=microphone-hpf"), "{tree}");
     app.tap("#microphone-channelBypassProcessing");

@@ -265,7 +265,7 @@ impl Oxicaster {
                 .when(*is_locked && self.can_change(Group::Effects), |section| {
                     section.child(muted().child(text!(
                         id = id("locked"),
-                        "Advanced is off, so only Processing can be changed."
+                        "Advanced is off, so only it and Processing can be changed."
                     )))
                 })
                 .children(lines.iter().map(|line| self.values(line, cx))),
@@ -723,20 +723,14 @@ impl Oxicaster {
         )
     }
 
-    fn link_question(&self, cx: &mut Context<Self>) -> Option<Div> {
-        let setting = self.linking?;
-        let [stream, headphones] = setting.unequal_levels(self.tree.as_ref()?)?;
-        let what = format!(
-            "The two levels of {} differ: {stream}, {headphones}. Linking leaves them as they are, \
-             but the next time you move one, both take its value.",
-            setting.channel()
-        );
+    fn question(&self, cx: &mut Context<Self>) -> Option<Div> {
+        let question = self.asking?.question(self.tree.as_ref()?)?;
         Some(
             self.dialog(
-                what,
-                button("keep-apart", "Cancel")
+                question.text,
+                button("cancel", "Cancel")
                     .on_click(cx.listener(|this, _, window, cx| this.dismiss(window, cx))),
-                button("link", "Link")
+                button("confirm", question.confirm)
                     .on_click(cx.listener(|this, _, window, cx| this.answer(true, window, cx))),
                 cx,
             ),
@@ -764,7 +758,7 @@ impl Render for Oxicaster {
             .on_action(cx.listener(|this, _: &Cancel, window, cx| {
                 if this.drag.is_some() {
                     this.cancel_drag(cx);
-                } else if this.closing || this.linking.is_some() {
+                } else if this.closing || this.asking.is_some() {
                     this.dismiss(window, cx);
                 } else {
                     cx.propagate();
@@ -812,7 +806,7 @@ impl Render for Oxicaster {
                     ),
             )
             .child(Self::drag_listener(cx))
-            .children(self.link_question(cx))
+            .children(self.question(cx))
             .when(self.closing, |root| root.child(self.close_hint(cx)))
     }
 }

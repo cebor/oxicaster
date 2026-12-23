@@ -138,8 +138,8 @@ pub struct Oxicaster {
     write_failed: Option<String>,
     backup_failed: Option<String>,
     drag: Option<controls::Drag>,
-    /// The link switch of a source with unequal levels, while the app asks.
-    linking: Option<Setting>,
+    /// The switch that was flipped, while the app asks whether to go on.
+    asking: Option<Setting>,
     expanded: HashSet<Path>,
     selected: Path,
     /// The window itself: holds the focus when no control does, so that keys work.
@@ -179,7 +179,7 @@ impl Oxicaster {
             write_failed: None,
             backup_failed: None,
             drag: None,
-            linking: None,
+            asking: None,
             expanded: HashSet::from([Path::new()]),
             selected: Path::new(),
             focus,
@@ -203,7 +203,7 @@ impl Oxicaster {
             return true;
         }
         self.closing = true;
-        self.linking = None;
+        self.asking = None;
         window.focus(&self.hint_focus, cx);
         cx.notify();
         false
@@ -237,7 +237,7 @@ impl Oxicaster {
         self.write_failed = None;
         self.backup_failed = None;
         self.drag = None;
-        self.linking = None;
+        self.asking = None;
         cx.notify();
 
         // A session without a dump still reads the device. It goes on until the
@@ -309,7 +309,7 @@ impl Oxicaster {
         }
         if self.is_stuck() || !matches!(self.status, Status::Connected) {
             self.drag = None;
-            self.linking = None;
+            self.asking = None;
         }
     }
 

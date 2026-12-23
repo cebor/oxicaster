@@ -104,31 +104,37 @@ impl Oxicaster {
         }
     }
 
-    /// Flips a switch. Asks before it links two unequal levels: the next
-    /// movement makes them equal, which may be loud.
+    /// Flips a switch, or asks first when that has consequences.
     pub(super) fn flip(&mut self, setting: Setting, window: &mut Window, cx: &mut Context<Self>) {
         let Some(tree) = &self.tree else { return };
-        let Some(Control::Switch(on)) = setting.now(tree) else {
-            return;
-        };
-        if !on && setting.unequal_levels(tree).is_some() {
-            self.linking = Some(setting);
+        if setting.question(tree).is_some() {
+            self.asking = Some(setting);
             window.focus(&self.hint_focus, cx);
             cx.notify();
-            return;
+        } else {
+            self.flip_now(setting, cx);
         }
-        let write = setting.switch(tree, !on);
-        self.write(write.into_iter().collect(), cx);
     }
 
-    /// Closes the question about unequal levels.
-    pub(super) fn answer(&mut self, link: bool, window: &mut Window, cx: &mut Context<Self>) {
-        let setting = self.linking.take();
+    fn flip_now(&mut self, setting: Setting, cx: &mut Context<Self>) {
+        let Some(tree) = &self.tree else { return };
+        if let Some(Control::Switch(on)) = setting.now(tree) {
+            let write = setting.switch(tree, !on);
+            self.write(write.into_iter().collect(), cx);
+        }
+    }
+
+    /// Closes the question that `flip` asked.
+    pub(super) fn answer(&mut self, go_on: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let asked = self.asking.take();
         window.focus(&self.focus, cx);
         cx.notify();
-        if link && let (Some(setting), Some(tree)) = (setting, &self.tree) {
-            let write = setting.switch(tree, true);
-            self.write(write.into_iter().collect(), cx);
+        // Without the question any more, the switch changed meanwhile.
+        if go_on
+            && let (Some(setting), Some(tree)) = (asked, &self.tree)
+            && setting.question(tree).is_some()
+        {
+            self.flip_now(setting, cx);
         }
     }
 
