@@ -2,8 +2,8 @@
 //! tree, how their raw values read, and which of them oxicaster may change.
 //!
 //! Everything here is confirmed on Felix's Streamer X (firmware 1.2.1) by dumps
-//! and a USB recording of the RØDECaster App, both of 2026-12-23, except for
-//! `Effects::Assumed`. `HANDOFF.md` has the evidence.
+//! and a USB recording of the RØDECaster App, both of 2026-12-23. `HANDOFF.md`
+//! has the evidence.
 //!
 //! A `Write` can only be made here, for a setting marked as `changeable`. The
 //! device takes nothing else.
@@ -11,22 +11,107 @@
 use crate::state::{Change, Node, Path, Value};
 
 pub struct ChannelReading {
-    pub name: &'static str,
-    pub values: Vec<Reading>,
-    /// `None` for a source without effects.
-    pub effects: Option<EffectsReading>,
+    pub source: Source,
+    pub stream: Reading,
+    pub headphones: Reading,
+    pub link: Reading,
+    /// `None` for a source that is no microphone.
+    pub microphone: Option<MicrophoneReading>,
 }
 
-pub enum EffectsReading {
-    Unconfirmed,
-    Lines {
-        /// One line for each effect.
-        lines: Vec<Vec<Reading>>,
-        /// Whether the single effect values are in use.
-        is_advanced: bool,
-        /// `None` when the effects cannot be reset.
-        reset: Option<Reset>,
-    },
+pub struct MicrophoneReading {
+    pub gain: Reading,
+    /// `None` for an input the mute button leaves alone.
+    pub mute: Option<Reading>,
+    pub processing: Reading,
+    pub advanced: Reading,
+    /// Whether the single effect values are in use, and not the simple ones.
+    pub is_advanced: bool,
+    pub simple: Vec<Reading>,
+    pub effects: Vec<EffectReading>,
+    /// `None` when the effects cannot be reset.
+    pub reset: Option<Reset>,
+}
+
+impl MicrophoneReading {
+    pub fn is_muted(&self) -> bool {
+        self.mute.as_ref().is_some_and(|mute| mute.is_on())
+    }
+}
+
+pub struct EffectReading {
+    pub effect: Effect,
+    pub switch: Reading,
+    pub values: Vec<Reading>,
+}
+
+impl EffectReading {
+    /// The value of a property by its name in the state tree.
+    pub fn value(&self, name: &str) -> Option<&Reading> {
+        self.values
+            .iter()
+            .find(|reading| reading.setting.property.name == name)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Source {
+    Microphone,
+    Headset,
+    Wireless,
+    Pads,
+    Usb1,
+    Hdmi,
+    Usb2,
+}
+
+impl Source {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Microphone => "Microphone",
+            Self::Headset => "Headset",
+            Self::Wireless => "Wireless",
+            Self::Pads => "Pads",
+            Self::Usb1 => "USB 1",
+            Self::Hdmi => "HDMI",
+            Self::Usb2 => "USB 2",
+        }
+    }
+
+    /// For the elements of the app: `usb-1`.
+    pub fn id(self) -> String {
+        self.name().to_lowercase().replace(' ', "-")
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Effect {
+    HighPass,
+    DeEsser,
+    NoiseGate,
+    Compressor,
+    Equalizer,
+    Exciter,
+    Panning,
+}
+
+impl Effect {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::HighPass => "High-pass filter",
+            Self::DeEsser => "De-esser",
+            Self::NoiseGate => "Noise gate",
+            Self::Compressor => "Compressor",
+            Self::Equalizer => "Equalizer",
+            Self::Exciter => "Exciter",
+            Self::Panning => "Panning",
+        }
+    }
+
+    /// For the elements of the app: `noise-gate`.
+    pub fn id(self) -> String {
+        self.name().to_lowercase().replace(' ', "-")
+    }
 }
 
 /// A setting as the state tree has it.
@@ -34,10 +119,21 @@ pub struct Reading {
     pub setting: Setting,
     /// The setting with channel and effect, such as `Microphone Compressor Ratio`.
     pub title: String,
-    /// The label with the value, or that the device does not have it as expected.
+    pub label: &'static str,
+    /// The value, or that the device does not have it as expected.
     pub text: String,
+    /// Where a slider for it stands. `None` for a switch and for an unexpected
+    /// value.
+    pub position: Option<f64>,
     /// `None` when the setting cannot be changed.
     pub control: Option<Control>,
+}
+
+impl Reading {
+    /// Whether this is a switch that is on.
+    pub fn is_on(&self) -> bool {
+        self.text == "on"
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -64,81 +160,60 @@ impl Group {
     pub const ALL: [Self; 3] = [Self::MixLevels, Self::Gain, Self::Effects];
 }
 
-/// Reads all channels.
-pub fn read(tree: &Node, assume_confirmed: bool) -> Vec<ChannelReading> {
+/// Reads all channels, the microphones first.
+pub fn read(tree: &Node) -> Vec<ChannelReading> {
     let nodes = Nodes::new(tree);
     CHANNELS
         .iter()
-        .map(|channel| channel.read(&nodes, assume_confirmed))
+        .map(|channel| channel.read(&nodes))
         .collect()
 }
 
-pub fn channel_names() -> impl Iterator<Item = &'static str> {
-    CHANNELS.iter().map(|channel| channel.name)
-}
-
 struct Channel {
-    name: &'static str,
+    source: Source,
     /// Its `inputId` and `channelInputSource`.
     input: i32,
-    /// The range of its gain in dB. `None` for a source without a preamplifier.
+    /// The range of its gain in dB. `None` for a source without a preamplifier,
+    /// which has no effects either.
     gain: Option<(i32, i32)>,
-    effects: Option<Effects>,
 }
-
-#[derive(PartialEq)]
-enum Effects {
-    Confirmed,
-    /// The nodes look like those of the microphone, but nobody has seen them
-    /// change yet.
-    Assumed,
-}
-
-const MICROPHONE: i32 = 0;
 
 /// In the order of the `CHANNEL` nodes; `Mixes` relies on it.
 static CHANNELS: [Channel; 7] = [
     Channel {
-        name: "Microphone",
-        input: MICROPHONE,
+        source: Source::Microphone,
+        input: 0,
         gain: Some((0, 76)),
-        effects: Some(Effects::Confirmed),
     },
     Channel {
-        name: "Headset",
+        source: Source::Headset,
         input: 1,
         gain: Some((0, 40)),
-        effects: Some(Effects::Assumed),
     },
     Channel {
-        name: "Wireless",
+        source: Source::Wireless,
         input: 2,
         gain: Some((-24, 12)),
-        effects: Some(Effects::Assumed),
     },
     Channel {
-        name: "Pads",
+        source: Source::Pads,
         input: 11,
         gain: None,
-        effects: None,
     },
     Channel {
-        name: "USB 1",
+        source: Source::Usb1,
         input: 7,
         gain: None,
-        effects: None,
     },
     Channel {
-        name: "HDMI",
+        source: Source::Hdmi,
         input: 8,
         gain: None,
-        effects: None,
     },
     Channel {
-        name: "USB 2",
+        source: Source::Usb2,
         input: 9,
         gain: None,
-        effects: None,
     },
 ];
 
@@ -150,38 +225,34 @@ impl Channel {
         }
     }
 
-    fn read(&'static self, nodes: &Nodes, assume_confirmed: bool) -> ChannelReading {
+    fn read(&'static self, nodes: &Nodes) -> ChannelReading {
         let read = |property| self.setting(property).read(nodes, None);
-        let mut values = Vec::new();
-        if self.gain.is_some() {
-            values.push(read(&GAIN));
-        }
-        if self.input == MICROPHONE {
-            values.push(read(&MUTE));
-        }
-        values.extend([&STREAM_MIX, &HEADPHONE_MIX, &LINK].map(read));
-
-        let effects = self.effects.as_ref().map(|effects| {
-            if *effects == Effects::Assumed && !assume_confirmed {
-                return EffectsReading::Unconfirmed;
-            }
-            EffectsReading::Lines {
-                lines: EFFECTS
-                    .iter()
-                    .map(|line| {
-                        line.iter()
-                            .map(|property| self.setting(property).read(nodes, Some(line[0].label)))
-                            .collect()
-                    })
-                    .collect(),
-                is_advanced: self.is_advanced(nodes),
-                reset: self.reset(nodes),
-            }
+        let microphone = self.gain.map(|_| MicrophoneReading {
+            gain: read(&GAIN),
+            mute: (self.source == Source::Microphone).then(|| read(&MUTE)),
+            processing: read(&PROCESSING),
+            advanced: read(&ADVANCED),
+            is_advanced: self.is_advanced(nodes),
+            simple: SIMPLE.iter().map(read).collect(),
+            effects: EFFECTS
+                .iter()
+                .map(|(effect, switch, values)| EffectReading {
+                    effect: *effect,
+                    switch: read(switch),
+                    values: values
+                        .iter()
+                        .map(|property| self.setting(property).read(nodes, Some(*effect)))
+                        .collect(),
+                })
+                .collect(),
+            reset: self.reset(nodes),
         });
         ChannelReading {
-            name: self.name,
-            values,
-            effects,
+            source: self.source,
+            stream: read(&STREAM_MIX),
+            headphones: read(&HEADPHONE_MIX),
+            link: read(&LINK),
+            microphone,
         }
     }
 
@@ -200,7 +271,7 @@ impl Channel {
     }
 }
 
-/// Brings the effects of a channel back to how they were when the device was new.
+/// Brings the effects of a channel back to the defaults of the device.
 #[derive(Clone, Copy)]
 pub struct Reset {
     channel: &'static Channel,
@@ -229,16 +300,16 @@ impl Step {
 
 impl Reset {
     pub fn id(self) -> String {
-        format!("{}-reset", self.channel.name.to_lowercase())
+        format!("{}-reset", self.channel.source.id())
     }
 
     pub fn question(self) -> Question {
         Question {
             text: format!(
-                "This brings the effects of {} back to how they were when the device was new: \
-                 values, switches, Depth, Sparkle and Punch. Your own values are lost. \
+                "This sets the effects of {} to the defaults of the device: all values, Depth, \
+                 Sparkle and Punch. All effects are turned on. Your own values are lost. \
                  Advanced, Processing and Panning stay as they are.",
-                self.channel.name
+                self.channel.source.name()
             ),
             confirm: "Reset effects",
         }
@@ -281,15 +352,19 @@ pub struct Setting {
 
 impl PartialEq for Setting {
     fn eq(&self, other: &Self) -> bool {
-        self.channel.input == other.channel.input && self.property.name == other.property.name
+        self.channel.source == other.channel.source && self.property.name == other.property.name
     }
 }
 
 impl Setting {
     /// Unique, for the elements of the app: `usb-1-mixLink`.
     pub fn id(self) -> String {
-        let channel = self.channel.name.to_lowercase().replace(' ', "-");
-        format!("{channel}-{}", self.property.name)
+        format!("{}-{}", self.channel.source.id(), self.property.name)
+    }
+
+    /// The name of its property in the state tree, the same for all channels.
+    pub fn name(self) -> &'static str {
+        self.property.name
     }
 
     /// `None` when oxicaster never changes it.
@@ -304,12 +379,60 @@ impl Setting {
 
     /// How a slider at `position` reads.
     pub fn show(self, position: f64) -> String {
-        let value = match self.property.unit {
+        match self.property.unit {
             Unit::Decibel => Some(format!("{position} dB")),
             Unit::LevelText => Unit::Percent.show_raw(position),
             _ => self.property.unit.show_raw(position),
+        }
+        .unwrap_or_else(|| UNAVAILABLE.into())
+    }
+
+    /// What a slider at `position` stands for: dB, Hz, ms, a ratio, a part of 1,
+    /// or for panning -1 (left) to 1.
+    pub fn amount(self, position: f64) -> f64 {
+        self.property.unit.amount(position)
+    }
+
+    /// The position of a slider that stands for an amount, the inverse of
+    /// `amount`. Only for the settings with a curve.
+    pub fn position_of(self, amount: f64) -> f64 {
+        let Unit::Scaled {
+            curve, min, max, ..
+        } = &self.property.unit
+        else {
+            return amount;
         };
-        self.labelled(value)
+        let amount = amount.clamp(*min, *max);
+        match curve {
+            Curve::Linear => (amount - min) / (max - min),
+            Curve::Square => ((amount - min) / (max - min)).sqrt(),
+            Curve::Logarithmic => (amount / min).ln() / (max / min).ln(),
+        }
+    }
+
+    /// The ends of a slider.
+    pub fn range(self) -> (f64, f64) {
+        match (&self.property.unit, self.channel.gain) {
+            (Unit::Decibel, Some((min, max))) => (f64::from(min), f64::from(max)),
+            _ => (0.0, 1.0),
+        }
+    }
+
+    /// Where a slider does nothing: 0 dB or the center. Its lower end where there
+    /// is no such place.
+    pub fn neutral(self) -> f64 {
+        let (min, _) = self.range();
+        match self.property.unit {
+            Unit::Decibel => min.max(0.0),
+            Unit::Pan => 0.5,
+            Unit::Scaled {
+                curve: Curve::Linear,
+                min,
+                max,
+                ..
+            } if min < 0.0 && max > 0.0 => -min / (max - min),
+            _ => min,
+        }
     }
 
     /// The nearest position a slider can stop at.
@@ -388,12 +511,12 @@ impl Setting {
         let Control::Switch(on) = self.control(&nodes)? else {
             return None;
         };
-        let channel = self.channel.name;
+        let channel = self.channel.source.name();
         if self.property.name == ADVANCED.name && on {
             return Some(Question {
                 text: format!(
-                    "Turning Advanced off makes the device reset the effects of {channel}, their \
-                     values and switches. Only Processing and Panning stay as they are."
+                    "Turning Advanced off makes the device set the effects of {channel} to its \
+                     defaults and turn them on. Only Processing and Panning stay as they are."
                 ),
                 confirm: "Turn off and reset",
             });
@@ -413,8 +536,9 @@ impl Setting {
         };
         (stream.snap(a) != headphones.snap(b)).then(|| Question {
             text: format!(
-                "The two levels of {channel} differ: {}, {}. Linking leaves them as they are, \
-                 but the next time you move one, both take its value.",
+                "The two levels of {channel} differ: {} in the stream mix, {} in the headphone \
+                 mix. Linking leaves them as they are, but the next time you move one, both take \
+                 its value.",
                 stream.show(a),
                 headphones.show(b)
             ),
@@ -422,26 +546,39 @@ impl Setting {
         })
     }
 
-    fn read(self, nodes: &Nodes, effect: Option<&str>) -> Reading {
+    fn read(self, nodes: &Nodes, effect: Option<Effect>) -> Reading {
         let Self { channel, property } = self;
-        let value = self.value(nodes).and_then(|v| property.unit.show(v));
+        let channel = channel.source.name();
         let title = match effect {
-            Some(effect) if effect != property.label => {
-                format!("{} {effect} {}", channel.name, property.label)
-            }
-            _ => format!("{} {}", channel.name, property.label),
+            Some(effect) => format!("{channel} {} {}", effect.name(), property.label),
+            None => format!("{channel} {}", property.label),
         };
+        let value = self.value(nodes);
         Reading {
             setting: self,
             title,
-            text: self.labelled(value),
+            label: property.label,
+            text: value
+                .and_then(|v| property.unit.show(v))
+                .unwrap_or_else(|| UNAVAILABLE.into()),
+            position: value.and_then(|v| self.position(v)),
             control: self.control(nodes),
         }
     }
 
-    fn labelled(self, value: Option<String>) -> String {
-        let value = value.unwrap_or_else(|| "unavailable".into());
-        format!("{} {value}", self.property.label)
+    /// Where a slider for this value stands. `None` when it is out of range.
+    fn position(self, value: &Value) -> Option<f64> {
+        let position = match (&self.property.unit, value) {
+            (Unit::Decibel, Value::Int(v)) => f64::from(*v),
+            (Unit::LevelText, Value::Text(text)) => level(text)?,
+            (
+                Unit::Percent | Unit::Pan | Unit::Slope | Unit::Range | Unit::Scaled { .. },
+                Value::Double(raw),
+            ) => *raw,
+            _ => return None,
+        };
+        let (min, max) = self.range();
+        (min..=max).contains(&position).then_some(position)
     }
 
     fn node<'a>(self, nodes: &Nodes<'a>) -> Option<(usize, &'a Node)> {
@@ -465,37 +602,22 @@ impl Setting {
     /// `None` when the setting is not to be changed: never, not now, or not
     /// with the value the device has.
     fn control(self, nodes: &Nodes) -> Option<Control> {
-        match self.property.group? {
-            Group::Effects => {
-                let is_confirmed = self.channel.effects == Some(Effects::Confirmed);
-                let is_usable = self
-                    .property
-                    .advanced
-                    .is_none_or(|needed| needed == self.channel.is_advanced(nodes));
-                if !is_confirmed || !is_usable {
-                    return None;
-                }
-            }
-            Group::MixLevels | Group::Gain => {}
+        self.property.group?;
+        let is_usable = self
+            .property
+            .advanced
+            .is_none_or(|needed| needed == self.channel.is_advanced(nodes));
+        if !is_usable {
+            return None;
         }
-        let slider = |position, min, max| {
-            (min..=max)
-                .contains(&position)
-                .then_some(Control::Slider { position, min, max })
-        };
         match (&self.property.unit, self.value(nodes)?) {
-            (Unit::Decibel, Value::Int(v)) => {
-                let (min, max) = self.channel.gain?;
-                slider(f64::from(*v), f64::from(min), f64::from(max))
-            }
             (Unit::Switch | Unit::Link, Value::Bool(on)) => Some(Control::Switch(*on)),
             (Unit::Bypass, Value::Bool(off)) => Some(Control::Switch(!off)),
-            (Unit::LevelText, Value::Text(text)) => slider(level(text)?, 0.0, 1.0),
-            (
-                Unit::Percent | Unit::Pan | Unit::Slope | Unit::Range | Unit::Scaled { .. },
-                Value::Double(raw),
-            ) => slider(*raw, 0.0, 1.0),
-            _ => None,
+            (_, value) => {
+                let position = self.position(value)?;
+                let (min, max) = self.range();
+                Some(Control::Slider { position, min, max })
+            }
         }
     }
 
@@ -699,6 +821,8 @@ enum Place {
     Channel,
 }
 
+const UNAVAILABLE: &str = "unavailable";
+
 /// The level in a text such as `0.71|-1`.
 fn level(text: &str) -> Option<f64> {
     let (level, _anchor) = text.split_once('|')?;
@@ -727,8 +851,7 @@ enum Unit {
         curve: Curve,
         min: f64,
         max: f64,
-        decimals: usize,
-        suffix: &'static str,
+        show: fn(f64) -> String,
     },
 }
 
@@ -744,8 +867,7 @@ const fn db(min: f64, max: f64) -> Unit {
         curve: Curve::Linear,
         min,
         max,
-        decimals: 1,
-        suffix: " dB",
+        show: |amount| format!("{amount:.1} dB"),
     }
 }
 
@@ -754,8 +876,7 @@ const fn hz(curve: Curve, min: f64, max: f64) -> Unit {
         curve,
         min,
         max,
-        decimals: 1,
-        suffix: " Hz",
+        show: |amount| three_digits(amount, "Hz", "kHz"),
     }
 }
 
@@ -764,8 +885,7 @@ const fn ms(min: f64, max: f64) -> Unit {
         curve: Curve::Logarithmic,
         min,
         max,
-        decimals: 2,
-        suffix: " ms",
+        show: |amount| three_digits(amount, "ms", "s"),
     }
 }
 
@@ -774,9 +894,24 @@ const fn ratio(min: f64, max: f64) -> Unit {
         curve: Curve::Square,
         min,
         max,
-        decimals: 1,
-        suffix: ":1",
+        show: |amount| format!("{amount:.1}:1"),
     }
+}
+
+/// An amount as short as an ear needs it, from 1000 on in the larger unit.
+fn three_digits(amount: f64, unit: &str, large_unit: &str) -> String {
+    // 999.6 would read 1000.
+    let (amount, unit) = if amount.round() >= 1000.0 {
+        (amount / 1000.0, large_unit)
+    } else {
+        (amount, unit)
+    };
+    let decimals = match amount {
+        ..9.995 => 2,
+        ..99.95 => 1,
+        _ => 0,
+    };
+    format!("{amount:.decimals$} {unit}")
 }
 
 /// A setting that is only shown.
@@ -861,92 +996,122 @@ static LINK: Property = changeable(
     Place::HeadphoneMix,
     Group::MixLevels,
 );
+static PROCESSING: Property = processing("Processing", "channelBypassProcessing", Unit::Bypass);
 /// Turned off, it makes the device reset the effects of the channel.
-const ADVANCED: Property = processing("Advanced", "channelAdvancedProcessing", Unit::Switch);
+static ADVANCED: Property = processing("Advanced", "channelAdvancedProcessing", Unit::Switch);
 
-const DEPTH: Property = simple("Depth", "channelDepth");
-const SPARKLE: Property = simple("Sparkle", "channelSparkle");
-const PUNCH: Property = simple("Punch", "channelPunch");
-static SIMPLE: [Property; 3] = [DEPTH, SPARKLE, PUNCH];
+static SIMPLE: [Property; 3] = [
+    simple("Depth", "channelDepth"),
+    simple("Sparkle", "channelSparkle"),
+    simple("Punch", "channelPunch"),
+];
 
 /// What all three were in the first dump, and still are for headset and wireless.
 const SIMPLE_WHEN_NEW: f64 = 0.6;
 
-static EFFECTS: [&[Property]; 8] = [
-    &[
-        processing("Processing", "channelBypassProcessing", Unit::Bypass),
-        ADVANCED,
-        DEPTH,
-        SPARKLE,
-        PUNCH,
-    ],
-    &[
+/// Each effect with its switch and its values.
+static EFFECTS: [(Effect, Property, &[Property]); 7] = [
+    (
+        Effect::HighPass,
         effect("High-pass filter", "hpfOn", Unit::Switch),
-        effect("Frequency", "hpfFrequency", hz(Curve::Square, 20.0, 200.0)),
-        effect("Slope", "hpfSlope", Unit::Slope),
-    ],
-    &[
+        &[
+            effect("Frequency", "hpfFrequency", hz(Curve::Square, 20.0, 200.0)),
+            effect("Slope", "hpfSlope", Unit::Slope),
+        ],
+    ),
+    (
+        Effect::DeEsser,
         effect("De-esser", "deesserOn", Unit::Switch),
-        effect("Threshold", "deesserThreshold", db(-60.0, 0.0)),
-        effect("Ratio", "deesserRatio", ratio(1.0, 10.0)),
-        effect("Attack", "deesserAttack", ms(0.1, 10.0)),
-        effect("Release", "deesserRelease", ms(50.0, 2000.0)),
-        effect("Gain", "deesserGain", db(0.0, 9.0)),
-        effect(
-            "Frequency",
-            "deesserFrequency",
-            hz(Curve::Logarithmic, 1000.0, 8000.0),
-        ),
-    ],
-    &[
+        &[
+            effect("Threshold", "deesserThreshold", db(-60.0, 0.0)),
+            effect("Ratio", "deesserRatio", ratio(1.0, 10.0)),
+            effect("Attack", "deesserAttack", ms(0.1, 10.0)),
+            effect("Release", "deesserRelease", ms(50.0, 2000.0)),
+            effect("Gain", "deesserGain", db(0.0, 9.0)),
+            effect(
+                "Frequency",
+                "deesserFrequency",
+                hz(Curve::Logarithmic, 1000.0, 8000.0),
+            ),
+        ],
+    ),
+    (
+        Effect::NoiseGate,
         effect("Noise gate", "noiseGateOn", Unit::Switch),
-        effect("Threshold", "noiseGateThreshold", db(-60.0, 0.0)),
-        effect("Attack", "noiseGateAttack", ms(0.1, 1000.0)),
-        effect("Hold", "noiseGateHold", ms(50.0, 2000.0)),
-        effect("Release", "noiseGateRelease", ms(50.0, 2000.0)),
-        effect("Range", "noiseGateRange", Unit::Range),
-        effect("Hysteresis", "noiseGateHysteresis", Unit::Percent),
-    ],
-    &[
+        &[
+            effect("Threshold", "noiseGateThreshold", db(-60.0, 0.0)),
+            effect("Attack", "noiseGateAttack", ms(0.1, 1000.0)),
+            effect("Hold", "noiseGateHold", ms(50.0, 2000.0)),
+            effect("Release", "noiseGateRelease", ms(50.0, 2000.0)),
+            effect("Range", "noiseGateRange", Unit::Range),
+            effect("Hysteresis", "noiseGateHysteresis", Unit::Percent),
+        ],
+    ),
+    (
+        Effect::Compressor,
         effect("Compressor", "compressorOn", Unit::Switch),
-        effect("Threshold", "compressorThreshold", db(-60.0, 0.0)),
-        effect("Ratio", "compressorRatio", ratio(1.5, 4.5)),
-        effect("Attack", "compressorAttack", ms(0.1, 10.0)),
-        effect("Release", "compressorRelease", ms(5.0, 200.0)),
-        effect("Gain", "compressorGain", db(0.0, 9.0)),
-    ],
-    &[
+        &[
+            effect("Threshold", "compressorThreshold", db(-60.0, 0.0)),
+            effect("Ratio", "compressorRatio", ratio(1.5, 4.5)),
+            effect("Attack", "compressorAttack", ms(0.1, 10.0)),
+            effect("Release", "compressorRelease", ms(5.0, 200.0)),
+            effect("Gain", "compressorGain", db(0.0, 9.0)),
+        ],
+    ),
+    (
+        Effect::Equalizer,
         effect("Equalizer", "eqOn", Unit::Switch),
-        effect("Low", "eqLowShelf", hz(Curve::Square, 20.0, 200.0)),
-        effect("Low gain", "eqLowGain", db(-12.0, 12.0)),
-        effect("Mid", "eqMidBell", hz(Curve::Square, 200.0, 2000.0)),
-        effect("Mid gain", "eqMidGain", db(-12.0, 12.0)),
-        effect("High", "eqHighBell", hz(Curve::Square, 2000.0, 12000.0)),
-        effect("High gain", "eqHighGain", db(-12.0, 12.0)),
-    ],
+        &[
+            effect("Low", "eqLowShelf", hz(Curve::Square, 20.0, 200.0)),
+            effect("Low gain", "eqLowGain", db(-12.0, 12.0)),
+            effect("Mid", "eqMidBell", hz(Curve::Square, 200.0, 2000.0)),
+            effect("Mid gain", "eqMidGain", db(-12.0, 12.0)),
+            effect("High", "eqHighBell", hz(Curve::Square, 2000.0, 12000.0)),
+            effect("High gain", "eqHighGain", db(-12.0, 12.0)),
+        ],
+    ),
     // One switch for both parts, in the RØDECaster App too.
-    &[
+    (
+        Effect::Exciter,
         effect("Exciter", "aphexOn", Unit::Switch),
-        effect(
-            "Big Bottom tune",
-            "aphexBBTune",
-            hz(Curve::Square, 60.0, 312.0),
-        ),
-        effect("Big Bottom drive", "aphexBBDrive", Unit::Percent),
-        effect(
-            "Aural Exciter tune",
-            "aphexAETune",
-            hz(Curve::Square, 600.0, 5000.0),
-        ),
-        effect("Aural Exciter harmonics", "aphexAEMix", Unit::Percent),
-    ],
-    &[
+        &[
+            effect(
+                "Big Bottom tune",
+                "aphexBBTune",
+                hz(Curve::Square, 60.0, 312.0),
+            ),
+            effect("Big Bottom drive", "aphexBBDrive", Unit::Percent),
+            effect(
+                "Aural Exciter tune",
+                "aphexAETune",
+                hz(Curve::Square, 600.0, 5000.0),
+            ),
+            effect("Aural Exciter harmonics", "aphexAEMix", Unit::Percent),
+        ],
+    ),
+    (
+        Effect::Panning,
         effect("Panning", "channelPanOn", Unit::Switch),
-        effect("Pan", "channelPan", Unit::Pan),
-    ],
+        &[effect("Pan", "channelPan", Unit::Pan)],
+    ),
 ];
 
 impl Unit {
+    fn amount(&self, raw: f64) -> f64 {
+        match self {
+            Self::Pan => 2.0 * raw - 1.0,
+            Self::Slope => 6.0 + 6.0 * (3.0 * raw).round(),
+            Self::Range => (100.0 * (1.0 - raw).sqrt()).round() - 100.0,
+            Self::Scaled {
+                curve, min, max, ..
+            } => match curve {
+                Curve::Linear => min + (max - min) * (raw * 100.0).round() / 100.0,
+                Curve::Square => min + (max - min) * raw * raw,
+                Curve::Logarithmic => min * (max / min).powf(raw),
+            },
+            _ => raw,
+        }
+    }
     /// How many steps of a slider make up 1 of the raw value.
     fn steps_per_one(&self) -> f64 {
         match self {
@@ -985,22 +1150,9 @@ impl Unit {
             Self::Pan if percent < 50.0 => format!("left {} %", 100.0 - 2.0 * percent),
             Self::Pan if percent > 50.0 => format!("right {} %", 2.0 * percent - 100.0),
             Self::Pan => "center".into(),
-            Self::Slope => format!("{} dB/Oct", 6.0 + 6.0 * (3.0 * raw).round()),
-            Self::Range => format!("{:.1} dB", (100.0 * (1.0 - raw).sqrt()).round() - 100.0),
-            Self::Scaled {
-                curve,
-                min,
-                max,
-                decimals,
-                suffix,
-            } => {
-                let shown = match curve {
-                    Curve::Linear => min + (max - min) * percent / 100.0,
-                    Curve::Square => min + (max - min) * raw * raw,
-                    Curve::Logarithmic => min * (max / min).powf(raw),
-                };
-                format!("{shown:.decimals$}{suffix}")
-            }
+            Self::Slope => format!("{} dB/Oct", self.amount(raw)),
+            Self::Range => format!("{:.1} dB", self.amount(raw)),
+            Self::Scaled { show, .. } => show(self.amount(raw)),
         })
     }
 }

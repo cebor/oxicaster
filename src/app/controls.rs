@@ -4,14 +4,12 @@ use std::sync::mpsc;
 use std::time::Duration;
 
 use async_channel::Sender;
-use gpui::{Context, Pixels, Window};
+use gpui::{Context, Pixels, Point, Window};
 
 use super::{Oxicaster, Status, Update};
 use crate::device::Writer;
 use crate::settings::{Control, Group, Question, Reset, Setting, Write};
-
-/// How far a slider moves from one end to the other.
-pub const TRACK: Pixels = gpui::px(140.0);
+use crate::sound;
 
 /// Shortest time between two values of a setting, as in the RØDECaster App.
 const PACE: Duration = Duration::from_millis(20);
@@ -27,16 +25,31 @@ pub enum Asked {
     Reset(Reset),
 }
 
-/// A slider held by the pointer.
+/// What the pointer holds: a fader, or a point with a setting for each of its
+/// directions.
 pub struct Drag {
-    /// The slider, and the other one of the source if the two are linked.
+    from: Point<Pixels>,
+    held: Vec<Held>,
+    /// Brings back the values from before.
+    before: Vec<Write>,
+}
+
+struct Held {
+    /// The setting, and the other one of the source if the two are linked.
     settings: Vec<Setting>,
-    from: Pixels,
+    way: Way,
     start: f64,
     /// Where the hand has moved it. `None` until then.
     position: Option<f64>,
-    /// Brings back the values from before.
-    before: Vec<Write>,
+}
+
+/// How a movement of the pointer moves a setting.
+#[derive(Clone, Copy)]
+pub enum Way {
+    /// Up, from one end to the other in this distance.
+    Up(Pixels),
+    /// To the right on the scale of pitch, which is this wide.
+    Pitch(Pixels),
 }
 
 /// Sends changes until the app or the session drops the other end. Of several
@@ -193,43 +206,71 @@ impl Oxicaster {
         }));
     }
 
-    pub(super) fn grab(&mut self, setting: Setting, from: Pixels) {
+    pub(super) fn grab(&mut self, what: &[(Setting, Way)], from: Point<Pixels>) {
         let Some(tree) = &self.tree else { return };
         if self.resetting.is_some() {
             return;
         }
-        let Some(Control::Slider { position, .. }) = setting.now(tree) else {
-            return;
-        };
-        let settings: Vec<_> = [Some(setting), setting.linked(tree)]
-            .into_iter()
-            .flatten()
+        let held: Option<Vec<_>> = what
+            .iter()
+            .map(|(setting, way)| {
+                let Control::Slider { position, .. } = setting.now(tree)? else {
+                    return None;
+                };
+                Some(Held {
+                    settings: [Some(*setting), setting.linked(tree)]
+                        .into_iter()
+                        .flatten()
+                        .collect(),
+                    way: *way,
+                    start: position,
+                    position: None,
+                })
+            })
             .collect();
+        let Some(held) = held else { return };
         self.drag = Some(Drag {
-            before: settings.iter().filter_map(|s| s.keep(tree)).collect(),
-            settings,
             from,
-            start: position,
-            position: None,
+            before: held
+                .iter()
+                .flat_map(|held| &held.settings)
+                .filter_map(|setting| setting.keep(tree))
+                .collect(),
+            held,
         });
     }
 
-    pub(super) fn drag_to(&mut self, x: Pixels, cx: &mut Context<Self>) {
+    pub(super) fn drag_to(&mut self, to: Point<Pixels>, cx: &mut Context<Self>) {
         let (Some(drag), Some(tree)) = (&mut self.drag, &self.tree) else {
             return;
         };
-        let setting = drag.settings[0];
-        let Some(Control::Slider { min, max, .. }) = setting.now(tree) else {
-            return;
-        };
-        let moved = f64::from((x - drag.from) / TRACK) * (max - min);
-        let position = setting.snap(drag.start + moved).clamp(min, max);
-        // A click that trembles changes nothing.
-        if drag.position.is_none() && position == setting.snap(drag.start) {
-            return;
+        let mut moves = Vec::new();
+        for held in &mut drag.held {
+            let setting = held.settings[0];
+            let Some(Control::Slider { min, max, .. }) = setting.now(tree) else {
+                continue;
+            };
+            let position = match held.way {
+                Way::Up(travel) => {
+                    held.start + f64::from((drag.from.y - to.y) / travel) * (max - min)
+                }
+                Way::Pitch(width) => {
+                    let place = sound::place(setting.amount(held.start) as f32);
+                    let frequency = sound::frequency(place + (to.x - drag.from.x) / width);
+                    setting.position_of(f64::from(frequency))
+                }
+            };
+            let position = setting.snap(position).clamp(min, max);
+            // A click that trembles changes nothing.
+            if held.position.is_none() && position == setting.snap(held.start) {
+                continue;
+            }
+            if held.position != Some(position) {
+                held.position = Some(position);
+                moves.push((setting, position));
+            }
         }
-        if drag.position != Some(position) {
-            drag.position = Some(position);
+        for (setting, position) in moves {
             self.slide(setting, position, cx);
         }
     }
@@ -243,7 +284,7 @@ impl Oxicaster {
     /// Ends a drag and brings back the values from before.
     pub(super) fn cancel_drag(&mut self, cx: &mut Context<Self>) {
         if let Some(drag) = self.drag.take()
-            && drag.position.is_some()
+            && drag.held.iter().any(|held| held.position.is_some())
         {
             self.write(drag.before, cx);
         }
@@ -253,6 +294,10 @@ impl Oxicaster {
     /// Where the hand holds this slider, whatever the device reports meanwhile.
     pub(super) fn held_at(&self, setting: Setting) -> Option<f64> {
         let drag = self.drag.as_ref()?;
-        drag.position.filter(|_| drag.settings.contains(&setting))
+        let held = drag
+            .held
+            .iter()
+            .find(|held| held.settings.contains(&setting))?;
+        held.position
     }
 }

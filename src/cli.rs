@@ -8,18 +8,20 @@ use std::path::{Path, PathBuf};
 use crate::app;
 use crate::device::Source;
 use crate::session::{FREEZE_HINT, Session};
+use crate::sound::Feed;
 
 pub const USAGE: &str = "\
-usage: oxicaster [--simulate PATH [--assume-confirmed]]
+usage: oxicaster [--simulate PATH [--sound FILE]]
        oxicaster dump [--raw FILE] [--simulate PATH]
 
 Without a command, the app starts. `dump` prints the state tree of the
 Streamer X as JSON.
 
-  --raw FILE          also save the raw reports to a new file
-  --simulate PATH     use saved reports, or a socket with a simulated device,
-                      instead of the Streamer X
-  --assume-confirmed  show unconfirmed properties in the channel overview";
+  --raw FILE       also save the raw reports to a new file
+  --simulate PATH  use saved reports, or a socket with a simulated device,
+                   instead of the Streamer X
+  --sound FILE     take the sound for the live displays from a file: stereo,
+                   48 kHz, 32-bit little-endian float, without a header";
 
 pub enum Command {
     App(app::Options),
@@ -35,7 +37,7 @@ pub fn parse(args: impl Iterator<Item = OsString>) -> Result<Command, String> {
     let dump = args.next_if(|arg| arg == "dump").is_some();
     let mut simulate = None;
     let mut raw = None;
-    let mut assume_confirmed = false;
+    let mut sound = None;
     while let Some(arg) = args.next() {
         let mut path = || {
             args.next()
@@ -46,21 +48,23 @@ pub fn parse(args: impl Iterator<Item = OsString>) -> Result<Command, String> {
             Some("--help" | "-h") => return Ok(Command::Help),
             Some("--simulate") => simulate = Some(path()?),
             Some("--raw") if dump => raw = Some(path()?),
-            Some("--assume-confirmed") if !dump => assume_confirmed = true,
+            Some("--sound") if !dump => sound = Some(path()?),
             _ => return Err(format!("unknown argument {}", arg.display())),
         }
     }
-    if assume_confirmed && simulate.is_none() {
-        return Err("--assume-confirmed needs --simulate".into());
+    if sound.is_some() && simulate.is_none() {
+        return Err("--sound needs --simulate".into());
     }
+    // The real sound belongs to the real device.
+    let sound = match &simulate {
+        None => Some(Feed::StreamerX),
+        Some(_) => sound.map(Feed::File),
+    };
     let source = simulate.map_or(Source::Usb, Source::Simulated);
     Ok(if dump {
         Command::Dump { source, raw }
     } else {
-        Command::App(app::Options {
-            source,
-            assume_confirmed,
-        })
+        Command::App(app::Options { source, sound })
     })
 }
 

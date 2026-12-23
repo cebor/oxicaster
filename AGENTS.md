@@ -60,7 +60,9 @@ device, and never while the app is open.
 | `src/settings.rs` | settings of the channels, their source and confirmation; the allowlist and the encoder for changes |
 | `src/backup.rs` | the dump saved before anything can be changed |
 | `src/cli.rs` | arguments, `dump` |
-| `src/app/` | the app: `mod.rs` state and updates, `controls.rs` changing settings, `view.rs` drawing, `theme.rs` colors |
+| `src/sound.rs` | the stream mix from PipeWire, its levels and spectrum |
+| `src/curves.rs` | what the effects do to a sound, computed |
+| `src/app/` | the app: `mod.rs` state and updates, `controls.rs` changing settings, `view.rs` the window, `mixer.rs` and `effects.rs` the mixer page, `graph.rs` pictures of effects, `motion.rs` motor faders, `inspector.rs` the device page, `parts.rs` shared parts, `theme.rs` colors |
 | `tests/support/` | simulated Streamer X and message encoder |
 
 `tests/fixtures/streamer-x.reports` is a redacted dump of Felix's Streamer X
@@ -70,7 +72,12 @@ connect saves a backup there.
 
 `settings.rs` shows a property only when a dump of Felix's Streamer X shows it
 and it changed with the matching control, on the device or in the RØDECaster
-App. What is only assumed stays behind `--assume-confirmed`.
+App.
+
+The live displays listen to the user's microphone. Tests and experiments give
+them a file with `--sound` instead (stereo, 48 kHz, f32, no header); with
+`--simulate` and without `--sound` there is no sound. Ask Felix before listening
+to the real one, and never save it.
 
 ## Stack
 
@@ -86,6 +93,9 @@ App. What is only assumed stays behind `--assume-confirmed`.
   published version.
 
 ## UI
+
+`PRODUCT.md` says what the app is for, `DESIGN.md` how it looks and why; both
+bind every change of the UI.
 
 Design work: skill `impeccable`, with `gpui-design` for everything specific to
 GPUI. Both are vendored in `.omp/skills/`; update them with their installers,
@@ -111,8 +121,8 @@ quit
 EOF
 ```
 
-Every visible string is `text!(..)`, clickables have an id and a role;
-otherwise the accessibility tree does not show them. While connected, `quit`
+Every visible string is `text!(..)` or `said(..)`, clickables have an id and a
+role; otherwise the accessibility tree does not show them. While connected, `quit`
 takes 5 seconds: the close hint holds the window open first.
 
 ## Agent skills

@@ -23,19 +23,58 @@ fn headphones(index: i32, v: &'static str) -> Vec<u8> {
     property_changed(&[index], "mixLevelWithAnchor", V::Text(v))
 }
 
-/// The app, connected to a device with the state tree of a real one.
-fn real_tree() -> (App, Link, Scratch) {
-    let scratch = Scratch::new();
-    let device = SimulatedDevice::new(&scratch);
-    let path = device.path().to_str().unwrap();
-    let app = App::start(&scratch, &["--simulate", path]);
-    app.enlarge();
-    app.tap("#connect");
-    let mut link = device.accept();
-    link.send_reports(&streamer_x());
-    app.shows("Changes go to the device at once");
-    (app, link, scratch)
-}
+/// The effects with the names of their values.
+const EFFECTS: [(&str, &[&str]); 7] = [
+    ("high-pass-filter", &["hpfFrequency"]),
+    (
+        "de-esser",
+        &[
+            "deesserThreshold",
+            "deesserRatio",
+            "deesserAttack",
+            "deesserRelease",
+            "deesserGain",
+            "deesserFrequency",
+        ],
+    ),
+    (
+        "noise-gate",
+        &[
+            "noiseGateThreshold",
+            "noiseGateAttack",
+            "noiseGateHold",
+            "noiseGateRelease",
+            "noiseGateRange",
+            "noiseGateHysteresis",
+        ],
+    ),
+    (
+        "compressor",
+        &[
+            "compressorThreshold",
+            "compressorRatio",
+            "compressorAttack",
+            "compressorRelease",
+            "compressorGain",
+        ],
+    ),
+    (
+        "equalizer",
+        &[
+            "eqLowShelf",
+            "eqLowGain",
+            "eqMidBell",
+            "eqMidGain",
+            "eqHighBell",
+            "eqHighGain",
+        ],
+    ),
+    (
+        "exciter",
+        &["aphexBBTune", "aphexBBDrive", "aphexAETune", "aphexAEMix"],
+    ),
+    ("panning", &["channelPan"]),
+];
 
 /// Clicks a slider, which only focuses it, and presses a key.
 fn press(app: &App, id: &str, key: &str) {
@@ -54,13 +93,17 @@ fn place(app: &App, id: &str) -> [f32; 4] {
     numbers.try_into().unwrap()
 }
 
+/// Drags a fader up.
 fn drag(app: &App, id: &str, by: f32, steps: &str, ms: &str) {
     let [x, y, w, h] = place(app, id);
     let (x, y) = (x + w / 2.0, y + h / 2.0);
-    let to = (x + by).to_string();
+    let to = (y - by).to_string();
     let (x, y) = (x.to_string(), y.to_string());
-    app.ctl(&["drag", &x, &y, &to, &y, steps, ms]);
+    app.ctl(&["drag", &x, &y, &x, &to, steps, ms]);
 }
+
+/// How far the faders of the other sources travel in the large window.
+const TRAVEL: f32 = 440.0 - 14.0;
 
 /// The messages are from the USB recording of the RØDECaster App.
 #[test]
@@ -72,7 +115,7 @@ fn sends_what_the_rodecaster_app_sends() {
     };
 
     link.send(&stream(183, 0.70));
-    app.shows("Stream mix 70 %");
+    app.reads("usb-1-streammixmixLevel", "70 %");
     press(&app, "#usb-1-streammixmixLevel", "right");
     assert_eq!(
         hex(link.next_change()),
@@ -81,7 +124,7 @@ fn sends_what_the_rodecaster_app_sends() {
     );
 
     link.send(&headphones(59, "0.7|-1"));
-    app.shows("Headphone mix 70 %");
+    app.reads("microphone-mixLevelWithAnchor", "70 %");
     press(&app, "#microphone-mixLevelWithAnchor", "up");
     assert_eq!(
         hex(link.next_change()),
@@ -116,16 +159,18 @@ fn sends_what_the_rodecaster_app_sends() {
          01 01 02"
     );
 
+    app.tap("#effect-panning");
     link.send(&property_changed(&[28], "channelPan", level(0.47)));
-    app.shows("Pan left 6 %");
+    app.reads("microphone-channelPan", "left 6 %");
     press(&app, "#microphone-channelPan", "down");
     assert_eq!(
         hex(link.next_change()),
         "01 01 01 01 1c 63 68 61 6e 6e 65 6c 50 61 6e 00 01 09 04 00 00 00 e0 a3 70 dd 3f"
     );
 
+    app.tap("#effect-high-pass-filter");
     link.send(&property_changed(&[28], "hpfSlope", V::Double(0.0)));
-    app.shows("Slope 6 dB/Oct");
+    app.reads("microphone-hpfSlope", "6 dB/Oct");
     press(&app, "#microphone-hpfSlope", "right");
     assert_eq!(
         hex(link.next_change()),
@@ -151,7 +196,10 @@ fn every_setting_goes_to_its_own_node() {
         link.send(&stream(stream_node, 0.5));
         let link_off = property_changed(&[headphone_node], "mixLink", V::Bool(false));
         link.send(&link_off);
-        app.ctl(&["wait-for", &format!("#{id}-mixLevelWithAnchor")]);
+        if headphone_node < 80 {
+            app.tap(&format!("#choose-{id}"));
+        }
+        app.reads(&format!("{id}-mixLink"), "Link");
         press(&app, &format!("#{id}-streammixmixLevel"), "right");
         assert_eq!(link.next_change(), stream(stream_node, 0.51), "{id}");
         press(&app, &format!("#{id}-mixLevelWithAnchor"), "left");
@@ -163,73 +211,45 @@ fn every_setting_goes_to_its_own_node() {
         ("headset", 192, 16),
         ("wireless", 193, 1),
     ] {
+        app.tap(&format!("#choose-{id}"));
         press(&app, &format!("#{id}-inputMicrophoneGain"), "right");
         let expected = property_changed(&[node], "inputMicrophoneGain", V::Int(gain));
         assert_eq!(link.next_change(), expected, "{id}");
     }
-    for name in [
-        "hpfOn",
-        "deesserOn",
-        "noiseGateOn",
-        "compressorOn",
-        "eqOn",
-        "aphexOn",
-        "channelPanOn",
-    ] {
-        link.send(&property_changed(&[28], name, V::Bool(false)));
-        app.ctl(&["wait-idle"]);
-        app.tap(&format!("#microphone-{name}"));
-        let expected = property_changed(&[28], name, V::Bool(true));
-        assert_eq!(link.next_change(), expected, "{name}");
-    }
-    for name in [
-        "hpfFrequency",
-        "deesserThreshold",
-        "deesserRatio",
-        "deesserAttack",
-        "deesserRelease",
-        "deesserGain",
-        "deesserFrequency",
-        "noiseGateThreshold",
-        "noiseGateAttack",
-        "noiseGateHold",
-        "noiseGateRelease",
-        "noiseGateRange",
-        "noiseGateHysteresis",
-        "compressorThreshold",
-        "compressorRatio",
-        "compressorAttack",
-        "compressorRelease",
-        "compressorGain",
-        "eqLowShelf",
-        "eqLowGain",
-        "eqMidBell",
-        "eqMidGain",
-        "eqHighBell",
-        "eqHighGain",
-        "aphexBBTune",
-        "aphexBBDrive",
-        "aphexAETune",
-        "aphexAEMix",
-        "channelPan",
-    ] {
-        link.send(&property_changed(&[28], name, V::Double(0.5)));
-        app.ctl(&["wait-idle"]);
-        press(&app, &format!("#microphone-{name}"), "right");
-        let expected = property_changed(&[28], name, level(0.51));
-        assert_eq!(link.next_change(), expected, "{name}");
-    }
-    // What has side effects or is not confirmed has no control.
-    let tree = app.tree();
-    for id in [
-        "microphone-emergencyMuteActive",
-        "microphone-channelDepth",
-        "microphone-channelSparkle",
-        "microphone-channelPunch",
-        "headset-hpfOn",
-        "wireless-hpfOn",
-    ] {
-        assert!(!tree.contains(&format!("id={id}")), "{id} is a control");
+    for (id, node) in [("microphone", 28), ("headset", 29), ("wireless", 30)] {
+        app.tap(&format!("#choose-{id}"));
+        let advanced = property_changed(&[node], "channelAdvancedProcessing", V::Bool(true));
+        link.send(&advanced);
+        for name in [
+            "hpfOn",
+            "deesserOn",
+            "noiseGateOn",
+            "compressorOn",
+            "eqOn",
+            "aphexOn",
+            "channelPanOn",
+        ] {
+            link.send(&property_changed(&[node], name, V::Bool(false)));
+            app.ctl(&["wait-idle"]);
+            app.tap(&format!("#{id}-{name}"));
+            let expected = property_changed(&[node], name, V::Bool(true));
+            assert_eq!(link.next_change(), expected, "{id} {name}");
+        }
+        for (effect, names) in EFFECTS {
+            app.tap(&format!("#effect-{effect}"));
+            for name in names {
+                link.send(&property_changed(&[node], name, V::Double(0.5)));
+                app.ctl(&["wait-idle"]);
+                press(&app, &format!("#{id}-{name}"), "right");
+                let expected = property_changed(&[node], name, level(0.51));
+                assert_eq!(link.next_change(), expected, "{id} {name}");
+            }
+        }
+        // What has side effects has no control.
+        app.hides("emergencyMuteActive");
+        app.hides("channelDepth");
+        app.hides("channelSparkle");
+        app.hides("channelPunch");
     }
 }
 
@@ -241,12 +261,13 @@ fn the_gain_stops_at_the_limits_of_its_input() {
         ("headset", 192, 0, 40),
         ("wireless", 193, -24, 12),
     ] {
+        app.tap(&format!("#choose-{id}"));
         let id = format!("#{id}-inputMicrophoneGain");
         let gain = |v| property_changed(&[node], "inputMicrophoneGain", V::Int(v));
-        drag(&app, &id, 400.0, "4", "100");
+        drag(&app, &id, 500.0, "4", "100");
         assert_eq!(link.changes().last(), Some(&gain(max)));
         app.ctl(&["key", "right"]);
-        drag(&app, &id, -400.0, "4", "100");
+        drag(&app, &id, -500.0, "4", "100");
         assert_eq!(link.changes().last(), Some(&gain(min)));
         app.ctl(&["key", "left"]);
         assert_eq!(link.changes(), Vec::<Vec<u8>>::new());
@@ -256,9 +277,9 @@ fn the_gain_stops_at_the_limits_of_its_input() {
 #[test]
 fn a_drag_starts_where_the_slider_is_and_ends_where_the_hand_does() {
     let (app, mut link, _device, _scratch) = connected(&mix_tree());
-    // The track is 140 wide; USB 2 starts at 16 percent.
-    drag(&app, "#usb-2-streammixmixLevel", 70.0, "60", "600");
-    app.shows("Stream mix 66 %");
+    // USB 2 starts at 16 percent.
+    drag(&app, "#usb-2-streammixmixLevel", TRAVEL / 2.0, "60", "600");
+    app.reads("usb-2-streammixmixLevel", "66 %");
     let changes = link.changes();
     assert_eq!(changes.last(), Some(&stream(16, 0.66)));
     // Heard while dragging, but not more often than every 20 ms.
@@ -266,12 +287,40 @@ fn a_drag_starts_where_the_slider_is_and_ends_where_the_hand_does() {
 }
 
 #[test]
+fn a_point_of_the_equalizer_follows_the_hand_in_both_directions() {
+    let (app, mut link, _scratch) = real_tree();
+    app.reads("microphone-eqMidBell", "400 Hz");
+    let point = "#microphone-eqMidBell-point";
+    app.ctl(&["wait-idle"]);
+    let center = |app: &App| {
+        let [x, y, w, h] = place(app, point);
+        (x + w / 2.0, y + h / 2.0)
+    };
+    let (x, y) = center(&app);
+    let (to_x, to_y) = (x + 60.0, y - 50.0);
+    let [from_x, from_y, x2, y2] = [x, y, to_x, to_y].map(|v| v.to_string());
+    app.ctl(&["drag", &from_x, &from_y, &x2, &y2, "12", "200"]);
+    app.ctl(&["wait-idle"]);
+    // Within one step of a hundredth of the range.
+    let (x, y) = center(&app);
+    assert!((x - to_x).abs() < 6.0, "{x} is not {to_x}");
+    assert!((y - to_y).abs() < 4.0, "{y} is not {to_y}");
+    assert!(link.changes().len() >= 2);
+
+    // It stops at the ends of its band.
+    let [x, y] = [x, y].map(|v| v.to_string());
+    app.ctl(&["drag", &x, &y, "0", "2999", "6", "100"]);
+    app.reads("microphone-eqMidBell", "200 Hz");
+    app.reads("microphone-eqMidGain", "-12.0 dB");
+}
+
+#[test]
 fn clicks_and_the_wheel_change_nothing() {
     let (app, mut link, _device, _scratch) = connected(&mix_tree());
     for id in ["#usb-2-streammixmixLevel", "#usb-2-mixLevelWithAnchor"] {
         let [x, y, w, h] = place(&app, id);
-        for x in [x + 2.0, x + w - 2.0] {
-            let (x, y) = (x.to_string(), (y + h - 4.0).to_string());
+        for y in [y + 4.0, y + h / 2.0, y + h - 4.0] {
+            let (x, y) = ((x + w / 2.0).to_string(), y.to_string());
             app.ctl(&["click", &x, &y]);
             app.ctl(&["dblclick", &x, &y]);
             app.ctl(&["scroll", &x, &y, "3"]);
@@ -289,19 +338,41 @@ fn escape_brings_back_the_exact_value() {
     let exact = 0.527_046_263_217_926;
     let before = property_changed(&[28], "hpfFrequency", V::Double(exact));
     link.send(&before);
-    app.shows("Frequency 70.0 Hz");
-    let [x, y, w, h] = place(&app, "#microphone-hpfFrequency");
-    let (x, y) = (x + w / 2.0, (y + h / 2.0).to_string());
-    app.ctl(&["move", &x.to_string(), &y]);
+    app.tap("#effect-high-pass-filter");
+    app.reads("microphone-hpfFrequency", "70.0 Hz");
+    // A point of the equalizer holds two settings.
+    app.tap("#effect-equalizer");
+    app.reads("microphone-eqMidBell", "400 Hz");
+    let [x, y, w, h] = place(&app, "#microphone-eqMidBell-point");
+    let (x, y) = (x + w / 2.0, y + h / 2.0);
+    app.ctl(&["click", &x.to_string(), &y.to_string()]);
+    assert_eq!(link.changes(), Vec::<Vec<u8>>::new());
+    app.ctl(&["move", &x.to_string(), &y.to_string()]);
     app.ctl(&["down"]);
-    app.ctl(&["move", &(x + 30.0).to_string(), &y]);
+    app.ctl(&["move", &(x + 60.0).to_string(), &(y - 40.0).to_string()]);
+    let moved = link.changes();
+    assert_eq!(moved.len(), 2);
+    app.ctl(&["key", "esc"]);
+    let back = [
+        property_changed(&[28], "eqMidBell", V::Double(f64::from(1.0_f32 / 3.0))),
+        property_changed(&[28], "eqMidGain", V::Double(0.5)),
+    ];
+    assert_eq!(link.changes(), back);
+    app.ctl(&["up"]);
+
+    app.tap("#effect-high-pass-filter");
+    let [x, y, w, h] = place(&app, "#microphone-hpfFrequency");
+    let (x, y) = ((x + w / 2.0).to_string(), y + h / 2.0);
+    app.ctl(&["move", &x, &y.to_string()]);
+    app.ctl(&["down"]);
+    app.ctl(&["move", &x, &(y - 30.0).to_string()]);
     let moved = link.next_change();
     assert_ne!(moved, before);
     app.ctl(&["key", "esc"]);
     assert_eq!(link.next_change(), before);
-    app.shows("Frequency 70.0 Hz");
+    app.reads("microphone-hpfFrequency", "70.0 Hz");
     // The hand is still there, but holds nothing any more.
-    app.ctl(&["move", &(x + 60.0).to_string(), &y]);
+    app.ctl(&["move", &x, &(y - 60.0).to_string()]);
     app.ctl(&["up"]);
     assert_eq!(link.changes(), Vec::<Vec<u8>>::new());
 }
@@ -312,11 +383,11 @@ fn linked_levels_take_the_same_value() {
     // Input 0 has the first block of mixes, after 10 channels, 12 stream levels
     // and 12 inputs.
     link.send(&headphones(34, "0.10|-1"));
-    app.shows("Headphone mix 10 %");
+    app.reads("microphone-mixLevelWithAnchor", "10 %");
     app.tap("#microphone-mixLink");
     let linked = property_changed(&[34], "mixLink", V::Bool(true));
     assert_eq!(link.next_change(), linked);
-    app.shows("Mixes linked");
+    app.reads("microphone-mixLink", "Linked");
 
     press(&app, "#microphone-streammixmixLevel", "right");
     assert_eq!(link.next_change(), stream(10, 0.11));
@@ -327,11 +398,11 @@ fn linked_levels_take_the_same_value() {
 
     // Escape brings back both.
     let [x, y, ..] = place(&app, "#microphone-streammixmixLevel");
-    let (x, y) = (x + 10.0, (y + 10.0).to_string());
-    app.ctl(&["move", &x.to_string(), &y]);
+    let (x, y) = ((x + 10.0).to_string(), y + 200.0);
+    app.ctl(&["move", &x, &y.to_string()]);
     app.ctl(&["down"]);
-    app.ctl(&["move", &(x + 14.0).to_string(), &y]);
-    app.shows("Headphone mix 22 %");
+    app.ctl(&["move", &x, &(y - 0.1 * (440.0 - 22.0)).to_string()]);
+    app.reads("microphone-mixLevelWithAnchor", "22 %");
     link.changes();
     app.ctl(&["key", "esc"]);
     app.ctl(&["up"]);
@@ -345,7 +416,7 @@ fn asks_before_it_links_unequal_levels() {
     let linked = property_changed(&[34], "mixLink", V::Bool(true));
     for no in ["tap #cancel", "key esc"] {
         app.tap("#microphone-mixLink");
-        app.shows_part("Stream mix 10 %, Headphone mix 20 %. Linking leaves");
+        app.shows_part("10 % in the stream mix, 20 % in the headphone mix. Linking leaves");
         app.ctl(&no.split(' ').collect::<Vec<_>>());
         app.ctl(&["wait-gone", "#cancel"]);
     }
@@ -355,14 +426,14 @@ fn asks_before_it_links_unequal_levels() {
     app.tap_when_shown("#confirm");
     // The levels stay as they are until one is moved.
     assert_eq!(link.changes(), [linked]);
-    app.shows("Stream mix 10 %");
-    app.shows("Headphone mix 20 %");
+    app.reads("microphone-streammixmixLevel", "10 %");
+    app.reads("microphone-mixLevelWithAnchor", "20 %");
     press(&app, "#microphone-streammixmixLevel", "right");
     let both = [stream(10, 0.11), headphones(34, "0.11|-1")];
     assert_eq!(link.changes(), both);
     // Apart again without a question.
     app.tap("#microphone-mixLink");
-    app.shows("Mixes not linked");
+    app.reads("microphone-mixLink", "Link");
 }
 
 #[test]
@@ -370,7 +441,7 @@ fn turning_advanced_off_asks_and_shows_what_the_device_resets() {
     let (app, mut link, _scratch) = real_tree();
     let advanced = |on| property_changed(&[28], "channelAdvancedProcessing", V::Bool(on));
     app.tap("#microphone-channelAdvancedProcessing");
-    app.shows_part("reset the effects of Microphone");
+    app.shows_part("set the effects of Microphone to its defaults");
     app.tap("#cancel");
     app.ctl(&["wait-gone", "#cancel"]);
     assert_eq!(link.changes(), Vec::<Vec<u8>>::new());
@@ -378,6 +449,7 @@ fn turning_advanced_off_asks_and_shows_what_the_device_resets() {
     app.tap("#microphone-channelAdvancedProcessing");
     app.tap_when_shown("#confirm");
     assert_eq!(link.changes(), [advanced(false)]);
+    app.tap("#effect-compressor");
     link.send(&property_changed(&[28], "compressorGain", V::Double(1.0)));
     app.shows("Gain 9.0 dB");
     // On again without a question: that resets nothing.
@@ -390,9 +462,14 @@ fn without_advanced_depth_sparkle_and_punch_replace_the_effect_values() {
     let (app, mut link, _scratch) = real_tree();
     let advanced = |on| property_changed(&[28], "channelAdvancedProcessing", V::Bool(on));
     app.hides("id=microphone-channelDepth");
+    app.tap("#effect-compressor");
     link.send(&advanced(false));
-    app.shows("Advanced is off: Depth, Sparkle and Punch set the effects below.");
-    app.hides("id=microphone-hpf");
+    app.shows("Advanced is off: Depth, Sparkle and Punch set the effects.");
+    // Its values are only shown, and a switch only says what it is.
+    app.shows("Gain 2.0 dB");
+    app.hides("id=microphone-compressorGain-text");
+    app.tap("#microphone-compressorOn");
+    assert_eq!(link.changes(), Vec::<Vec<u8>>::new());
     press(&app, "#microphone-channelDepth", "right");
     // As in the USB recording of the RØDECaster App.
     let message = [
@@ -412,7 +489,7 @@ fn without_advanced_depth_sparkle_and_punch_replace_the_effect_values() {
     app.tap("#microphone-channelBypassProcessing");
     assert_eq!(link.changes().len(), 1);
     link.send(&advanced(true));
-    app.ctl(&["wait-for", "#microphone-hpfOn"]);
+    app.ctl(&["wait-for", "#microphone-compressorGain-text"]);
     app.hides("id=microphone-channelDepth");
 }
 
@@ -425,9 +502,8 @@ fn the_effects_are_reset_in_steps_and_advanced_stays_as_it_was() {
     for name in simple {
         link.send(&set(name, V::Double(0.25)));
     }
-    app.shows("Punch 25 %");
     app.tap("#microphone-reset");
-    app.shows_part("Depth, Sparkle and Punch. Your own values are lost.");
+    app.shows_part("all values, Depth, Sparkle and Punch.");
     app.tap("#cancel");
     app.ctl(&["wait-gone", "#cancel"]);
     assert_eq!(link.changes(), Vec::<Vec<u8>>::new());
@@ -449,7 +525,7 @@ fn the_effects_are_reset_in_steps_and_advanced_stays_as_it_was() {
 
     link.send(&advanced(false));
     link.send(&set("channelPunch", V::Double(0.25)));
-    app.shows("Punch 25 %");
+    app.reads("microphone-channelPunch", "25 %");
     app.tap("#microphone-reset");
     app.tap_when_shown("#confirm");
     assert_eq!(link.next_change(), set("channelPunch", level(0.6)));
@@ -473,22 +549,29 @@ fn a_reset_stops_when_a_change_cannot_be_sent() {
 #[test]
 fn a_setting_the_device_does_not_have_as_expected_is_locked() {
     let (app, mut link, _scratch) = real_tree();
-    let gone = |id: &str| app.ctl(&["wait-gone", id]);
     link.send(&property_removed(&[28], "eqOn"));
-    gone("#microphone-eqOn");
-    app.shows("Equalizer unavailable");
+    app.shows("unavailable");
+    app.tap("#microphone-eqOn");
     link.send(&property_changed(&[28], "eqLowGain", V::Int(1)));
-    gone("#microphone-eqLowGain");
     link.send(&property_changed(&[28], "eqMidGain", V::Double(1.5)));
-    gone("#microphone-eqMidGain");
     link.send(&property_changed(&[191], "inputMicrophoneGain", V::Int(77)));
-    gone("#microphone-inputMicrophoneGain");
     // Another layout locks all mix levels, but not the rest.
     link.send(&child_moved(&[], 31, 32));
-    gone("#usb-2-streammixmixLevel");
-    gone("#microphone-mixLink");
-    app.ctl(&["wait-for", "#headset-inputMicrophoneGain"]);
+    for (id, value) in [
+        ("microphone-eqLowGain", "unavailable"),
+        ("microphone-eqMidGain", "unavailable"),
+        ("microphone-inputMicrophoneGain", "77 dB"),
+        ("usb-2-streammixmixLevel", "unavailable"),
+    ] {
+        app.reads(id, value);
+        press(&app, &format!("#{id}"), "right");
+        drag(&app, &format!("#{id}"), 40.0, "4", "50");
+    }
+    app.tap("#microphone-mixLink");
     assert_eq!(link.changes(), Vec::<Vec<u8>>::new());
+    app.tap("#choose-headset");
+    press(&app, "#headset-inputMicrophoneGain", "right");
+    assert_eq!(link.changes().len(), 1);
 }
 
 #[test]
@@ -498,12 +581,13 @@ fn a_change_that_cannot_be_sent_locks_everything_until_reconnecting() {
     press(&app, "#usb-2-streammixmixLevel", "right");
     app.shows_part("A change could not be sent");
     app.shows("Read-only");
-    app.ctl(&["wait-gone", "#usb-2-streammixmixLevel"]);
+    press(&app, "#usb-2-streammixmixLevel", "right");
+    app.reads("usb-2-streammixmixLevel", "17 %");
 
     let mut again = app.connect(&device, &mix_tree());
     app.shows("Changes go to the device at once");
     // The real value is back, and nothing was sent again.
-    app.shows("Stream mix 16 %");
+    app.reads("usb-2-streammixmixLevel", "16 %");
     assert_eq!(again.changes(), Vec::<Vec<u8>>::new());
     press(&app, "#usb-2-streammixmixLevel", "right");
     assert_eq!(again.next_change(), stream(16, 0.17));
@@ -514,14 +598,19 @@ fn a_message_that_does_not_fit_locks_everything_until_reconnecting() {
     let (app, mut link, device, _scratch) = connected(&mix_tree());
     link.send(&property_changed(&[999], "x", V::Int(1)));
     app.shows_part("Unreadable messages: 1.");
-    app.ctl(&["wait-gone", "#usb-2-streammixmixLevel"]);
+    app.shows("Read-only");
     // Not even a new dump unlocks them.
     link.send(&full_sync(&mix_tree()));
     app.ctl(&["wait-idle"]);
     app.shows("Read-only");
+    press(&app, "#usb-2-streammixmixLevel", "right");
+    drag(&app, "#usb-2-streammixmixLevel", 40.0, "4", "50");
+    assert_eq!(link.changes(), Vec::<Vec<u8>>::new());
 
-    let _again = app.connect(&device, &mix_tree());
-    app.ctl(&["wait-for", "#usb-2-streammixmixLevel"]);
+    let mut again = app.connect(&device, &mix_tree());
+    app.shows("Changes go to the device at once");
+    press(&app, "#usb-2-streammixmixLevel", "right");
+    assert_eq!(again.next_change(), stream(16, 0.17));
 }
 
 #[test]
@@ -530,30 +619,31 @@ fn the_last_change_wins_but_a_held_slider_stays_with_the_hand() {
     press(&app, "#usb-2-streammixmixLevel", "right");
     assert_eq!(link.next_change(), stream(16, 0.17));
     link.send(&stream(16, 0.9));
-    app.shows("Stream mix 90 %");
+    app.reads("usb-2-streammixmixLevel", "90 %");
     app.ctl(&["key", "left"]);
     assert_eq!(link.next_change(), stream(16, 0.89));
 
     let [x, y, w, h] = place(&app, "#usb-2-streammixmixLevel");
-    let (x, y) = (x + w / 2.0, (y + h / 2.0).to_string());
-    app.ctl(&["move", &x.to_string(), &y]);
+    let (x, y) = ((x + w / 2.0).to_string(), y + h / 2.0);
+    app.ctl(&["move", &x, &y.to_string()]);
     app.ctl(&["down"]);
-    app.ctl(&["move", &(x - 14.0).to_string(), &y]);
-    app.shows("Stream mix 79 %");
+    app.ctl(&["move", &x, &(y + TRAVEL / 10.0).to_string()]);
+    app.reads("usb-2-streammixmixLevel", "79 %");
     link.send(&stream(16, 0.3));
     link.send(&stream(15, 0.44));
-    app.shows("Stream mix 44 %");
-    app.shows("Stream mix 79 %");
+    app.reads("hdmi-streammixmixLevel", "44 %");
+    app.reads("usb-2-streammixmixLevel", "79 %");
     app.ctl(&["up"]);
-    app.shows("Stream mix 30 %");
+    app.reads("usb-2-streammixmixLevel", "30 %");
 }
 
 #[test]
 fn own_changes_are_in_the_list_of_the_latest() {
     let (app, mut link, _device, _scratch) = connected(&mix_tree());
     link.send(&headphones(34, "0.5|-1"));
-    app.shows("Headphone mix 50 %");
+    app.reads("microphone-mixLevelWithAnchor", "50 %");
     press(&app, "#microphone-mixLevelWithAnchor", "right");
+    app.tap("#page-device");
     app.shows_part("to \"0.51|-1\"");
 }
 
@@ -602,6 +692,8 @@ fn nothing_can_be_changed_without_a_backup() {
     let mut link = app.connect(&device, &mix_tree());
     app.shows_part("Nothing can be changed without a backup");
     app.shows("Read-only");
-    app.hides("id=usb-2-");
+    press(&app, "#usb-2-streammixmixLevel", "right");
+    app.tap("#usb-2-mixLink");
+    app.reads("usb-2-streammixmixLevel", "16 %");
     assert_eq!(link.changes(), Vec::<Vec<u8>>::new());
 }

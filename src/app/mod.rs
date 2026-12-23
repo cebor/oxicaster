@@ -1,26 +1,46 @@
 //! The app: what it knows about the device, and how that changes.
 
 mod controls;
+mod effects;
+mod graph;
+mod inspector;
+mod mixer;
+mod motion;
+mod parts;
 mod theme;
 mod view;
 
+use std::cell::Cell;
 use std::collections::{HashMap, HashSet, VecDeque};
-use std::sync::mpsc;
+use std::rc::Rc;
+use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
 
 use async_channel::{Receiver, Sender};
 use gpui::{
-    App, Bounds, Context, FocusHandle, KeyBinding, KeyDownEvent, Task, TitlebarOptions, Window,
-    WindowBounds, WindowOptions, actions, prelude::*, px, size,
+    App, Bounds, Context, FocusHandle, KeyBinding, KeyDownEvent, Pixels, ScrollHandle, Size, Task,
+    TitlebarOptions, UniformListScrollHandle, Window, WindowBounds, WindowOptions, actions,
+    prelude::*, px, size,
 };
 
 use crate::backup;
 use crate::device::{Access, Source};
 use crate::session::{Dump, Error, Event, Session};
-use crate::settings::Write;
+use crate::settings::{self, Effect, Write};
+use crate::sound::{self, Feed, Frame};
 use crate::state::{Change, Message, Node, Path, Shift, Value};
 
-actions!(oxicaster, [FocusNext, FocusPrevious, Cancel]);
+actions!(
+    oxicaster,
+    [
+        FocusNext,
+        FocusPrevious,
+        Cancel,
+        ChooseMicrophone,
+        ChooseHeadset,
+        ChooseWireless
+    ]
+);
 
 /// How long a changed property stays marked.
 const MARK: Duration = Duration::from_secs(3);
@@ -32,22 +52,34 @@ const LATEST: usize = 200;
 
 pub struct Options {
     pub source: Source,
-    pub assume_confirmed: bool,
+    /// Where the live displays get the sound from. `None` for no displays.
+    pub sound: Option<Feed>,
 }
 
 pub fn run(options: Options) {
     let init = move |cx: &mut App| open(options, cx);
     #[cfg(feature = "remote")]
-    gpui_remote::Remote::new().run(gpui::Application::with_platform, init);
+    gpui_remote::Remote::new().run(
+        |platform| gpui::Application::with_platform(platform).with_assets(parts::Assets),
+        init,
+    );
     #[cfg(not(feature = "remote"))]
-    gpui_platform::application().run(init);
+    gpui_platform::application()
+        .with_assets(parts::Assets)
+        .run(init);
 }
 
 fn open(options: Options, cx: &mut App) {
+    if let Err(e) = cx.text_system().add_fonts(parts::fonts()) {
+        eprintln!("The font does not load: {e}");
+    }
     cx.bind_keys([
         KeyBinding::new("tab", FocusNext, None),
         KeyBinding::new("shift-tab", FocusPrevious, None),
         KeyBinding::new("escape", Cancel, None),
+        KeyBinding::new("1", ChooseMicrophone, Some("Mixer")),
+        KeyBinding::new("2", ChooseHeadset, Some("Mixer")),
+        KeyBinding::new("3", ChooseWireless, Some("Mixer")),
     ]);
     let window = WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
@@ -122,8 +154,45 @@ struct Link {
     _taking: Task<()>,
 }
 
+/// The sound of the stream mix, as long as it is listened to.
+struct Listening {
+    /// `None` until there is sound.
+    now: Option<Frame>,
+    /// The last levels, the newest at the end.
+    levels: VecDeque<f32>,
+    _taking: Task<()>,
+}
+
+/// How far each area is scrolled.
+struct Scrolls {
+    mixer: ScrollHandle,
+    tree: UniformListScrollHandle,
+    details: ScrollHandle,
+    latest: ScrollHandle,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Page {
+    Mixer,
+    Device,
+}
+
 pub struct Oxicaster {
     options: Options,
+    page: Page,
+    chosen: motion::Chosen,
+    effect: Effect,
+    motors: motion::Motors,
+    scrolls: Scrolls,
+    /// The size of the large picture of an effect, as drawn last.
+    picture: Rc<Cell<Size<Pixels>>>,
+    /// The font feature for figures of equal width.
+    figures: Arc<Vec<(String, u32)>>,
+    /// Whether the live displays are turned on.
+    wants_live: bool,
+    listening: Option<Listening>,
+    /// Why there is no sound for the live displays.
+    sound_failed: Option<String>,
     status: Status,
     link: Option<Link>,
     /// Whether the device is open, also after a dump that failed.
@@ -167,8 +236,26 @@ impl Oxicaster {
         });
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
+        // The faders of another microphone or effect are others.
+        cx.on_focus_lost(window, |this, window, cx| window.focus(&this.focus, cx))
+            .detach();
         Self {
             options,
+            page: Page::Mixer,
+            chosen: motion::Chosen::new(settings::Source::Microphone),
+            effect: Effect::Equalizer,
+            motors: motion::Motors::default(),
+            scrolls: Scrolls {
+                mixer: ScrollHandle::new(),
+                tree: UniformListScrollHandle::new(),
+                details: ScrollHandle::new(),
+                latest: ScrollHandle::new(),
+            },
+            picture: Rc::default(),
+            figures: Arc::new(vec![("tnum".into(), 1)]),
+            wants_live: true,
+            listening: None,
+            sound_failed: None,
             status: Status::Disconnected,
             link: None,
             is_reading: false,
@@ -240,6 +327,7 @@ impl Oxicaster {
         self.drag = None;
         self.asking = None;
         self.resetting = None;
+        self.sound_failed = None;
         cx.notify();
 
         // A session without a dump still reads the device. It goes on until the
@@ -262,6 +350,7 @@ impl Oxicaster {
                     while let Ok(update) = taken.try_recv() {
                         this.take(update);
                     }
+                    this.listen(cx);
                     this.unmark_later(cx);
                     cx.notify();
                 });
@@ -275,6 +364,63 @@ impl Oxicaster {
             changes,
             _taking: taking,
         });
+    }
+
+    /// Listens as long as the live displays are wanted and the device is there.
+    fn listen(&mut self, cx: &mut Context<Self>) {
+        let is_wanted = self.wants_live
+            && self.sound_failed.is_none()
+            && matches!(self.status, Status::Connected);
+        if !is_wanted {
+            self.listening = None;
+        }
+        if !is_wanted || self.listening.is_some() {
+            return;
+        }
+        let Some(feed) = self.options.sound.clone() else {
+            return;
+        };
+        let frames = sound::listen(feed);
+        let taking = cx.spawn(async move |this, cx| {
+            while let Ok(frame) = frames.recv().await {
+                let known = this.update(cx, |this, cx| {
+                    let is_shown = this.page == Page::Mixer || frame.is_err();
+                    match frame {
+                        Ok(frame) => {
+                            if let Some(listening) = &mut this.listening {
+                                if listening.levels.len() == sound::HISTORY {
+                                    listening.levels.pop_front();
+                                }
+                                listening.levels.push_back(frame.level);
+                                listening.now = Some(frame);
+                            }
+                        }
+                        Err(why) => {
+                            this.sound_failed = Some(why.to_string());
+                            this.listening = None;
+                        }
+                    }
+                    if is_shown {
+                        cx.notify();
+                    }
+                });
+                if known.is_err() {
+                    return;
+                }
+            }
+        });
+        self.listening = Some(Listening {
+            now: None,
+            levels: VecDeque::new(),
+            _taking: taking,
+        });
+    }
+
+    fn toggle_live(&mut self, cx: &mut Context<Self>) {
+        self.wants_live = self.listening.is_none();
+        self.sound_failed = None;
+        self.listen(cx);
+        cx.notify();
     }
 
     fn take(&mut self, update: Update) {

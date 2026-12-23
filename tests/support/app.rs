@@ -64,6 +64,27 @@ impl App {
         self.ctl(&["wait-for", "--timeout", "15000", &format!("~{text}")]);
     }
 
+    /// Waits until a setting reads like this.
+    pub fn reads(&self, setting: &str, value: &str) {
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(15);
+        let line = format!("id={setting}-text ");
+        let value = format!("text=\"{value}\"");
+        loop {
+            let tree = self.tree();
+            if tree
+                .lines()
+                .any(|l| l.contains(&line) && l.ends_with(&value))
+            {
+                return;
+            }
+            assert!(
+                std::time::Instant::now() < end,
+                "{setting} does not read {value}:\n{tree}"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+    }
+
     pub fn loses(&self, text: &str) {
         self.ctl(&["wait-gone", "--timeout", "15000", &format!("={text}")]);
     }
@@ -121,6 +142,20 @@ pub fn setup() -> (App, SimulatedDevice, Scratch) {
     let device = SimulatedDevice::new(&scratch);
     let app = App::simulated(&scratch, device.path());
     (app, device, scratch)
+}
+
+/// The app, connected to a device with the state tree of a real one.
+pub fn real_tree() -> (App, Link, Scratch) {
+    let scratch = Scratch::new();
+    let device = SimulatedDevice::new(&scratch);
+    let path = device.path().to_str().unwrap();
+    let app = App::start(&scratch, &["--simulate", path]);
+    app.enlarge();
+    app.tap("#connect");
+    let mut link = device.accept();
+    link.send_reports(&streamer_x());
+    app.shows("Changes go to the device at once");
+    (app, link, scratch)
 }
 
 /// The app, large enough to show everything, connected to a device with this tree.

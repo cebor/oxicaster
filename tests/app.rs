@@ -31,6 +31,7 @@ fn shows_the_device_and_browses_its_state_tree() {
     let (app, device, _scratch) = setup();
     let _link = app.connect(&device, &small_tree());
     app.shows("RØDE Streamer X");
+    app.tap("#page-device");
     app.shows("SOUNDPADS [4]");
     app.hides("PAD padIdx=0 [0]");
     app.tap("#toggle-4");
@@ -53,11 +54,14 @@ fn the_keyboard_works_after_connecting() {
     let mut link = device.accept();
     link.answer(&small_tree());
     app.shows("Connected");
-    // The gain comes first, then the search.
-    app.ctl(&["key", "tab"]);
-    app.ctl(&["key", "right"]);
-    app.shows("Gain 35 dB");
-    app.ctl(&["key", "tab"]);
+    // The two pages and the three microphones come first, then the gain.
+    for _ in 0..6 {
+        app.ctl(&["key", "tab"]);
+    }
+    app.ctl(&["key", "up"]);
+    app.reads("microphone-inputMicrophoneGain", "35 dB");
+    app.tap("#page-device");
+    app.tap("#search");
     app.ctl(&["type", "gain"]);
     app.shows("INPUTSOURCE inputId=0 [2]");
     app.loses("SYSTEM [0]");
@@ -67,6 +71,7 @@ fn the_keyboard_works_after_connecting() {
 fn searches_nodes_and_properties_in_closed_branches() {
     let (app, device, _scratch) = setup();
     let _link = app.connect(&device, &small_tree());
+    app.tap("#page-device");
     app.tap("#search");
     app.ctl(&["type", "PADIDX"]);
     app.shows("PAD padIdx=-1 [1]");
@@ -83,6 +88,7 @@ fn searches_nodes_and_properties_in_closed_branches() {
 fn follows_every_kind_of_change() {
     let (app, device, _scratch) = setup();
     let mut link = app.connect(&device, &small_tree());
+    app.tap("#page-device");
     app.tap("#node-2");
 
     link.send(&property_changed(&[2], "inputMicrophoneGain", V::Int(35)));
@@ -119,6 +125,7 @@ fn follows_every_kind_of_change() {
 fn a_turned_dial_takes_one_row_and_meters_stay_out() {
     let (app, device, _scratch) = setup();
     let mut link = app.connect(&device, &small_tree());
+    app.tap("#page-device");
     for gain in 35..=60 {
         link.send(&property_changed(
             &[3],
@@ -146,6 +153,7 @@ fn a_turned_dial_takes_one_row_and_meters_stay_out() {
 fn a_property_that_keeps_changing_can_be_hidden() {
     let (app, device, _scratch) = setup();
     let mut link = app.connect(&device, &small_tree());
+    app.tap("#page-device");
     link.send(&property_changed(&[0], "uptime", V::Int(1)));
     app.shows("5000000000 to 1");
     app.tap("#hide-1");
@@ -165,6 +173,7 @@ fn a_property_that_keeps_changing_can_be_hidden() {
 fn counts_messages_it_cannot_follow() {
     let (app, device, _scratch) = setup();
     let mut link = app.connect(&device, &small_tree());
+    app.tap("#page-device");
     link.send(&[99, 0]);
     app.shows_part("Unreadable messages: 1.");
     link.send(&property_changed(&[77], "x", V::Int(1)));
@@ -185,6 +194,7 @@ fn counts_messages_it_cannot_follow() {
 fn a_message_that_stops_midway_does_not_swallow_the_next() {
     let (app, device, _scratch) = setup();
     let mut link = app.connect(&device, &small_tree());
+    app.tap("#page-device");
     let mut cut = reports(&full_sync(&small_tree()));
     cut.pop();
     assert!(!cut.is_empty());
@@ -203,6 +213,7 @@ fn unplugging_marks_the_values_as_old_and_connecting_again_works() {
 
     let _link = app.connect(&device, &small_tree());
     app.loses("The Streamer X was unplugged.");
+    app.tap("#page-device");
     app.shows("SYSTEM [0]");
 }
 
@@ -224,6 +235,7 @@ fn a_broken_dump_is_reported_and_the_device_still_read() {
 
     // Connecting again opens a new session and then ends the old one.
     let mut again = app.connect(&device, &small_tree());
+    app.tap("#page-device");
     app.shows("SYSTEM [0]");
     assert!(!link.is_read());
     assert!(again.is_read());
@@ -237,28 +249,182 @@ fn a_dump_that_comes_late_is_still_shown() {
     app.shows("The Streamer X did not answer.");
     link.answer(&small_tree());
     app.shows("Connected");
+    app.tap("#page-device");
     app.shows("SYSTEM [0]");
 }
 
 #[test]
-fn only_confirmed_properties_show_a_value() {
-    let (app, device, _scratch) = setup();
-    let mut tree = small_tree();
-    tree.children.push(n(
-        "CHANNEL",
-        vec![
-            ("channelInputSource", V::Int(1)),
-            ("deesserOn", V::Bool(true)),
+fn a_microphone_brings_its_own_faders_and_effects() {
+    let (app, mut link, _scratch) = real_tree();
+    app.reads("microphone-inputMicrophoneGain", "54 dB");
+    app.shows("Effects of Microphone");
+    app.hides("id=headset-inputMicrophoneGain");
+
+    app.tap("#choose-headset");
+    app.reads("headset-inputMicrophoneGain", "15 dB");
+    app.shows("Effects of Headset");
+    app.hides("id=microphone-inputMicrophoneGain");
+    app.hides("id=microphone-hpfOn");
+    // A pad shows the gain of its microphone whichever is chosen.
+    link.send(&property_changed(&[191], "inputMicrophoneGain", V::Int(40)));
+    app.shows("40 dB");
+
+    app.ctl(&["key", "3"]);
+    app.reads("wireless-inputMicrophoneGain", "0 dB");
+    app.ctl(&["key", "1"]);
+    app.reads("microphone-inputMicrophoneGain", "40 dB");
+    assert_eq!(link.changes(), Vec::<Vec<u8>>::new());
+
+    // The keys are letters elsewhere.
+    app.tap("#page-device");
+    app.tap("#search");
+    app.ctl(&["type", "2"]);
+    app.tap("#page-mixer");
+    app.reads("microphone-inputMicrophoneGain", "40 dB");
+}
+
+/// The sound is a tone, far louder than all thresholds.
+#[test]
+fn the_live_displays_follow_the_sound() {
+    let scratch = Scratch::new();
+    let sound = scratch.path("sound.f32");
+    let tone: Vec<u8> = (0..48_000)
+        .flat_map(|i| {
+            let turn = std::f32::consts::TAU * 1000.0 * i as f32 / 48_000.0;
+            let sample = (0.5 * turn.sin()).to_le_bytes();
+            [sample, sample].concat()
+        })
+        .collect();
+    std::fs::write(&sound, tone).unwrap();
+    let device = SimulatedDevice::new(&scratch);
+    let app = App::start(
+        &scratch,
+        &[
+            "--simulate",
+            device.path().to_str().unwrap(),
+            "--sound",
+            sound.to_str().unwrap(),
         ],
-        vec![],
-    ));
+    );
     app.enlarge();
-    let _link = app.connect(&device, &tree);
-    app.shows("Gain 34 dB");
-    app.shows("Noise gate on");
-    app.shows("De-esser unavailable");
-    app.shows("Not confirmed yet");
-    app.hides("De-esser on");
+    app.tap("#connect");
+    let mut link = device.accept();
+    link.send_reports(&streamer_x());
+    app.shows("-6 dB");
+    app.tap("#effect-compressor");
+    // 0.5 is -6 dB at its peak, so -9 dB in power: 8.8 above the threshold with
+    // its gain of 2, at 2:1.
+    app.shows("Estimate: takes 9 dB away");
+    app.tap("#effect-noise-gate");
+    app.shows("Estimate: open");
+    app.tap("#effect-de-esser");
+    app.shows("Estimate: takes nothing away");
+
+    // Nothing is said about a microphone that is not in the sound.
+    link.send(&property_changed(
+        &[179],
+        "streammixmixLevel",
+        V::Double(0.0),
+    ));
+    app.shows("Microphone is not in the stream mix now");
+
+    app.tap("#live");
+    app.shows("off");
+    app.hides("id=doing");
+    app.tap("#live");
+    app.shows("-6 dB");
+    drop(link);
+    app.shows("The Streamer X was unplugged.");
+    app.shows("off");
+}
+
+#[test]
+fn the_keyboard_survives_that_a_focused_fader_goes_away() {
+    let (app, mut link, _scratch) = real_tree();
+    app.tap("#microphone-inputMicrophoneGain");
+    app.ctl(&["key", "2"]);
+    app.reads("headset-inputMicrophoneGain", "15 dB");
+    app.ctl(&["key", "3"]);
+    app.reads("wireless-inputMicrophoneGain", "0 dB");
+    for _ in 0..6 {
+        app.ctl(&["key", "tab"]);
+    }
+    app.ctl(&["key", "up"]);
+    app.reads("wireless-inputMicrophoneGain", "1 dB");
+    assert_eq!(link.changes().len(), 1);
+}
+
+#[test]
+fn silence_is_never_an_open_gate() {
+    let scratch = Scratch::new();
+    let sound = scratch.path("sound.f32");
+    std::fs::write(&sound, vec![0; 48_000]).unwrap();
+    let device = SimulatedDevice::new(&scratch);
+    let app = App::start(
+        &scratch,
+        &[
+            "--simulate",
+            device.path().to_str().unwrap(),
+            "--sound",
+            sound.to_str().unwrap(),
+        ],
+    );
+    app.enlarge();
+    app.tap("#connect");
+    let mut link = device.accept();
+    link.send_reports(&streamer_x());
+    // As low as this, the mix level takes more off than the gate leaves.
+    link.send(&property_changed(
+        &[179],
+        "streammixmixLevel",
+        V::Double(0.1),
+    ));
+    app.reads("microphone-streammixmixLevel", "10 %");
+    app.tap("#effect-noise-gate");
+    app.shows("Estimate: closed");
+    for name in ["compressorThreshold", "deesserThreshold"] {
+        link.send(&property_changed(&[28], name, V::Double(0.05)));
+    }
+    for effect in ["compressor", "de-esser"] {
+        app.tap(&format!("#effect-{effect}"));
+        app.shows("Estimate: takes nothing away");
+    }
+}
+
+#[test]
+fn silence_is_told_from_no_sound() {
+    let scratch = Scratch::new();
+    let sound = scratch.path("sound.f32");
+    std::fs::write(&sound, vec![0; 48_000]).unwrap();
+    let device = SimulatedDevice::new(&scratch);
+    let app = App::start(
+        &scratch,
+        &[
+            "--simulate",
+            device.path().to_str().unwrap(),
+            "--sound",
+            sound.to_str().unwrap(),
+        ],
+    );
+    let _link = app.connect(&device, &small_tree());
+    app.shows("silent");
+}
+
+#[test]
+fn a_sound_that_cannot_be_read_is_reported() {
+    let scratch = Scratch::new();
+    let device = SimulatedDevice::new(&scratch);
+    let app = App::start(
+        &scratch,
+        &[
+            "--simulate",
+            device.path().to_str().unwrap(),
+            "--sound",
+            scratch.path("missing").to_str().unwrap(),
+        ],
+    );
+    let _link = app.connect(&device, &small_tree());
+    app.shows_part("No live displays: the sound cannot be read");
 }
 
 #[test]
@@ -266,35 +432,23 @@ fn mix_levels_show_at_their_source() {
     let (app, device, _scratch) = setup();
     app.enlarge();
     let mut link = app.connect(&device, &mix_tree());
-    let tree = app.tree();
-    let mut rest = tree.as_str();
-    for text in [
-        "Microphone",
-        "Stream mix 10 %",
-        "Headphone mix 20 %",
-        "Headset",
-        "Stream mix 11 %",
-        "Headphone mix 21 %",
-        "Wireless",
-        "Stream mix 12 %",
-        "Headphone mix 22 %",
-        "Pads",
-        "Stream mix 13 %",
-        "Headphone mix 31 %",
-        "USB 1",
-        "Stream mix 14 %",
-        "Headphone mix 27 %",
-        "HDMI",
-        "Stream mix 15 %",
-        "Headphone mix 28 %",
-        "USB 2",
-        "Stream mix 16 %",
-        "Headphone mix 29 %",
+    for (id, stream, headphones) in [
+        ("microphone", 10, 20),
+        ("headset", 11, 21),
+        ("wireless", 12, 22),
+        ("pads", 13, 31),
+        ("usb-1", 14, 27),
+        ("hdmi", 15, 28),
+        ("usb-2", 16, 29),
     ] {
-        let at = rest
-            .find(text)
-            .unwrap_or_else(|| panic!("{text} is missing or out of order:\n{tree}"));
-        rest = &rest[at + text.len()..];
+        if stream < 13 {
+            app.tap(&format!("#choose-{id}"));
+        }
+        app.reads(&format!("{id}-streammixmixLevel"), &format!("{stream} %"));
+        app.reads(
+            &format!("{id}-mixLevelWithAnchor"),
+            &format!("{headphones} %"),
+        );
     }
 
     // HDMI has the sixth stream level; the ten channels come before.
@@ -303,75 +457,103 @@ fn mix_levels_show_at_their_source() {
         "streammixmixLevel",
         V::Double(1.0),
     ));
-    app.shows("Stream mix 100 %");
+    app.reads("hdmi-streammixmixLevel", "100 %");
 }
 
 #[test]
 fn mix_levels_are_unavailable_when_the_layout_is_not_the_known_one() {
     let (app, device, _scratch) = setup();
     let mut link = app.connect(&device, &mix_tree());
-    app.shows("Stream mix 10 %");
+    app.reads("usb-2-streammixmixLevel", "16 %");
     link.send(&child_moved(&[], 4, 5));
-    app.shows("Stream mix unavailable");
-    app.hides("Stream mix 1");
-    app.hides("Headphone mix 2");
+    for id in ["microphone", "pads", "usb-1", "hdmi", "usb-2"] {
+        app.reads(&format!("{id}-streammixmixLevel"), "unavailable");
+        app.reads(&format!("{id}-mixLevelWithAnchor"), "unavailable");
+    }
 }
 
 /// The redacted dump of a real Streamer X.
 #[test]
-fn the_overview_reads_the_state_tree_of_a_streamer_x() {
+fn the_mixer_reads_the_state_tree_of_a_streamer_x() {
     let scratch = Scratch::new();
     let recording = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/streamer-x.reports");
     let app = App::simulated(&scratch, &recording);
     app.enlarge();
     app.tap("#connect");
-    app.shows("Gain 54 dB");
-    app.shows("Gain 15 dB");
-    app.shows("Gain 0 dB");
-    app.shows("Mute off");
-    app.shows("Stream mix 71 %");
-    app.shows("Stream mix 0 %");
+    app.reads("microphone-inputMicrophoneGain", "54 dB");
+    app.reads("microphone-streammixmixLevel", "71 %");
+    app.reads("usb-1-streammixmixLevel", "0 %");
     // Its level is a text, and those are redacted.
-    app.shows("Headphone mix unavailable");
-    app.shows("Mixes not linked");
-    app.shows("Mixes linked");
-    // What the RØDECaster App showed for the same raw values.
-    for text in [
-        "Processing on",
-        "Advanced on",
-        "Depth 60 %",
-        "Frequency 70.0 Hz",
-        "Slope 12 dB/Oct",
-        "Threshold -19.8 dB",
-        "Ratio 3.0:1",
-        "Attack 0.70 ms",
-        "Release 210.00 ms",
-        "Frequency 4815.8 Hz",
-        "Threshold -45.0 dB",
-        "Attack 30.00 ms",
-        "Hold 50.00 ms",
-        "Release 200.00 ms",
-        "Range -16.0 dB",
-        "Hysteresis 20 %",
-        "Ratio 2.0:1",
-        "Release 21.00 ms",
-        "Gain 2.0 dB",
-        "Low 100.0 Hz",
-        "Mid 400.0 Hz",
-        "High 10000.0 Hz",
-        "High gain 0.0 dB",
-        "Big Bottom tune 90.0 Hz",
-        "Aural Exciter tune 3500.0 Hz",
-        "Aural Exciter harmonics 55 %",
-        "Pan center",
+    app.reads("microphone-mixLevelWithAnchor", "unavailable");
+    app.reads("microphone-mixLink", "Link");
+    app.reads("pads-mixLink", "Linked");
+    app.reads("microphone-channelBypassProcessing", "Processing on");
+    app.reads("microphone-channelAdvancedProcessing", "Advanced on");
+    // The amounts the RØDECaster App showed for the same raw values.
+    for (effect, values) in [
+        (
+            "high-pass-filter",
+            &[("hpfFrequency", "70.0 Hz"), ("hpfSlope", "12 dB/Oct")][..],
+        ),
+        (
+            "de-esser",
+            &[
+                ("deesserThreshold", "-19.8 dB"),
+                ("deesserRatio", "3.0:1"),
+                ("deesserAttack", "0.70 ms"),
+                ("deesserRelease", "210 ms"),
+                ("deesserGain", "0.0 dB"),
+                ("deesserFrequency", "4.82 kHz"),
+            ],
+        ),
+        (
+            "noise-gate",
+            &[
+                ("noiseGateThreshold", "-45.0 dB"),
+                ("noiseGateAttack", "30.0 ms"),
+                ("noiseGateHold", "50.0 ms"),
+                ("noiseGateRelease", "200 ms"),
+                ("noiseGateRange", "-16.0 dB"),
+                ("noiseGateHysteresis", "20 %"),
+            ],
+        ),
+        (
+            "compressor",
+            &[
+                ("compressorThreshold", "-19.8 dB"),
+                ("compressorRatio", "2.0:1"),
+                ("compressorAttack", "0.70 ms"),
+                ("compressorRelease", "21.0 ms"),
+                ("compressorGain", "2.0 dB"),
+            ],
+        ),
+        (
+            "equalizer",
+            &[
+                ("eqLowShelf", "100 Hz"),
+                ("eqLowGain", "0.0 dB"),
+                ("eqMidBell", "400 Hz"),
+                ("eqMidGain", "0.0 dB"),
+                ("eqHighBell", "10.0 kHz"),
+                ("eqHighGain", "0.0 dB"),
+            ],
+        ),
+        (
+            "exciter",
+            &[
+                ("aphexBBTune", "90.0 Hz"),
+                ("aphexBBDrive", "55 %"),
+                ("aphexAETune", "3.50 kHz"),
+                ("aphexAEMix", "55 %"),
+            ],
+        ),
+        ("panning", &[("channelPan", "center")]),
     ] {
-        app.shows(text);
+        app.tap(&format!("#effect-{effect}"));
+        for (name, value) in values {
+            app.reads(&format!("microphone-{name}"), value);
+        }
     }
-    assert!(
-        !app.tree()
-            .replace("Headphone mix unavailable", "")
-            .contains("unavailable")
-    );
 }
 
 #[test]
@@ -384,29 +566,27 @@ fn mute_follows_the_mute_button() {
         vec![],
     ));
     let mut link = app.connect(&device, &tree);
-    app.shows("Mute off");
+    app.hides("Muted");
     link.send(&property_changed(
         &[5],
         "emergencyMuteActive",
         V::Bool(true),
     ));
-    app.shows("Mute on");
+    app.shows("Muted");
 }
 
 #[test]
-fn confirmed_properties_show_their_value_or_that_they_are_missing() {
-    let scratch = Scratch::new();
-    let device = SimulatedDevice::new(&scratch);
-    let path = device.path().to_str().unwrap();
-    let app = App::start(&scratch, &["--simulate", path, "--assume-confirmed"]);
-    app.enlarge();
+fn settings_show_that_they_are_missing() {
+    let (app, device, _scratch) = setup();
     let mut link = app.connect(&device, &small_tree());
-    app.shows("Gain 34 dB");
-    app.shows("Noise gate on");
-    app.shows("Compressor off");
-    app.shows("Exciter unavailable");
+    app.reads("microphone-inputMicrophoneGain", "34 dB");
+    app.reads("microphone-streammixmixLevel", "unavailable");
+    app.reads(
+        "microphone-channelBypassProcessing",
+        "Processing unavailable",
+    );
     link.send(&property_changed(&[2], "inputMicrophoneGain", V::Int(12)));
-    app.shows("Gain 12 dB");
+    app.reads("microphone-inputMicrophoneGain", "12 dB");
 }
 
 #[test]
@@ -429,6 +609,15 @@ fn closing_a_session_shows_the_hint_first() {
 fn nothing_but_the_handshake_is_sent_whatever_is_pressed() {
     let (mut app, device, _scratch) = setup();
     let mut link = app.connect(&device, &small_tree());
+    for id in [
+        "#choose-headset",
+        "#choose-microphone",
+        "#effect-compressor",
+        "#microphone-inputMicrophoneGain",
+        "#page-device",
+    ] {
+        app.tap(id);
+    }
     link.send(&property_changed(&[2], "inputMicrophoneGain", V::Int(35)));
     app.shows("34 to 35");
     for id in [

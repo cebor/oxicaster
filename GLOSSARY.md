@@ -8,6 +8,14 @@ The words for the RØDE Streamer X, its settings and how oxicaster reads them.
 The preamplification of a microphone input, in dB.
 _Avoid_: fader, volume
 
+**Fader**:
+A control in the window of oxicaster. The Streamer X itself has none.
+_Avoid_: slider (except as the accessibility role), knob
+
+**Live display**:
+A picture of the sound in the **Stream mix** at this moment, such as its level or its spectrum.
+_Avoid_: meter (that is a node of the **State tree**), visualizer
+
 **Mix level**:
 The loudness of one source in the **Stream mix** or the **Headphone mix**.
 _Avoid_: fader (the Streamer X has none), volume
