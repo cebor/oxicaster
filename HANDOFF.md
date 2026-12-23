@@ -140,7 +140,12 @@ Felix hat jeden Fader einzeln bewegt, die Kopplung vorher gelöst (Headset und W
 | `channelPan` | 100 % links bis 100 % rechts | 0,5 ist Mitte |
 
   Quadratisch heißt `min + (max - min)·x²`, logarithmisch `min·(max/min)^x`. Beim Ziehen rundet die App meist auf 0,01; Standardwerte wie 0,527 liegen dazwischen. Nicht bewegt: die EQ-Bandschalter und `eq*Q`.
+- **Vorsicht:** Der Instrument-Schalter (Gitarrensymbol) schreibt nur `INPUTSOURCE.inputMicrophoneType`: an = 1, aus = 3. Das Gerät lädt daraufhin eine Voreinstellung für diesen Typ und meldet sie:
+  - Typ 1: `inputType` 1, `inputInstrumentGain` 20, `channelBypassProcessing` `true`, Depth 0,75, Sparkle 0,8, Punch 0,7 und die daraus folgenden Effektwerte.
+  - Typ 3: `inputType` 0, `inputMicrophoneGain` **25**, Depth 0,7, Sparkle 0,75 und die daraus folgenden Effektwerte. `channelBypassProcessing` blieb `true`.
+  - Aus- und Einschalten stellt den alten Zustand also nicht wieder her. Vorher war der Typ 0 bei `inputType` 0; die App hat ihn nicht wieder gesetzt. Laut OpenStentor ist 1 Instrument und 3 Kondensator (Gain 25 passt), 0 dort Line-in mit `inputType` 2, was für den Streamer X nicht zum Dump passt.
 - Schalter „Processing“ ist `channelBypassProcessing`, umgekehrt: `true` heißt aus. Er ändert keine anderen Werte.
+- `+` und `-` am Level senden den Gain in Schritten von 1.
 - Ohne Advanced zeigt die App nur die Regler Depth, Sparkle und Punch (`channelDepth`, `channelSparkle`, `channelPunch`, double 0 bis 1). Die App sendet nur diesen einen Wert; das Gerät rechnet daraus die echten Effektwerte aus und meldet sie. Aus den Endpunkten und dem Wert bei 0,6 abgeleitet:
 
 | Regler (0 bis 1) | Setzt |
