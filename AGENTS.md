@@ -37,7 +37,24 @@ These rules outrank every task:
 - **Never commit raw dumps.** They contain the serial number and maybe network
   data. They go to `/dumps/` (gitignored); fixtures are redacted first.
 
-Tests and the headless app never open the device.
+Tests and the headless app never open the device: they use `--simulate`, and
+headless, connecting without it is refused. Never run `oxicaster dump` or the
+app without `--simulate` before Felix has made the first dump.
+
+## Module map
+
+| File | Contents |
+|---|---|
+| `src/device.rs` | finds and opens the control interface, sends the handshake, receives reports; the only code that writes to the device |
+| `src/session.rs` | reading thread, messages from reports, the dump at the start |
+| `src/state.rs` | state tree, decoder, changes; no encoder on purpose |
+| `src/overview.rs` | properties of the channel overview, their source and confirmation |
+| `src/cli.rs` | arguments, `dump` |
+| `src/app/` | the app: `mod.rs` state and updates, `view.rs` drawing, `theme.rs` colors |
+| `tests/support/` | simulated Streamer X and message encoder |
+
+A property in `overview.rs` gets `confirmed` only when a dump of Felix's
+Streamer X shows it and it changed with the matching control.
 
 ## Stack
 
@@ -67,8 +84,11 @@ Check the UI headless, never on the user's desktop:
 
 ```sh
 cargo build --features remote
-setsid target/debug/oxicaster --headless --control /tmp/oxicaster-agent-1.sock 2>/tmp/oxicaster-agent-1.log &
+setsid target/debug/oxicaster --headless --control /tmp/oxicaster-agent-1.sock \
+    --simulate tests/fixtures/small.reports 2>/tmp/oxicaster-agent-1.log &
 target/debug/oxicaster ctl /tmp/oxicaster-agent-1.sock - <<'EOF'
+tap #connect
+wait-for Connected
 tree
 screenshot /tmp/oxicaster.png
 quit
@@ -76,7 +96,8 @@ EOF
 ```
 
 Every visible string is `text!(..)`, clickables have an id and a role;
-otherwise the accessibility tree does not show them.
+otherwise the accessibility tree does not show them. While connected, `quit`
+takes 5 seconds: the close hint holds the window open first.
 
 ## Agent skills
 

@@ -20,8 +20,12 @@ GPL-licensed projects such as AccessCaster; reading them for facts is fine.
 cargo fmt --check
 cargo clippy --all-targets -- -D warnings
 cargo clippy --all-targets --features remote -- -D warnings
-cargo test
+cargo test --features remote
 ```
+
+Tests run the real program against a simulated Streamer X (`tests/support`) on
+the other side of the report channel and check only what is visible from
+outside. The tests of the app are headless and need a GPU or Mesa's lavapipe.
 
 ## Commits
 

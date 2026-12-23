@@ -1,45 +1,45 @@
-use gpui::{
-    App, Bounds, Context, TitlebarOptions, Window, WindowBounds, WindowOptions, div, prelude::*,
-    px, rgb, size, text,
-};
+mod app;
+mod cli;
+mod device;
+mod overview;
+mod session;
+mod state;
 
-struct Root;
+use std::process::ExitCode;
 
-impl Render for Root {
-    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
-        div()
-            .size_full()
-            .flex()
-            .items_center()
-            .justify_center()
-            .bg(rgb(0x1e1e1e))
-            .text_color(rgb(0xe0e0e0))
-            .child(text!("oxicaster"))
-    }
-}
+use cli::Command;
 
-fn init(cx: &mut App) {
-    let options = WindowOptions {
-        window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
-            None,
-            size(px(960.0), px(640.0)),
-            cx,
-        ))),
-        titlebar: Some(TitlebarOptions {
-            title: Some("oxicaster".into()),
-            ..Default::default()
-        }),
-        app_id: Some("oxicaster".into()),
-        ..Default::default()
-    };
-    cx.open_window(options, |_, cx| cx.new(|_| Root))
-        .detach_and_log_err(cx);
-    cx.activate(true);
-}
-
-fn main() {
+fn main() -> ExitCode {
+    // `ctl` talks to a running headless app and never starts one.
     #[cfg(feature = "remote")]
-    gpui_remote::Remote::new().run(gpui::Application::with_platform, init);
+    if std::env::args_os().nth(1).is_some_and(|arg| arg == "ctl") {
+        gpui_remote::Remote::new().run(gpui::Application::with_platform, |_| {});
+        return ExitCode::SUCCESS;
+    }
+    #[cfg(feature = "remote")]
+    let args = gpui_remote::app_args();
     #[cfg(not(feature = "remote"))]
-    gpui_platform::application().run(init);
+    let args = std::env::args_os().collect::<Vec<_>>();
+
+    match cli::parse(args.into_iter().skip(1)) {
+        Ok(Command::App(options)) => {
+            app::run(options);
+            ExitCode::SUCCESS
+        }
+        Ok(Command::Dump { source, raw }) => match cli::dump(&source, raw.as_deref()) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(why) => {
+                eprintln!("{why}");
+                ExitCode::FAILURE
+            }
+        },
+        Ok(Command::Help) => {
+            println!("{}", cli::USAGE);
+            ExitCode::SUCCESS
+        }
+        Err(why) => {
+            eprintln!("{why}\n\n{}", cli::USAGE);
+            ExitCode::from(2)
+        }
+    }
 }

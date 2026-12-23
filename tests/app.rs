@@ -1,0 +1,339 @@
+//! The headless app against a simulated Streamer X, seen through its
+//! accessibility tree. Needs the feature `remote` and a wgpu adapter.
+#![cfg(feature = "remote")]
+
+mod support;
+
+use std::path::{Path, PathBuf};
+use std::process::{Child, Stdio};
+
+use support::*;
+
+struct App {
+    host: Child,
+    control: PathBuf,
+}
+
+impl App {
+    fn start(scratch: &Scratch, args: &[&str]) -> Self {
+        let control = scratch.path("control");
+        let host = oxicaster()
+            .args(["--headless", "--control"])
+            .arg(&control)
+            .args(args)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        Self { host, control }
+    }
+
+    fn simulated(scratch: &Scratch, device: &Path) -> Self {
+        Self::start(scratch, &["--simulate", device.to_str().unwrap()])
+    }
+
+    fn try_ctl(&self, command: &[&str]) -> Result<String, String> {
+        let output = oxicaster()
+            .arg("ctl")
+            .arg(&self.control)
+            .args(command)
+            .output()
+            .unwrap();
+        let text = String::from_utf8(output.stdout).unwrap();
+        if output.status.success() {
+            Ok(text)
+        } else {
+            Err(text + &String::from_utf8_lossy(&output.stderr))
+        }
+    }
+
+    fn ctl(&self, command: &[&str]) -> String {
+        self.try_ctl(command)
+            .unwrap_or_else(|e| panic!("{command:?}: {e}\n{}", self.tree()))
+    }
+
+    fn tree(&self) -> String {
+        self.try_ctl(&["tree"]).unwrap_or_else(|e| e)
+    }
+
+    /// Waits until the app shows exactly this text.
+    fn shows(&self, text: &str) {
+        self.ctl(&["wait-for", "--timeout", "15000", &format!("={text}")]);
+    }
+
+    fn shows_part(&self, text: &str) {
+        self.ctl(&["wait-for", "--timeout", "15000", &format!("~{text}")]);
+    }
+
+    fn loses(&self, text: &str) {
+        self.ctl(&["wait-gone", "--timeout", "15000", &format!("={text}")]);
+    }
+
+    fn hides(&self, text: &str) {
+        let tree = self.tree();
+        assert!(!tree.contains(text), "{text} is shown:\n{tree}");
+    }
+
+    fn tap(&self, id: &str) {
+        self.ctl(&["tap", id]);
+    }
+
+    fn connect(&self, device: &SimulatedDevice, tree: &N) -> Link {
+        self.tap("#connect");
+        let mut link = device.accept();
+        link.answer(tree);
+        self.shows("Connected");
+        link
+    }
+}
+
+impl Drop for App {
+    fn drop(&mut self) {
+        let _ = self.host.kill();
+        let _ = self.host.wait();
+    }
+}
+
+fn setup() -> (App, SimulatedDevice, Scratch) {
+    let scratch = Scratch::new();
+    let device = SimulatedDevice::new(&scratch);
+    let app = App::simulated(&scratch, device.path());
+    (app, device, scratch)
+}
+
+#[test]
+fn starts_without_touching_the_device() {
+    let (app, device, _scratch) = setup();
+    app.shows("Disconnected");
+    app.shows_part("may stop reacting");
+    app.ctl(&["wait-idle"]);
+    assert!(device.is_untouched());
+}
+
+#[test]
+fn a_headless_app_without_a_simulated_device_refuses_to_connect() {
+    let scratch = Scratch::new();
+    let app = App::start(&scratch, &[]);
+    app.tap("#connect");
+    app.shows("Headless, oxicaster needs --simulate.");
+}
+
+#[test]
+fn shows_the_device_and_browses_its_state_tree() {
+    let (app, device, _scratch) = setup();
+    let _link = app.connect(&device, &small_tree());
+    app.shows("RØDE Streamer X");
+    app.shows("SOUNDPADS [4]");
+    app.hides("PAD padIdx=0 [0]");
+    app.tap("#toggle-4");
+    app.shows("PAD padIdx=0 [0]");
+    app.tap("#toggle-4");
+    app.loses("PAD padIdx=0 [0]");
+
+    app.tap("#node-2");
+    app.shows("inputMicrophoneGain");
+    app.shows("34");
+    app.shows("int");
+}
+
+#[test]
+fn the_keyboard_works_after_connecting() {
+    let (app, device, _scratch) = setup();
+    app.shows("Disconnected");
+    app.ctl(&["key", "tab"]);
+    app.ctl(&["key", "enter"]);
+    let mut link = device.accept();
+    link.answer(&small_tree());
+    app.shows("Connected");
+    app.ctl(&["key", "tab"]);
+    app.ctl(&["type", "gain"]);
+    app.shows("INPUTSOURCE inputId=0 [2]");
+    app.loses("SYSTEM [0]");
+}
+
+#[test]
+fn searches_nodes_and_properties_in_closed_branches() {
+    let (app, device, _scratch) = setup();
+    let _link = app.connect(&device, &small_tree());
+    app.tap("#search");
+    app.ctl(&["type", "PADIDX"]);
+    app.shows("PAD padIdx=-1 [1]");
+    app.loses("SYSTEM [0]");
+    app.ctl(&["key", "esc"]);
+    app.shows("SYSTEM [0]");
+    app.ctl(&["type", "meterx"]);
+    app.shows("Nothing found.");
+    app.ctl(&["key", "backspace"]);
+    app.shows("METER [3]");
+}
+
+#[test]
+fn follows_every_kind_of_change() {
+    let (app, device, _scratch) = setup();
+    let mut link = app.connect(&device, &small_tree());
+    app.tap("#node-2");
+
+    link.send(&property_changed(&[2], "inputMicrophoneGain", V::Int(35)));
+    app.shows("35");
+    app.shows("34 to 35");
+    app.shows("changed");
+    app.loses("changed");
+
+    link.send(&property_changed(&[2], "added", V::Bool(true)));
+    app.shows("none to true");
+    link.send(&property_removed(&[2], "added"));
+    app.shows("none to none");
+
+    // The selection stays on its node while the tree changes around it.
+    link.send(&child_added(&[], 0, &n("NEW", vec![], vec![])));
+    app.shows("NEW [0]");
+    app.shows("INPUTSOURCE inputId=0 [3]");
+    link.send(&child_moved(&[], 3, 1));
+    app.shows("INPUTSOURCE inputId=0 [1]");
+    link.send(&child_removed(&[], 0));
+    app.shows("INPUTSOURCE inputId=0 [0]");
+    app.loses("NEW [0]");
+    app.shows("inputMicrophoneGain");
+
+    link.send(&full_sync(&n(
+        "ROOT",
+        vec![],
+        vec![n("ONLY", vec![], vec![])],
+    )));
+    app.shows("ONLY [0]");
+}
+
+#[test]
+fn a_turned_dial_takes_one_row_and_meters_stay_out() {
+    let (app, device, _scratch) = setup();
+    let mut link = app.connect(&device, &small_tree());
+    for gain in 35..=60 {
+        link.send(&property_changed(
+            &[3],
+            "meterLevel",
+            V::Double(f64::from(gain)),
+        ));
+        link.send(&property_changed(&[2], "inputMicrophoneGain", V::Int(gain)));
+    }
+    app.shows("34 to 60");
+    app.hides("to 59");
+    app.hides("meterLevel");
+
+    app.tap("#meters");
+    app.shows("Hide meters");
+    link.send(&property_changed(&[3], "meterLevel", V::Double(0.5)));
+    app.shows("60 to 0.5");
+}
+
+#[test]
+fn counts_messages_it_cannot_follow() {
+    let (app, device, _scratch) = setup();
+    let mut link = app.connect(&device, &small_tree());
+    link.send(&[99, 0]);
+    app.shows_part("Unreadable messages: 1.");
+    link.send(&property_changed(&[77], "x", V::Int(1)));
+    app.shows_part("Unreadable messages: 2.");
+    link.send(&child_removed(&[], 77));
+    app.shows_part("Unreadable messages: 3.");
+    // Later messages still arrive.
+    link.send(&property_changed(&[2], "inputMicrophoneGain", V::Int(1)));
+    app.shows("34 to 1");
+}
+
+#[test]
+fn a_message_that_stops_midway_does_not_swallow_the_next() {
+    let (app, device, _scratch) = setup();
+    let mut link = app.connect(&device, &small_tree());
+    let mut cut = reports(&full_sync(&small_tree()));
+    cut.pop();
+    assert!(!cut.is_empty());
+    link.send_reports(&cut);
+    app.shows_part("Unreadable messages: 1.");
+    link.send(&property_changed(&[2], "inputMicrophoneGain", V::Int(1)));
+    app.shows("34 to 1");
+}
+
+#[test]
+fn unplugging_marks_the_values_as_old_and_connecting_again_works() {
+    let (app, device, _scratch) = setup();
+    drop(app.connect(&device, &small_tree()));
+    app.shows("The Streamer X was unplugged.");
+    app.shows_part("not live");
+
+    let _link = app.connect(&device, &small_tree());
+    app.loses("The Streamer X was unplugged.");
+    app.shows("SYSTEM [0]");
+}
+
+#[test]
+fn a_broken_dump_is_reported_and_the_device_still_read() {
+    let (app, device, _scratch) = setup();
+    app.tap("#connect");
+    let mut link = device.accept();
+    link.send(&[2, 0]);
+    app.shows_part("The dump is incomplete");
+    assert!(link.is_read());
+}
+
+#[test]
+fn unconfirmed_properties_show_no_value() {
+    let (app, device, _scratch) = setup();
+    let _link = app.connect(&device, &small_tree());
+    app.shows_part("Not confirmed yet: Gain");
+    app.hides("Gain 34 dB");
+    app.hides("Noise gate on");
+}
+
+#[test]
+fn confirmed_properties_show_their_value_or_that_they_are_missing() {
+    let scratch = Scratch::new();
+    let device = SimulatedDevice::new(&scratch);
+    let path = device.path().to_str().unwrap();
+    let app = App::start(&scratch, &["--simulate", path, "--assume-confirmed"]);
+    let mut link = app.connect(&device, &small_tree());
+    app.shows("Gain 34 dB");
+    app.shows("Noise gate on");
+    app.shows("Compressor off");
+    app.shows("Aphex unavailable");
+    link.send(&property_changed(&[2], "inputMicrophoneGain", V::Int(12)));
+    app.shows("Gain 12 dB");
+}
+
+#[test]
+fn closing_a_session_shows_the_hint_first() {
+    let (mut app, device, _scratch) = setup();
+    let link = app.connect(&device, &small_tree());
+    // `quit` presses the close button of the window and waits for the app to end.
+    let quit = oxicaster()
+        .arg("ctl")
+        .arg(&app.control)
+        .arg("quit")
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    app.shows("Keep open");
+    app.ctl(&["key", "esc"]);
+    app.loses("Keep open");
+    app.shows("Connected");
+    // Not closed by itself: `quit` has to end the app by force.
+    let reply = quit.wait_with_output().unwrap();
+    assert_eq!(String::from_utf8_lossy(&reply.stdout).trim(), "ok forced");
+    let _ = app.host.wait();
+    assert_eq!(link.received_after_handshake(), b"");
+}
+
+#[test]
+fn nothing_but_the_handshake_is_sent_whatever_is_pressed() {
+    let (app, device, _scratch) = setup();
+    let link = app.connect(&device, &small_tree());
+    for id in ["#toggle-4", "#node-4-0", "#node-1", "#meters", "#search"] {
+        app.tap(id);
+    }
+    app.ctl(&["type", "gain"]);
+    app.ctl(&["key", "enter"]);
+    app.ctl(&["key", "tab"]);
+    app.ctl(&["key", "enter"]);
+    drop(app);
+    assert_eq!(link.received_after_handshake(), b"");
+}

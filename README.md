@@ -5,11 +5,27 @@ with [GPUI](https://www.gpui.rs).
 
 **Unofficial. Not affiliated with, endorsed by or supported by RØDE.**
 
-Early stage: the app opens an empty window and does not talk to the device yet.
+Early stage: oxicaster only reads. It shows the state tree of the device with
+live changes and changes no setting.
 
 ```sh
-cargo run
+cargo run              # the app
+cargo run -- dump      # print the state tree as JSON
 ```
+
+oxicaster needs access to the control interface. Put this line into
+`/etc/udev/rules.d/70-oxicaster.rules`:
+
+```
+KERNEL=="hidraw*", SUBSYSTEM=="hidraw", ATTRS{idVendor}=="19f7", ATTRS{idProduct}=="0038", TAG+="uaccess"
+```
+
+Then run `sudo udevadm control --reload`, unplug the device and plug it in
+again.
+
+After `dump` or the app has ended, the Streamer X may stop reacting to its
+controls, because it waits until its reports are read. If it does, unplug it
+and plug it in again. A dump contains the serial number of the device.
 
 See [CONTRIBUTING.md](CONTRIBUTING.md) for the setup and the checks.
 

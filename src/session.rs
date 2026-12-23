@@ -1,0 +1,203 @@
+//! A session with the device: the handshake, one dump, then every change.
+
+use std::fmt;
+use std::fs::File;
+use std::io::{self, Write};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use crate::device::{Device, OpenError, Source, is_unplugged};
+use crate::state::{Message, Node};
+
+/// What to know about closing a session.
+pub const FREEZE_HINT: &str = "After oxicaster is closed, the Streamer X may stop reacting to its \
+     controls. If it does, unplug it and plug it in again.";
+
+/// The dump of a Pro II is about 140 KB.
+const MAX_MESSAGE: usize = 4 * 1024 * 1024;
+
+/// Longest silence of the device while it owes an answer or the rest of a message.
+const SILENCE: Duration = Duration::from_secs(3);
+
+/// Longest time a dump may take in all.
+const DUMP: Duration = Duration::from_secs(15);
+
+pub enum Event {
+    Name(String),
+    Message(Message),
+    /// A message that could not be read, and why. The state tree may be out of step.
+    Unreadable(String),
+}
+
+#[derive(Debug)]
+pub enum Error {
+    Open(OpenError),
+    Unplugged,
+    Read(io::Error),
+    /// The raw reports could not be saved.
+    Save(io::Error),
+    NoAnswer,
+    Incomplete(String),
+}
+
+impl fmt::Display for Error {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Open(e) => e.fmt(f),
+            Self::Unplugged => f.write_str("The Streamer X was unplugged."),
+            Self::Read(e) => write!(f, "Cannot read from the device: {e}"),
+            Self::Save(e) => write!(f, "Cannot save the raw reports: {e}"),
+            Self::NoAnswer => f.write_str("The Streamer X did not answer."),
+            Self::Incomplete(why) => write!(f, "The dump is incomplete: {why}."),
+        }
+    }
+}
+
+pub struct Session {
+    reports: Receiver<io::Result<Vec<u8>>>,
+    message: Assembler,
+    raw: Option<File>,
+    last_report: Option<Instant>,
+}
+
+impl Session {
+    /// Opens the device and keeps reading it on a thread of its own until it is
+    /// unplugged, even when nobody takes the reports any more: unread reports
+    /// may freeze it. Every report is also saved to `raw`.
+    pub fn open(source: &Source, raw: Option<File>) -> Result<Self, Error> {
+        let mut device = Device::open(source).map_err(Error::Open)?;
+        let (sender, reports) = mpsc::channel();
+        thread::spawn(move || {
+            loop {
+                match device.receive(Duration::from_secs(1)) {
+                    Ok(Some(report)) => drop(sender.send(Ok(report))),
+                    Ok(None) => {}
+                    Err(e) => {
+                        drop(sender.send(Err(e)));
+                        return;
+                    }
+                }
+            }
+        });
+        Ok(Self {
+            reports,
+            message: Assembler::default(),
+            raw,
+            last_report: None,
+        })
+    }
+
+    /// Waits for the dump at the start of the session, and the name of the device.
+    pub fn dump(&mut self) -> Result<(Option<String>, Node), Error> {
+        let deadline = Instant::now() + DUMP;
+        let mut name = None;
+        while Instant::now() < deadline {
+            match self.next(SILENCE)? {
+                Some(Event::Name(n)) => name = Some(n),
+                Some(Event::Message(Message::State(node))) => return Ok((name, node)),
+                // A change before the dump is contained in it.
+                Some(Event::Message(Message::Change { .. })) => {}
+                Some(Event::Unreadable(why)) => return Err(Error::Incomplete(why)),
+                None => break,
+            }
+        }
+        Err(if self.last_report.is_none() {
+            Error::NoAnswer
+        } else {
+            Error::Incomplete("the device sent no state tree".into())
+        })
+    }
+
+    /// The next event. `None` when nothing came for `timeout`.
+    pub fn next(&mut self, timeout: Duration) -> Result<Option<Event>, Error> {
+        let mut deadline = Instant::now() + timeout;
+        loop {
+            let left = deadline.saturating_duration_since(Instant::now());
+            let report = match self.reports.recv_timeout(left) {
+                Ok(Ok(report)) => report,
+                Ok(Err(e)) if is_unplugged(&e) => return Err(Error::Unplugged),
+                Ok(Err(e)) => return Err(Error::Read(e)),
+                Err(RecvTimeoutError::Disconnected) => return Err(Error::Unplugged),
+                Err(RecvTimeoutError::Timeout) => {
+                    let silent = self.last_report.is_some_and(|at| at.elapsed() >= SILENCE);
+                    return Ok(silent
+                        .then(|| self.message.give_up())
+                        .flatten()
+                        .map(Event::Unreadable));
+                }
+            };
+            self.last_report = Some(Instant::now());
+            deadline = Instant::now() + timeout;
+            if let Some(raw) = &mut self.raw {
+                raw.write_all(&report).map_err(Error::Save)?;
+            }
+            match report.split_first() {
+                Some((2, answer)) => {
+                    if let Some(name) = answer.strip_prefix(b"A") {
+                        let name = name.split(|b| *b == 0).next().unwrap_or_default();
+                        let name = String::from_utf8_lossy(name).into_owned();
+                        return Ok(Some(Event::Name(name)));
+                    }
+                }
+                Some((4, chunk)) => match self.message.push(chunk) {
+                    Ok(None) => {}
+                    Ok(Some(bytes)) => {
+                        return Ok(Some(match Message::decode(&bytes) {
+                            Ok(message) => Event::Message(message),
+                            Err(e) => Event::Unreadable(e.to_string()),
+                        }));
+                    }
+                    Err(why) => return Ok(Some(Event::Unreadable(why))),
+                },
+                _ => {}
+            }
+        }
+    }
+}
+
+/// Puts messages together from the chunks of report 4: a little-endian length,
+/// then the content. A message starts with a new report, the last one is padded.
+#[derive(Default)]
+struct Assembler {
+    /// Length and the bytes so far of the message being received.
+    current: Option<(usize, Vec<u8>)>,
+}
+
+impl Assembler {
+    fn push(&mut self, chunk: &[u8]) -> Result<Option<Vec<u8>>, String> {
+        let (len, mut bytes) = match self.current.take() {
+            Some((len, mut bytes)) => {
+                bytes.extend_from_slice(chunk);
+                (len, bytes)
+            }
+            None => {
+                let (len, rest) = chunk
+                    .split_first_chunk()
+                    .ok_or("a report is too short to start a message")?;
+                match u32::from_le_bytes(*len) as usize {
+                    0 => return Ok(None),
+                    len if len > MAX_MESSAGE => {
+                        return Err("a report does not start a message".into());
+                    }
+                    len => (len, rest.to_vec()),
+                }
+            }
+        };
+        if bytes.len() < len {
+            self.current = Some((len, bytes));
+            return Ok(None);
+        }
+        bytes.truncate(len);
+        Ok(Some(bytes))
+    }
+
+    /// Drops a message whose rest did not come.
+    fn give_up(&mut self) -> Option<String> {
+        let (len, bytes) = self.current.take()?;
+        Some(format!(
+            "a message stopped after {} of {len} bytes",
+            bytes.len()
+        ))
+    }
+}
