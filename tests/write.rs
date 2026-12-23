@@ -23,12 +23,12 @@ fn headphones(index: i32, v: &'static str) -> Vec<u8> {
     property_changed(&[index], "mixLevelWithAnchor", V::Text(v))
 }
 
-/// The app, connected for writing to a device with the state tree of a real one.
+/// The app, connected to a device with the state tree of a real one.
 fn real_tree() -> (App, Link, Scratch) {
     let scratch = Scratch::new();
     let device = SimulatedDevice::new(&scratch);
     let path = device.path().to_str().unwrap();
-    let app = App::start(&scratch, &["--write", "--simulate", path]);
+    let app = App::start(&scratch, &["--simulate", path]);
     app.enlarge();
     app.tap("#connect");
     let mut link = device.accept();
@@ -255,7 +255,7 @@ fn the_gain_stops_at_the_limits_of_its_input() {
 
 #[test]
 fn a_drag_starts_where_the_slider_is_and_ends_where_the_hand_does() {
-    let (app, mut link, _device, _scratch) = connected_for_writing(&mix_tree());
+    let (app, mut link, _device, _scratch) = connected(&mix_tree());
     // The track is 140 wide; USB 2 starts at 16 percent.
     drag(&app, "#usb-2-streammixmixLevel", 70.0, "60", "600");
     app.shows("Stream mix 66 %");
@@ -267,7 +267,7 @@ fn a_drag_starts_where_the_slider_is_and_ends_where_the_hand_does() {
 
 #[test]
 fn clicks_and_the_wheel_change_nothing() {
-    let (app, mut link, _device, _scratch) = connected_for_writing(&mix_tree());
+    let (app, mut link, _device, _scratch) = connected(&mix_tree());
     for id in ["#usb-2-streammixmixLevel", "#usb-2-mixLevelWithAnchor"] {
         let [x, y, w, h] = place(&app, id);
         for x in [x + 2.0, x + w - 2.0] {
@@ -308,7 +308,7 @@ fn escape_brings_back_the_exact_value() {
 
 #[test]
 fn linked_levels_take_the_same_value() {
-    let (app, mut link, _device, _scratch) = connected_for_writing(&mix_tree());
+    let (app, mut link, _device, _scratch) = connected(&mix_tree());
     // Input 0 has the first block of mixes, after 10 channels, 12 stream levels
     // and 12 inputs.
     link.send(&headphones(34, "0.10|-1"));
@@ -341,7 +341,7 @@ fn linked_levels_take_the_same_value() {
 
 #[test]
 fn asks_before_it_links_unequal_levels() {
-    let (app, mut link, _device, _scratch) = connected_for_writing(&mix_tree());
+    let (app, mut link, _device, _scratch) = connected(&mix_tree());
     let linked = property_changed(&[34], "mixLink", V::Bool(true));
     for no in ["tap #cancel", "key esc"] {
         app.tap("#microphone-mixLink");
@@ -370,7 +370,7 @@ fn turning_advanced_off_asks_and_shows_what_the_device_resets() {
     let (app, mut link, _scratch) = real_tree();
     let advanced = |on| property_changed(&[28], "channelAdvancedProcessing", V::Bool(on));
     app.tap("#microphone-channelAdvancedProcessing");
-    app.shows_part("reset the effect values of Microphone");
+    app.shows_part("reset the effects of Microphone");
     app.tap("#cancel");
     app.ctl(&["wait-gone", "#cancel"]);
     assert_eq!(link.changes(), Vec::<Vec<u8>>::new());
@@ -422,7 +422,7 @@ fn a_setting_the_device_does_not_have_as_expected_is_locked() {
 
 #[test]
 fn a_change_that_cannot_be_sent_locks_everything_until_reconnecting() {
-    let (app, link, device, _scratch) = connected_for_writing(&mix_tree());
+    let (app, link, device, _scratch) = connected(&mix_tree());
     link.refuse();
     press(&app, "#usb-2-streammixmixLevel", "right");
     app.shows_part("A change could not be sent");
@@ -440,7 +440,7 @@ fn a_change_that_cannot_be_sent_locks_everything_until_reconnecting() {
 
 #[test]
 fn a_message_that_does_not_fit_locks_everything_until_reconnecting() {
-    let (app, mut link, device, _scratch) = connected_for_writing(&mix_tree());
+    let (app, mut link, device, _scratch) = connected(&mix_tree());
     link.send(&property_changed(&[999], "x", V::Int(1)));
     app.shows_part("Unreadable messages: 1.");
     app.ctl(&["wait-gone", "#usb-2-streammixmixLevel"]);
@@ -455,7 +455,7 @@ fn a_message_that_does_not_fit_locks_everything_until_reconnecting() {
 
 #[test]
 fn the_last_change_wins_but_a_held_slider_stays_with_the_hand() {
-    let (app, mut link, _device, _scratch) = connected_for_writing(&mix_tree());
+    let (app, mut link, _device, _scratch) = connected(&mix_tree());
     press(&app, "#usb-2-streammixmixLevel", "right");
     assert_eq!(link.next_change(), stream(16, 0.17));
     link.send(&stream(16, 0.9));
@@ -479,27 +479,11 @@ fn the_last_change_wins_but_a_held_slider_stays_with_the_hand() {
 
 #[test]
 fn own_changes_are_in_the_list_of_the_latest() {
-    let (app, mut link, _device, _scratch) = connected_for_writing(&mix_tree());
+    let (app, mut link, _device, _scratch) = connected(&mix_tree());
     link.send(&headphones(34, "0.5|-1"));
     app.shows("Headphone mix 50 %");
     press(&app, "#microphone-mixLevelWithAnchor", "right");
     app.shows_part("to \"0.51|-1\"");
-}
-
-#[test]
-fn without_write_there_are_no_controls_and_no_backup() {
-    let scratch = Scratch::new();
-    let device = SimulatedDevice::new(&scratch);
-    let app = App::simulated(&scratch, device.path());
-    app.enlarge();
-    let mut link = app.connect(&device, &mix_tree());
-    app.shows("Read-only");
-    app.hides("id=usb-2-");
-    app.tap("Stream mix 16 %");
-    app.ctl(&["key", "right"]);
-    drag(&app, "Stream mix 16 %", 70.0, "4", "50");
-    assert_eq!(link.changes(), Vec::<Vec<u8>>::new());
-    assert!(!scratch.path("state").exists());
 }
 
 fn mode(path: &Path) -> u32 {
@@ -507,7 +491,7 @@ fn mode(path: &Path) -> u32 {
 }
 
 #[test]
-fn every_connect_for_writing_makes_a_backup_and_the_last_ten_stay() {
+fn every_connect_makes_a_backup_and_the_last_ten_stay() {
     let scratch = Scratch::new();
     let backups = scratch.path("state/oxicaster/simulated");
     std::fs::create_dir_all(&backups).unwrap();
@@ -517,7 +501,7 @@ fn every_connect_for_writing_makes_a_backup_and_the_last_ten_stay() {
     std::fs::write(backups.join("notes.txt"), "mine").unwrap();
     let device = SimulatedDevice::new(&scratch);
     let path = device.path().to_str().unwrap();
-    let app = App::start(&scratch, &["--write", "--simulate", path]);
+    let app = App::start(&scratch, &["--simulate", path]);
     let _link = app.connect(&device, &mix_tree());
 
     assert_eq!(mode(&backups), 0o700);
@@ -542,7 +526,7 @@ fn nothing_can_be_changed_without_a_backup() {
     std::fs::write(scratch.path("state"), "not a directory").unwrap();
     let device = SimulatedDevice::new(&scratch);
     let path = device.path().to_str().unwrap();
-    let app = App::start(&scratch, &["--write", "--simulate", path]);
+    let app = App::start(&scratch, &["--simulate", path]);
     app.enlarge();
     let mut link = app.connect(&device, &mix_tree());
     app.shows_part("Nothing can be changed without a backup");

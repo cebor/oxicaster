@@ -309,8 +309,8 @@ impl Setting {
         if self.property.name == ADVANCED.name && on {
             return Some(Question {
                 text: format!(
-                    "Turning Advanced off makes the device reset the effect values of \
-                     {channel}. Your own values are lost."
+                    "Turning Advanced off makes the device reset the effects of {channel}, their \
+                     values and switches. Only Processing and Panning stay as they are."
                 ),
                 confirm: "Turn off and reset",
             });
@@ -756,7 +756,7 @@ static LINK: Property = changeable(
     Place::HeadphoneMix,
     Group::MixLevels,
 );
-/// Turned off, it makes the device reset the effect values of the channel.
+/// Turned off, it makes the device reset the effects of the channel.
 const ADVANCED: Property = effect("Advanced", "channelAdvancedProcessing", Unit::Switch);
 
 static EFFECTS: [&[Property]; 8] = [

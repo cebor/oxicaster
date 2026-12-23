@@ -176,7 +176,11 @@ impl Oxicaster {
                     "Nothing can be changed without a backup, and it could not be saved: {why}"
                 ))
             }))
-            .children(self.missing_access().map(|why| text!(why)))
+            .when(self.access.unknown_release, |notices| {
+                notices.child(text!(
+                    "The mix levels are read-only: oxicaster does not know this firmware."
+                ))
+            })
             .when(self.options.assume_confirmed, |notices| {
                 notices.child(text!("The channel overview shows unconfirmed values."))
             })
@@ -187,19 +191,6 @@ impl Oxicaster {
                         .child(text!(FREEZE_HINT)),
                 )
             })
-    }
-
-    /// Why the device takes no changes although the app was started for them.
-    fn missing_access(&self) -> Option<&'static str> {
-        if !self.options.write || !matches!(self.status, Status::Connected) {
-            None
-        } else if self.access.unknown_release {
-            Some("The mix levels are read-only: oxicaster does not know this firmware.")
-        } else if self.access.groups.is_empty() && self.write_failed.is_none() {
-            Some("Read-only: no settings are approved for changes on the real device yet.")
-        } else {
-            None
-        }
     }
 
     /// The channels, and the effects of those that have some.

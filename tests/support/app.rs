@@ -123,12 +123,12 @@ pub fn setup() -> (App, SimulatedDevice, Scratch) {
     (app, device, scratch)
 }
 
-/// The app started for changing settings, connected to a device with this tree.
-pub fn connected_for_writing(tree: &N) -> (App, Link, SimulatedDevice, Scratch) {
+/// The app, large enough to show everything, connected to a device with this tree.
+pub fn connected(tree: &N) -> (App, Link, SimulatedDevice, Scratch) {
     let scratch = Scratch::new();
     let device = SimulatedDevice::new(&scratch);
     let path = device.path().to_str().unwrap();
-    let app = App::start(&scratch, &["--write", "--simulate", path]);
+    let app = App::start(&scratch, &["--simulate", path]);
     app.enlarge();
     let link = app.connect(&device, tree);
     (app, link, device, scratch)

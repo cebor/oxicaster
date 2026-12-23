@@ -10,13 +10,12 @@ use crate::device::Source;
 use crate::session::{FREEZE_HINT, Session};
 
 pub const USAGE: &str = "\
-usage: oxicaster [--write] [--simulate PATH [--assume-confirmed]]
+usage: oxicaster [--simulate PATH [--assume-confirmed]]
        oxicaster dump [--raw FILE] [--simulate PATH]
 
 Without a command, the app starts. `dump` prints the state tree of the
 Streamer X as JSON.
 
-  --write             allow changing the approved settings; saves a dump first
   --raw FILE          also save the raw reports to a new file
   --simulate PATH     use saved reports, or a socket with a simulated device,
                       instead of the Streamer X
@@ -36,7 +35,6 @@ pub fn parse(args: impl Iterator<Item = OsString>) -> Result<Command, String> {
     let dump = args.next_if(|arg| arg == "dump").is_some();
     let mut simulate = None;
     let mut raw = None;
-    let mut write = false;
     let mut assume_confirmed = false;
     while let Some(arg) = args.next() {
         let mut path = || {
@@ -48,7 +46,6 @@ pub fn parse(args: impl Iterator<Item = OsString>) -> Result<Command, String> {
             Some("--help" | "-h") => return Ok(Command::Help),
             Some("--simulate") => simulate = Some(path()?),
             Some("--raw") if dump => raw = Some(path()?),
-            Some("--write") if !dump => write = true,
             Some("--assume-confirmed") if !dump => assume_confirmed = true,
             _ => return Err(format!("unknown argument {}", arg.display())),
         }
@@ -62,7 +59,6 @@ pub fn parse(args: impl Iterator<Item = OsString>) -> Result<Command, String> {
     } else {
         Command::App(app::Options {
             source,
-            write,
             assume_confirmed,
         })
     })

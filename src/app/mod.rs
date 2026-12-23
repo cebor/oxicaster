@@ -32,8 +32,6 @@ const LATEST: usize = 200;
 
 pub struct Options {
     pub source: Source,
-    /// Whether settings may be changed, as far as they are approved.
-    pub write: bool,
     pub assume_confirmed: bool,
 }
 
@@ -92,7 +90,7 @@ enum Update {
     Opened(Access),
     Dump {
         dump: Dump,
-        /// Why there is no backup of the dump although one was needed.
+        /// Why there is no backup of the dump.
         backup_failed: Option<String>,
     },
     /// There was no usable dump, but the device is still read.
@@ -246,7 +244,6 @@ impl Oxicaster {
         let (sender, updates) = async_channel::unbounded();
         let (changes, to_send) = mpsc::channel();
         let source = self.options.source.clone();
-        let to_send = self.options.write.then_some(to_send);
         std::thread::spawn(move || {
             if let Err(e) = run_session(&source, previous, to_send, &sender) {
                 drop(sender.send_blocking(Update::Ended(e)));
@@ -470,37 +467,31 @@ impl Oxicaster {
 
 /// Runs a session on its own thread, apart from the drawing, until the device
 /// or the app is gone. `previous` ends once this session is open. `changes` are
-/// the settings to change, if that is wanted at all.
+/// sent to the device.
 fn run_session(
     source: &Source,
     previous: Option<Receiver<Update>>,
-    changes: Option<mpsc::Receiver<Write>>,
+    changes: mpsc::Receiver<Write>,
     app: &Sender<Update>,
 ) -> Result<(), Error> {
-    let writes = changes.is_some();
-    let (mut session, access) = if let Some(changes) = changes {
-        let (session, writer) = Session::open_writable(source)?;
-        let access = match writer {
-            Ok(writer) => {
-                let access = writer.access().clone();
-                let app = app.clone();
-                std::thread::spawn(move || controls::send_changes(writer, &changes, &app));
-                access
-            }
-            Err(e) => {
-                drop(app.send_blocking(Update::WriteFailed(e.to_string())));
-                Access::default()
-            }
-        };
-        (session, access)
-    } else {
-        (Session::open(source, None)?, Access::default())
-    };
+    let (mut session, writer) = Session::open_writable(source)?;
     drop(previous);
     // The app is gone when sending fails; the loop below notices that.
     let send = |update| drop(app.send_blocking(update));
+    let access = match writer {
+        Ok(writer) => {
+            let access = writer.access().clone();
+            let app = app.clone();
+            std::thread::spawn(move || controls::send_changes(writer, &changes, &app));
+            access
+        }
+        Err(e) => {
+            send(Update::WriteFailed(e.to_string()));
+            Access::default()
+        }
+    };
     let start = |dump| {
-        let backup_failed = writes.then(|| backup::save(&dump, source).err()).flatten();
+        let backup_failed = backup::save(&dump, source).err();
         send(Update::Dump {
             dump,
             backup_failed,

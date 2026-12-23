@@ -5,13 +5,12 @@ with [GPUI](https://www.gpui.rs).
 
 **Unofficial. Not affiliated with, endorsed by or supported by RØDE.**
 
-Early stage: oxicaster shows the state tree of the device with live changes.
-With `--write`, it changes the gain and the mix levels. Microphone effects are
-built, but not yet tested on a real device and blocked there.
+Early stage: oxicaster changes the gain, the mix levels and the effects of the
+microphone, and shows the state tree of the device with live changes. It is
+tested on one Streamer X with firmware 1.2.1.
 
 ```sh
-cargo run              # the app, read-only
-cargo run -- --write   # the app, can change settings
+cargo run              # the app
 cargo run -- dump      # print the state tree as JSON
 ```
 
@@ -28,6 +27,9 @@ again.
 After `dump` or the app has ended, the Streamer X may stop reacting to its
 controls, because it waits until its reports are read. If it does, unplug it
 and plug it in again. A dump contains the serial number of the device.
+
+Changes take effect at once. Each time the app connects, it saves a dump to
+`~/.local/state/oxicaster/`, readable only by you, and keeps the last ten.
 
 See [CONTRIBUTING.md](CONTRIBUTING.md) for the setup and the checks.
 

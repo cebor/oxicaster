@@ -17,9 +17,9 @@ The Streamer X is Felix's working device and must not be damaged or bricked.
 These rules outrank every task:
 
 - **No output report reaches the real device without Felix's approval** for
-  that kind of access. Approved so far: the handshake, once Felix has made the
-  first dump himself. Settings are approved per group (`APPROVED` in
-  `device.rs`); add a group only when Felix asks to test it.
+  that kind of access. Approved so far: the handshake, and in the app the
+  groups of settings in `APPROVED` (`device.rs`), all tested on the device; add
+  a setting or a group only when Felix asks to test it.
   Even then Felix makes the changes, in the app: an agent never changes a
   setting of the real device unless he allows that very test.
 - **Never touch firmware.** Report 1 sends `N` (0x4E) and nothing else: `U`
@@ -27,8 +27,8 @@ These rules outrank every task:
   command for it, no function that takes a byte.
 - **Property writes go through an allowlist** (`changeable` in `settings.rs`),
   and only to properties the node already has in the current state tree, in
-  the same type. No command or option writes a setting. Blind writes left permanent bogus
-  properties on a Pro II.
+  the same type. No command writes a setting. Blind writes left permanent
+  bogus properties on a Pro II.
 - **Find nodes at run time** by name plus `inputId`/`channelInputSource`,
   never by a fixed index. The mix levels have no such id: `settings.rs` finds
   them by their position among the nodes of the same name, after checking the
@@ -47,8 +47,8 @@ These rules outrank every task:
 Tests and the headless app never open the device: they use `--simulate`, and
 headless, connecting without it is refused. The tests also set
 `OXICASTER_NO_USB=1`, which keeps the real device closed whatever happens; set
-it for your own experiments too. Never run `oxicaster dump` or the app without
-`--simulate` before Felix has made the first dump.
+it for your own experiments too. An agent runs only `oxicaster dump` on the real
+device, and never while the app is open.
 
 ## Module map
 
@@ -65,7 +65,7 @@ it for your own experiments too. Never run `oxicaster dump` or the app without
 
 `tests/fixtures/streamer-x.reports` is a redacted dump of Felix's Streamer X
 (all texts replaced), `small.reports` a small tree built by hand. `--simulate`
-takes both. With `--write`, set `XDG_STATE_HOME` to a scratch directory: each
+takes both. Set `XDG_STATE_HOME` to a scratch directory: each
 connect saves a backup there.
 
 `settings.rs` shows a property only when a dump of Felix's Streamer X shows it

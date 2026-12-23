@@ -53,6 +53,10 @@ fn the_keyboard_works_after_connecting() {
     let mut link = device.accept();
     link.answer(&small_tree());
     app.shows("Connected");
+    // The gain comes first, then the search.
+    app.ctl(&["key", "tab"]);
+    app.ctl(&["key", "right"]);
+    app.shows("Gain 35 dB");
     app.ctl(&["key", "tab"]);
     app.ctl(&["type", "gain"]);
     app.shows("INPUTSOURCE inputId=0 [2]");
@@ -260,6 +264,7 @@ fn only_confirmed_properties_show_a_value() {
 #[test]
 fn mix_levels_show_at_their_source() {
     let (app, device, _scratch) = setup();
+    app.enlarge();
     let mut link = app.connect(&device, &mix_tree());
     let tree = app.tree();
     let mut rest = tree.as_str();
