@@ -105,6 +105,7 @@ Felix hat jeden Fader einzeln bewegt, die Kopplung vorher gelöst (Headset und W
 | HDMI | 184 | 139 |
 | USB 2 | 185 | 149 |
 
+- Stream-Pegel: ganz unten 0,0, ganz oben 1,0 (am Mic ausgefahren), in Schritten von 0,01. Die Werte sind auf f32 gerundet und als double gesendet. Die Pfeile an den Fadern der App markieren etwa 0,71; was das in dB ist, ist offen.
 - Der Kopfhörer-Pegel ist ein Text wie `0.71|-1`: Pegel 0 bis 1, dann ein Anker (Bedeutung offen, bisher immer -1).
 - Das Kettensymbol ist `MIX.mixLink` am selben Knoten wie der Kopfhörer-Pegel. Gekoppelt schreibt die App bei jeder Bewegung beide Pegel; das Gerät koppelt sie nicht selbst, soweit im Mitschnitt zu sehen.
 - Den aktiven Eingang (Mic, Headset, Wireless) wählt die App mit `systemChannelSelected` 0, 1 oder 2.
