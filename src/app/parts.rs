@@ -49,6 +49,7 @@ assets![
     "icons/radio.svg",
     "icons/rotate-ccw.svg",
     "icons/square.svg",
+    "icons/unlink.svg",
     "icons/usb.svg",
     "icons/x.svg",
 ];

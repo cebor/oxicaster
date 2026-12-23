@@ -486,8 +486,8 @@ fn the_mixer_reads_the_state_tree_of_a_streamer_x() {
     app.reads("usb-1-streammixmixLevel", "0 %");
     // Its level is a text, and those are redacted.
     app.reads("microphone-mixLevelWithAnchor", "unavailable");
-    app.reads("microphone-mixLink", "Link");
-    app.reads("pads-mixLink", "Linked");
+    app.reads("microphone-mixLink", "not linked");
+    app.reads("pads-mixLink", "linked");
     app.reads("microphone-channelBypassProcessing", "Processing on");
     app.reads("microphone-channelAdvancedProcessing", "Advanced on");
     // The amounts the RØDECaster App showed for the same raw values.

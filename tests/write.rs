@@ -212,7 +212,7 @@ fn every_setting_goes_to_its_own_node() {
         if headphone_node < 80 {
             choose(&app, &mut link, id);
         }
-        app.reads(&format!("{id}-mixLink"), "Link");
+        app.reads(&format!("{id}-mixLink"), "not linked");
         press(&app, &format!("#{id}-streammixmixLevel"), "right");
         assert_eq!(link.next_change(), stream(stream_node, 0.51), "{id}");
         press(&app, &format!("#{id}-mixLevelWithAnchor"), "left");
@@ -400,7 +400,7 @@ fn linked_levels_take_the_same_value() {
     app.tap("#microphone-mixLink");
     let linked = property_changed(&[34], "mixLink", V::Bool(true));
     assert_eq!(link.next_change(), linked);
-    app.reads("microphone-mixLink", "Linked");
+    app.reads("microphone-mixLink", "linked");
 
     press(&app, "#microphone-streammixmixLevel", "right");
     assert_eq!(link.next_change(), stream(10, 0.11));
@@ -446,7 +446,7 @@ fn asks_before_it_links_unequal_levels() {
     assert_eq!(link.changes(), both);
     // Apart again without a question.
     app.tap("#microphone-mixLink");
-    app.reads("microphone-mixLink", "Link");
+    app.reads("microphone-mixLink", "not linked");
 }
 
 #[test]

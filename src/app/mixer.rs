@@ -69,6 +69,9 @@ pub struct Look {
 /// marks it too.
 const UNITY: f32 = 0.71;
 
+/// The sources that are no microphones, in the order of the RØDECaster App.
+const OTHERS: [Source; 4] = [Source::Pads, Source::Hdmi, Source::Usb1, Source::Usb2];
+
 fn picture(source: Source) -> &'static str {
     match source {
         Source::Microphone => "mic",
@@ -95,9 +98,9 @@ impl Oxicaster {
             .child(
                 panel().p_3().child(
                     div().flex().gap_4().children(
-                        channels
+                        OTHERS
                             .iter()
-                            .filter(|channel| channel.microphone.is_none())
+                            .filter_map(|source| channels.iter().find(|c| c.source == *source))
                             .map(|channel| self.strip(channel, window, cx)),
                     ),
                 ),
@@ -308,10 +311,8 @@ impl Oxicaster {
             .flex()
             .items_center()
             .justify_center()
-            .gap_1()
             .h(px(26.0))
-            // Wide enough for both of its words.
-            .w(px(74.0))
+            .w(px(40.0))
             .rounded_md()
             .border_1()
             .border_color(if on {
@@ -319,16 +320,17 @@ impl Oxicaster {
             } else {
                 theme::edge().into()
             })
-            .text_size(SMALL)
-            .text_color(ink)
             .hover(|s| s.bg(theme::raised_hover()))
             .active(|s| s.bg(theme::raised_pressed()))
             .on_click(cx.listener(move |this, _, window, cx| this.flip(setting, window, cx)))
-            .child(icon("link", ink).size(px(14.0)))
-            .child(said(
-                format!("{}-text", setting.id()),
-                if on { "Linked" } else { "Link" },
-            ))
+            .child(
+                div()
+                    .id("chain")
+                    .accessibility_id(format!("{}-text", setting.id()))
+                    .role(Role::Label)
+                    .aria_label(reading.text.clone())
+                    .child(icon(if on { "link" } else { "unlink" }, ink)),
+            )
             .into_any_element()
     }
 
