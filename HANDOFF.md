@@ -54,7 +54,7 @@ Am Gerät geprüft, nur passiv gelesen:
 - Das hidraw-Gerät über VID, PID und Interface suchen; die Nummer (zuletzt `hidraw9`) wechselt.
 - Im Multitrack-Modus meldet sich das Gerät laut CasterManager als `19f7:0055` statt `0038`.
 
-**Zugriff:** `/dev/hidraw*` des Geräts gehört root, eine udev-Regel fehlt noch. Felix muss `sudo` selbst bestätigen (YubiKey oder Passwort). Vorschlag für `/etc/udev/rules.d/70-oxicaster.rules`, danach Regeln neu laden und Gerät neu einstecken:
+**Zugriff:** `/dev/hidraw*` des Geräts gehört root. Auf Felix' Rechner gibt seit 2026-12-23 diese Regel in `/etc/udev/rules.d/70-oxicaster.rules` den Zugriff frei:
 
 ```
 KERNEL=="hidraw*", SUBSYSTEM=="hidraw", ATTRS{idVendor}=="19f7", ATTRS{idProduct}=="0038", TAG+="uaccess"
