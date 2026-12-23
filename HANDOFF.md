@@ -19,6 +19,7 @@ Stand 2026-12-23:
 - Vorerst kein Schutz gegen Einfrieren: Hängt das Gerät nach dem Schließen, wird es aus- und eingesteckt. Der Kernel-Quirk bleibt die Alternative; `usbhid` ist hier fest im Kernel, er muss also als `usbhid.quirks=0x19f7:0x0038:0x400` in die Kernel-Zeile (Limine), nicht nach `modprobe.d`.
 - GUI-Toolkit ist `gpui`, dazu `gpui_remote` für die Headless-Prüfung.
 - Lizenz ist `MIT OR Apache-2.0`.
+- Das Schreiben ist geplant und von Felix bestätigt, der Spec steht in [Issue #2](https://github.com/cebor/oxicaster/issues/2). Freigegeben ist am echten Gerät noch keine Gruppe; Agenten schreiben nur, wenn Felix den konkreten Test erlaubt.
 
 ## Plan
 
@@ -107,7 +108,7 @@ Felix hat jeden Fader einzeln bewegt, die Kopplung vorher gelöst (Headset und W
 
 - Stream-Pegel: ganz unten 0,0, ganz oben 1,0 (am Mic ausgefahren), in Schritten von 0,01. Die Werte sind auf f32 gerundet und als double gesendet. Die Pfeile an den Fadern der App markieren etwa 0,71; laut OpenStentor (`values.md`, Pro II) ist 0,709 die Marke für 0 dB.
 - Der Kopfhörer-Pegel ist ein Text wie `0.71|-1`: Pegel 0 bis 1, dann ein Anker (Bedeutung offen, bisher immer -1).
-- Das Kettensymbol ist `MIX.mixLink` am selben Knoten wie der Kopfhörer-Pegel. Gekoppelt schreibt die App bei jeder Bewegung beide Pegel; das Gerät koppelt sie nicht selbst, soweit im Mitschnitt zu sehen.
+- Das Kettensymbol ist `MIX.mixLink` am selben Knoten wie der Kopfhörer-Pegel. Gekoppelt schreibt die App bei jeder Bewegung beide Pegel auf denselben Wert; das Gerät koppelt sie nicht selbst, soweit im Mitschnitt zu sehen. Beim Koppeln selbst schreibt sie nur `mixLink`; beide Pegel standen dabei gleich, das Koppeln ungleicher Pegel ist also nicht beobachtet.
 - Den aktiven Eingang (Mic, Headset, Wireless) wählt die App mit `systemChannelSelected` 0, 1 oder 2.
 - Die 120 `MIX`-Knoten (59–178) sind 12 Blöcke zu je 10, ein Block je Eingang; der erste im Block ist der Kopfhörer-Mix. Die Stream-Knoten stehen dagegen in der Reihenfolge der `CHANNEL`-Knoten. Beides zusammen ergibt: Eingang 8 ist HDMI und 9 ist USB 2, umgekehrt zu CasterManager. Unabhängig von der Reihenfolge der Fader belegt: Vor allen Bewegungen zeigte die App HDMI gekoppelt und USB 2 entkoppelt, und im Dump davor war `mixLink` an 139 `true` und an 149 `false`.
 - Die Pegel-Knoten haben kein Merkmal, das die Quelle nennt; sie unterscheiden sich nur durch die Position. oxicaster findet sie deshalb über die Position unter den gleichnamigen Knoten und zeigt sie nur, wenn der Baum so aufgebaut ist wie im Dump (`src/overview.rs`).
