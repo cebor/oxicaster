@@ -252,11 +252,11 @@ impl Oxicaster {
             EffectsReading::Unconfirmed => {
                 section.child(muted().child(text!(id = id("unconfirmed"), "Not confirmed yet")))
             }
-            EffectsReading::Lines { lines, is_locked } => section
-                .when(*is_locked && self.can_change(Group::Effects), |section| {
+            EffectsReading::Lines { lines, is_advanced } => section
+                .when(!is_advanced && self.can_change(Group::Effects), |section| {
                     section.child(muted().child(text!(
                         id = id("locked"),
-                        "Advanced is off, so only it and Processing can be changed."
+                        "Advanced is off: Depth, Sparkle and Punch set the effects below."
                     )))
                 })
                 .children(lines.iter().map(|line| self.values(line, cx))),

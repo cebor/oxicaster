@@ -22,8 +22,8 @@ pub enum EffectsReading {
     Lines {
         /// One line for each effect.
         lines: Vec<Vec<Reading>>,
-        /// Advanced is off, so only it and Processing can be changed.
-        is_locked: bool,
+        /// Whether the single effect values are in use.
+        is_advanced: bool,
     },
 }
 
@@ -172,7 +172,7 @@ impl Channel {
                             .collect()
                     })
                     .collect(),
-                is_locked: *effects == Effects::Confirmed && !self.is_advanced(nodes),
+                is_advanced: self.is_advanced(nodes),
             }
         });
         ChannelReading {
@@ -385,9 +385,10 @@ impl Setting {
         match self.property.group? {
             Group::Effects => {
                 let is_confirmed = self.channel.effects == Some(Effects::Confirmed);
-                let is_usable = self.property.name == ADVANCED.name
-                    || matches!(self.property.unit, Unit::Bypass)
-                    || self.channel.is_advanced(nodes);
+                let is_usable = self
+                    .property
+                    .advanced
+                    .is_none_or(|needed| needed == self.channel.is_advanced(nodes));
                 if !is_confirmed || !is_usable {
                     return None;
                 }
@@ -601,6 +602,9 @@ struct Property {
     place: Place,
     /// `None` when oxicaster never changes it.
     group: Option<Group>,
+    /// Whether Advanced has to be on or off for changing it. The RØDECaster App
+    /// offers the single effect values or the three simple controls, never both.
+    advanced: Option<bool>,
 }
 
 /// The node a property is in.
@@ -700,6 +704,7 @@ const fn shown(label: &'static str, name: &'static str, unit: Unit, place: Place
         unit,
         place,
         group: None,
+        advanced: None,
     }
 }
 
@@ -718,10 +723,27 @@ const fn changeable(
         unit,
         place,
         group: Some(group),
+        advanced: None,
     }
 }
 
 const fn effect(label: &'static str, name: &'static str, unit: Unit) -> Property {
+    Property {
+        advanced: Some(true),
+        ..processing(label, name, unit)
+    }
+}
+
+/// A control the device computes effect values from. That overwrites none of
+/// the user's own, because Advanced has reset them when it was turned off.
+const fn simple(label: &'static str, name: &'static str) -> Property {
+    Property {
+        advanced: Some(false),
+        ..processing(label, name, Unit::Percent)
+    }
+}
+
+const fn processing(label: &'static str, name: &'static str, unit: Unit) -> Property {
     changeable(label, name, unit, Place::Channel, Group::Effects)
 }
 
@@ -757,16 +779,15 @@ static LINK: Property = changeable(
     Group::MixLevels,
 );
 /// Turned off, it makes the device reset the effects of the channel.
-const ADVANCED: Property = effect("Advanced", "channelAdvancedProcessing", Unit::Switch);
+const ADVANCED: Property = processing("Advanced", "channelAdvancedProcessing", Unit::Switch);
 
 static EFFECTS: [&[Property]; 8] = [
     &[
-        effect("Processing", "channelBypassProcessing", Unit::Bypass),
+        processing("Processing", "channelBypassProcessing", Unit::Bypass),
         ADVANCED,
-        // The device computes effect values from these three.
-        shown("Depth", "channelDepth", Unit::Percent, Place::Channel),
-        shown("Sparkle", "channelSparkle", Unit::Percent, Place::Channel),
-        shown("Punch", "channelPunch", Unit::Percent, Place::Channel),
+        simple("Depth", "channelDepth"),
+        simple("Sparkle", "channelSparkle"),
+        simple("Punch", "channelPunch"),
     ],
     &[
         effect("High-pass filter", "hpfOn", Unit::Switch),

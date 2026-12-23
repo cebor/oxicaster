@@ -386,17 +386,34 @@ fn turning_advanced_off_asks_and_shows_what_the_device_resets() {
 }
 
 #[test]
-fn without_advanced_only_it_and_processing_can_be_changed() {
+fn without_advanced_depth_sparkle_and_punch_replace_the_effect_values() {
     let (app, mut link, _scratch) = real_tree();
     let advanced = |on| property_changed(&[28], "channelAdvancedProcessing", V::Bool(on));
+    app.hides("id=microphone-channelDepth");
     link.send(&advanced(false));
-    app.shows("Advanced is off, so only it and Processing can be changed.");
-    let tree = app.tree();
-    assert!(!tree.contains("id=microphone-hpf"), "{tree}");
+    app.shows("Advanced is off: Depth, Sparkle and Punch set the effects below.");
+    app.hides("id=microphone-hpf");
+    press(&app, "#microphone-channelDepth", "right");
+    // As in the USB recording of the RØDECaster App.
+    let message = [
+        &[1, 1, 1, 1, 0x1c][..],
+        b"channelDepth\0",
+        &[1, 9, 4, 0, 0, 0, 0xc0, 0x1e, 0x85, 0xe3, 0x3f],
+    ];
+    assert_eq!(link.next_change(), message.concat());
+    for name in ["channelSparkle", "channelPunch"] {
+        press(&app, &format!("#microphone-{name}"), "left");
+        let expected = property_changed(&[28], name, level(0.59));
+        assert_eq!(link.next_change(), expected);
+    }
+    // What the device computes shows up in the effects.
+    link.send(&property_changed(&[28], "compressorGain", V::Double(1.0)));
+    app.shows("Gain 9.0 dB");
     app.tap("#microphone-channelBypassProcessing");
     assert_eq!(link.changes().len(), 1);
     link.send(&advanced(true));
     app.ctl(&["wait-for", "#microphone-hpfOn"]);
+    app.hides("id=microphone-channelDepth");
 }
 
 #[test]
