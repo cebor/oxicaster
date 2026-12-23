@@ -417,6 +417,60 @@ fn without_advanced_depth_sparkle_and_punch_replace_the_effect_values() {
 }
 
 #[test]
+fn the_effects_are_reset_in_steps_and_advanced_stays_as_it_was() {
+    let (app, mut link, _scratch) = real_tree();
+    let set = |name, v| property_changed(&[28], name, v);
+    let advanced = |on| set("channelAdvancedProcessing", V::Bool(on));
+    let simple = ["channelDepth", "channelSparkle", "channelPunch"];
+    for name in simple {
+        link.send(&set(name, V::Double(0.25)));
+    }
+    app.shows("Punch 25 %");
+    app.tap("#microphone-reset");
+    app.shows_part("Depth, Sparkle and Punch. Your own values are lost.");
+    app.tap("#cancel");
+    app.ctl(&["wait-gone", "#cancel"]);
+    assert_eq!(link.changes(), Vec::<Vec<u8>>::new());
+
+    app.tap("#microphone-reset");
+    app.tap_when_shown("#confirm");
+    app.shows("Resetting");
+    // Everything else waits.
+    app.tap("#microphone-channelBypassProcessing");
+    assert_eq!(link.next_change(), advanced(false));
+    for name in simple {
+        assert_eq!(link.next_change(), set(name, level(0.6)));
+    }
+    assert_eq!(link.next_change(), advanced(true));
+    assert_eq!(link.next_change(), advanced(false));
+    assert_eq!(link.next_change(), advanced(true));
+    app.shows("Reset effects");
+    assert_eq!(link.changes(), Vec::<Vec<u8>>::new());
+
+    link.send(&advanced(false));
+    link.send(&set("channelPunch", V::Double(0.25)));
+    app.shows("Punch 25 %");
+    app.tap("#microphone-reset");
+    app.tap_when_shown("#confirm");
+    assert_eq!(link.next_change(), set("channelPunch", level(0.6)));
+    assert_eq!(link.next_change(), advanced(true));
+    assert_eq!(link.next_change(), advanced(false));
+    app.shows("Reset effects");
+    assert_eq!(link.changes(), Vec::<Vec<u8>>::new());
+}
+
+#[test]
+fn a_reset_stops_when_a_change_cannot_be_sent() {
+    let (app, link, _scratch) = real_tree();
+    link.refuse();
+    app.tap("#microphone-reset");
+    app.tap_when_shown("#confirm");
+    app.shows_part("A change could not be sent");
+    app.loses("Resetting");
+    app.shows("Read-only");
+}
+
+#[test]
 fn a_setting_the_device_does_not_have_as_expected_is_locked() {
     let (app, mut link, _scratch) = real_tree();
     let gone = |id: &str| app.ctl(&["wait-gone", id]);

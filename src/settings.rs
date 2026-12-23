@@ -24,6 +24,8 @@ pub enum EffectsReading {
         lines: Vec<Vec<Reading>>,
         /// Whether the single effect values are in use.
         is_advanced: bool,
+        /// `None` when the effects cannot be reset.
+        reset: Option<Reset>,
     },
 }
 
@@ -173,6 +175,7 @@ impl Channel {
                     })
                     .collect(),
                 is_advanced: self.is_advanced(nodes),
+                reset: self.reset(nodes),
             }
         });
         ChannelReading {
@@ -182,10 +185,90 @@ impl Channel {
         }
     }
 
+    fn reset(&'static self, nodes: &Nodes) -> Option<Reset> {
+        let has_simple = SIMPLE
+            .iter()
+            .all(|property| matches!(self.setting(property).value(nodes), Some(Value::Double(_))));
+        (self.setting(&ADVANCED).control(nodes).is_some() && has_simple)
+            .then_some(Reset { channel: self })
+    }
+
     /// Whether the single effect values are in use. While they are not, the
     /// RØDECaster App never writes them.
     fn is_advanced(&'static self, nodes: &Nodes) -> bool {
         self.setting(&ADVANCED).value(nodes) == Some(&Value::Bool(true))
+    }
+}
+
+/// Brings the effects of a channel back to how they were when the device was new.
+#[derive(Clone, Copy)]
+pub struct Reset {
+    channel: &'static Channel,
+}
+
+/// A change to make once the device has dealt with those before.
+pub struct Step {
+    setting: Setting,
+    to: Target,
+}
+
+enum Target {
+    Switch(bool),
+    Slider(f64),
+}
+
+impl Step {
+    /// `None` when the device does not have the setting as expected.
+    pub fn write(&self, tree: &Node) -> Option<Write> {
+        match self.to {
+            Target::Switch(on) => self.setting.switch(tree, on),
+            Target::Slider(position) => self.setting.slide(tree, position),
+        }
+    }
+}
+
+impl Reset {
+    pub fn id(self) -> String {
+        format!("{}-reset", self.channel.name.to_lowercase())
+    }
+
+    pub fn question(self) -> Question {
+        Question {
+            text: format!(
+                "This brings the effects of {} back to how they were when the device was new: \
+                 values, switches, Depth, Sparkle and Punch. Your own values are lost. \
+                 Advanced, Processing and Panning stay as they are.",
+                self.channel.name
+            ),
+            confirm: "Reset effects",
+        }
+    }
+
+    /// The changes, in groups with a pause after each. The device has no reset
+    /// for Depth, Sparkle and Punch, and computes effect values from them. Those
+    /// it resets itself when Advanced is turned off. The first dump of Felix's
+    /// Streamer X had the same values as the device has after this.
+    pub fn steps(self, tree: &Node) -> Vec<Vec<Step>> {
+        let step = |property, to| Step {
+            setting: self.channel.setting(property),
+            to,
+        };
+        let advanced = |on| vec![step(&ADVANCED, Target::Switch(on))];
+        let simple = SIMPLE
+            .iter()
+            .map(|property| step(property, Target::Slider(SIMPLE_WHEN_NEW)))
+            .collect();
+        if self.channel.is_advanced(&Nodes::new(tree)) {
+            vec![
+                advanced(false),
+                simple,
+                advanced(true),
+                advanced(false),
+                advanced(true),
+            ]
+        } else {
+            vec![simple, advanced(true), advanced(false)]
+        }
     }
 }
 
@@ -781,13 +864,21 @@ static LINK: Property = changeable(
 /// Turned off, it makes the device reset the effects of the channel.
 const ADVANCED: Property = processing("Advanced", "channelAdvancedProcessing", Unit::Switch);
 
+const DEPTH: Property = simple("Depth", "channelDepth");
+const SPARKLE: Property = simple("Sparkle", "channelSparkle");
+const PUNCH: Property = simple("Punch", "channelPunch");
+static SIMPLE: [Property; 3] = [DEPTH, SPARKLE, PUNCH];
+
+/// What all three were in the first dump, and still are for headset and wireless.
+const SIMPLE_WHEN_NEW: f64 = 0.6;
+
 static EFFECTS: [&[Property]; 8] = [
     &[
         processing("Processing", "channelBypassProcessing", Unit::Bypass),
         ADVANCED,
-        simple("Depth", "channelDepth"),
-        simple("Sparkle", "channelSparkle"),
-        simple("Punch", "channelPunch"),
+        DEPTH,
+        SPARKLE,
+        PUNCH,
     ],
     &[
         effect("High-pass filter", "hpfOn", Unit::Switch),

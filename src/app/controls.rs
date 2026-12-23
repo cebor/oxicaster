@@ -8,13 +8,24 @@ use gpui::{Context, Pixels, Window};
 
 use super::{Oxicaster, Status, Update};
 use crate::device::Writer;
-use crate::settings::{Control, Group, Setting, Write};
+use crate::settings::{Control, Group, Question, Reset, Setting, Write};
 
 /// How far a slider moves from one end to the other.
 pub const TRACK: Pixels = gpui::px(140.0);
 
 /// Shortest time between two values of a setting, as in the RØDECaster App.
 const PACE: Duration = Duration::from_millis(20);
+
+/// How long the device gets to change what follows from a change. In the USB
+/// recording of the RØDECaster App it took up to 31 ms.
+const SETTLE: Duration = Duration::from_millis(300);
+
+/// What the app does when its question is answered with yes.
+#[derive(Clone, Copy)]
+pub enum Asked {
+    Flip(Setting),
+    Reset(Reset),
+}
 
 /// A slider held by the pointer.
 pub struct Drag {
@@ -94,7 +105,7 @@ impl Oxicaster {
 
     /// Moves a slider by one step.
     pub(super) fn nudge(&mut self, setting: Setting, up: bool, cx: &mut Context<Self>) {
-        if self.drag.is_some() {
+        if self.drag.is_some() || self.resetting.is_some() {
             return;
         }
         if let Some(Control::Slider { position, .. }) =
@@ -107,10 +118,11 @@ impl Oxicaster {
     /// Flips a switch, or asks first when that has consequences.
     pub(super) fn flip(&mut self, setting: Setting, window: &mut Window, cx: &mut Context<Self>) {
         let Some(tree) = &self.tree else { return };
+        if self.resetting.is_some() {
+            return;
+        }
         if setting.question(tree).is_some() {
-            self.asking = Some(setting);
-            window.focus(&self.hint_focus, cx);
-            cx.notify();
+            self.ask(Asked::Flip(setting), window, cx);
         } else {
             self.flip_now(setting, cx);
         }
@@ -124,22 +136,68 @@ impl Oxicaster {
         }
     }
 
-    /// Closes the question that `flip` asked.
+    pub(super) fn ask(&mut self, what: Asked, window: &mut Window, cx: &mut Context<Self>) {
+        if self.resetting.is_none() {
+            self.asking = Some(what);
+            window.focus(&self.hint_focus, cx);
+            cx.notify();
+        }
+    }
+
+    /// The question that is open. `None` when the state changed meanwhile, so
+    /// that there is nothing to ask any more.
+    pub(super) fn open_question(&self) -> Option<Question> {
+        match self.asking? {
+            Asked::Flip(setting) => setting.question(self.tree.as_ref()?),
+            Asked::Reset(reset) => Some(reset.question()),
+        }
+    }
+
+    /// Closes the open question.
     pub(super) fn answer(&mut self, go_on: bool, window: &mut Window, cx: &mut Context<Self>) {
-        let asked = self.asking.take();
+        let go_on = go_on && self.open_question().is_some();
+        let asked = self.asking.take().filter(|_| go_on);
         window.focus(&self.focus, cx);
         cx.notify();
-        // Without the question any more, the switch changed meanwhile.
-        if go_on
-            && let (Some(setting), Some(tree)) = (asked, &self.tree)
-            && setting.question(tree).is_some()
-        {
-            self.flip_now(setting, cx);
+        match asked {
+            Some(Asked::Flip(setting)) => self.flip_now(setting, cx),
+            Some(Asked::Reset(reset)) => self.reset(reset, cx),
+            None => {}
         }
+    }
+
+    fn reset(&mut self, reset: Reset, cx: &mut Context<Self>) {
+        let Some(tree) = &self.tree else { return };
+        let steps = reset.steps(tree);
+        self.resetting = Some(cx.spawn(async move |this, cx| {
+            for step in steps {
+                let went_on = this.update(cx, |this, cx| {
+                    let writes: Option<Vec<_>> = this
+                        .tree
+                        .as_ref()
+                        .and_then(|tree| step.iter().map(|step| step.write(tree)).collect());
+                    let went_on = writes.is_some();
+                    this.write(writes.unwrap_or_default(), cx);
+                    went_on
+                });
+                if !went_on.unwrap_or(false) {
+                    break;
+                }
+                cx.background_executor().timer(SETTLE).await;
+            }
+            // Fails only when the app is gone.
+            let _ = this.update(cx, |this, cx| {
+                this.resetting = None;
+                cx.notify();
+            });
+        }));
     }
 
     pub(super) fn grab(&mut self, setting: Setting, from: Pixels) {
         let Some(tree) = &self.tree else { return };
+        if self.resetting.is_some() {
+            return;
+        }
         let Some(Control::Slider { position, .. }) = setting.now(tree) else {
             return;
         };

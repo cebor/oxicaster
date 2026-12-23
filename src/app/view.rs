@@ -6,7 +6,7 @@ use gpui::{
     Window, accesskit, canvas, div, prelude::*, px, relative, text, uniform_list,
 };
 
-use super::controls::TRACK;
+use super::controls::{Asked, TRACK};
 use super::{Cancel, FocusNext, FocusPrevious, Oxicaster, Row, Status, theme};
 use crate::session::FREEZE_HINT;
 use crate::settings::{self, Control, EffectsReading, Group, Reading};
@@ -243,16 +243,37 @@ impl Oxicaster {
     ) -> Div {
         let id = |what: &str| SharedString::from(format!("{channel}-{what}"));
         let muted = || div().text_color(theme::text_muted());
-        let section = div()
-            .flex()
-            .flex_col()
-            .gap_1()
-            .child(muted().child(text!(id = id("effects"), channel)));
+        let title = muted().child(text!(id = id("effects"), channel));
+        let reset = match reading {
+            EffectsReading::Lines {
+                reset: Some(reset), ..
+            } if self.can_change(Group::Effects) => Some(*reset),
+            _ => None,
+        };
+        let section = div().flex().flex_col().gap_1().child(
+            div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .child(title)
+                .children(reset.map(|reset| {
+                    let label = if self.resetting.is_some() {
+                        "Resetting"
+                    } else {
+                        "Reset effects"
+                    };
+                    button(reset.id(), label).on_click(cx.listener(move |this, _, window, cx| {
+                        this.ask(Asked::Reset(reset), window, cx);
+                    }))
+                })),
+        );
         match reading {
             EffectsReading::Unconfirmed => {
                 section.child(muted().child(text!(id = id("unconfirmed"), "Not confirmed yet")))
             }
-            EffectsReading::Lines { lines, is_advanced } => section
+            EffectsReading::Lines {
+                lines, is_advanced, ..
+            } => section
                 .when(!is_advanced && self.can_change(Group::Effects), |section| {
                     section.child(muted().child(text!(
                         id = id("locked"),
@@ -715,7 +736,7 @@ impl Oxicaster {
     }
 
     fn question(&self, cx: &mut Context<Self>) -> Option<Div> {
-        let question = self.asking?.question(self.tree.as_ref()?)?;
+        let question = self.open_question()?;
         Some(
             self.dialog(
                 question.text,

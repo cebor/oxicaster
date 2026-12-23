@@ -17,7 +17,7 @@ use gpui::{
 use crate::backup;
 use crate::device::{Access, Source};
 use crate::session::{Dump, Error, Event, Session};
-use crate::settings::{Setting, Write};
+use crate::settings::Write;
 use crate::state::{Change, Message, Node, Path, Shift, Value};
 
 actions!(oxicaster, [FocusNext, FocusPrevious, Cancel]);
@@ -136,8 +136,10 @@ pub struct Oxicaster {
     write_failed: Option<String>,
     backup_failed: Option<String>,
     drag: Option<controls::Drag>,
-    /// The switch that was flipped, while the app asks whether to go on.
-    asking: Option<Setting>,
+    /// What was asked for, while the app asks whether to go on.
+    asking: Option<controls::Asked>,
+    /// Resets effects step by step. The controls wait for it.
+    resetting: Option<Task<()>>,
     expanded: HashSet<Path>,
     selected: Path,
     /// The window itself: holds the focus when no control does, so that keys work.
@@ -178,6 +180,7 @@ impl Oxicaster {
             backup_failed: None,
             drag: None,
             asking: None,
+            resetting: None,
             expanded: HashSet::from([Path::new()]),
             selected: Path::new(),
             focus,
@@ -236,6 +239,7 @@ impl Oxicaster {
         self.backup_failed = None;
         self.drag = None;
         self.asking = None;
+        self.resetting = None;
         cx.notify();
 
         // A session without a dump still reads the device. It goes on until the
@@ -307,6 +311,7 @@ impl Oxicaster {
         if self.is_stuck() || !matches!(self.status, Status::Connected) {
             self.drag = None;
             self.asking = None;
+            self.resetting = None;
         }
     }
 
