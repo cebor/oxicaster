@@ -64,6 +64,10 @@ jobs:
     env:
       APPIMAGE_RUNTIME: /opt/appimage-runtime
     steps:
+      # Without git, the checkout is an archive that does not know its commit.
+      - name: Git
+        run: apt-get update && apt-get install -y --no-install-recommends git ca-certificates
+
       - uses: actions/checkout@v7
 
       - name: Build dependencies
