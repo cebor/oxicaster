@@ -6,15 +6,15 @@ mod view;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::time::{Duration, Instant};
 
-use async_channel::Sender;
+use async_channel::{Receiver, Sender};
 use gpui::{
-    App, Bounds, Context, FocusHandle, KeyBinding, KeyDownEvent, TitlebarOptions, Window,
+    App, Bounds, Context, FocusHandle, KeyBinding, KeyDownEvent, Task, TitlebarOptions, Window,
     WindowBounds, WindowOptions, actions, prelude::*, px, size,
 };
 
 use crate::device::Source;
 use crate::session::{Error, Event, Session};
-use crate::state::{Change, Message, Node, Path, Value};
+use crate::state::{Change, Message, Node, Path, Shift, Value};
 
 actions!(oxicaster, [FocusNext, FocusPrevious, Cancel]);
 
@@ -24,7 +24,7 @@ const MARK: Duration = Duration::from_secs(3);
 /// Changes of a property closer together than this share a row in the list.
 const SAME_TURN: Duration = Duration::from_secs(2);
 
-const LATEST: usize = 100;
+const LATEST: usize = 200;
 
 pub struct Options {
     pub source: Source,
@@ -70,13 +70,23 @@ enum Status {
     Disconnected,
     Connecting,
     Connected,
-    /// No session, or the last one ended, and why.
+    /// There is no state tree of the device as it is now, and why.
     Failed(String),
+}
+
+impl Status {
+    fn can_connect(&self) -> bool {
+        matches!(self, Self::Disconnected | Self::Failed(_))
+    }
 }
 
 /// What the session thread tells the app.
 enum Update {
+    /// The handshake was sent: from now on the device is read.
+    Opened,
     Dump(Option<String>, Node),
+    /// There was no usable dump, but the device is still read.
+    NoDump(Error),
     Event(Event),
     Ended(Error),
 }
@@ -87,15 +97,26 @@ struct Recent {
     id: u64,
     path: Path,
     node: String,
+    is_meter: bool,
     property: String,
     old: String,
     new: String,
     at: Instant,
 }
 
+/// The way from the session thread to the app. The thread keeps the session
+/// until the last receiver is gone or the device is.
+struct Link {
+    updates: Receiver<Update>,
+    _taking: Task<()>,
+}
+
 pub struct Oxicaster {
     options: Options,
     status: Status,
+    link: Option<Link>,
+    /// Whether the device is open, also after a dump that failed.
+    is_reading: bool,
     device: Option<String>,
     tree: Option<Node>,
     /// Messages that could not be read or did not fit the tree.
@@ -112,7 +133,9 @@ pub struct Oxicaster {
     unmarking: bool,
     latest: VecDeque<Recent>,
     next_recent: u64,
-    show_meters: bool,
+    /// Properties that stay out of the list of changes, besides the meters.
+    hidden: HashSet<String>,
+    show_hidden: bool,
     closing: bool,
 }
 
@@ -128,6 +151,8 @@ impl Oxicaster {
         Self {
             options,
             status: Status::Disconnected,
+            link: None,
+            is_reading: false,
             device: None,
             tree: None,
             lost: 0,
@@ -141,14 +166,16 @@ impl Oxicaster {
             unmarking: false,
             latest: VecDeque::new(),
             next_recent: 0,
-            show_meters: false,
+            hidden: HashSet::new(),
+            show_hidden: false,
             closing: false,
         }
     }
 
     /// Closing ends the session, so the first attempt only shows the hint.
     fn may_close(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        if self.closing || !matches!(self.status, Status::Connecting | Status::Connected) {
+        let is_open = self.is_reading || matches!(self.status, Status::Connecting);
+        if self.closing || !is_open {
             return true;
         }
         self.closing = true;
@@ -164,7 +191,7 @@ impl Oxicaster {
     }
 
     fn connect(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if matches!(self.status, Status::Connecting | Status::Connected) {
+        if !self.status.can_connect() {
             return;
         }
         // The button goes away.
@@ -179,19 +206,23 @@ impl Oxicaster {
         self.closing = false;
         cx.notify();
 
+        // A session without a dump still reads the device. It goes on until the
+        // new one does, so that the device is never left unread.
+        let previous = self.link.take().map(|link| link.updates);
         let (sender, updates) = async_channel::unbounded();
         let source = self.options.source.clone();
         std::thread::spawn(move || {
-            if let Err(e) = follow(&source, &sender) {
+            if let Err(e) = run_session(&source, previous, &sender) {
                 drop(sender.send_blocking(Update::Ended(e)));
             }
         });
-        cx.spawn(async move |this, cx| {
-            while let Ok(update) = updates.recv().await {
+        let taken = updates.clone();
+        let taking = cx.spawn(async move |this, cx| {
+            while let Ok(update) = taken.recv().await {
                 let known = this.update(cx, |this, cx| {
                     this.take(update);
                     // Everything that came meanwhile is drawn at once.
-                    while let Ok(update) = updates.try_recv() {
+                    while let Ok(update) = taken.try_recv() {
                         this.take(update);
                     }
                     this.unmark_later(cx);
@@ -201,30 +232,46 @@ impl Oxicaster {
                     return;
                 }
             }
-        })
-        .detach();
+        });
+        self.link = Some(Link {
+            updates,
+            _taking: taking,
+        });
     }
 
     fn take(&mut self, update: Update) {
+        let is_connected = matches!(self.status, Status::Connected);
         match update {
+            Update::Opened => self.is_reading = true,
             Update::Dump(name, tree) => {
-                self.status = Status::Connected;
                 self.device = name;
-                self.lost = 0;
-                self.latest.clear();
+                self.start(tree);
+            }
+            Update::NoDump(why) => self.status = Status::Failed(why.to_string()),
+            Update::Event(Event::Name(name)) => self.device = Some(name),
+            Update::Event(Event::Message(Message::State(tree))) if is_connected => {
                 self.replace_tree(tree);
             }
-            Update::Event(Event::Name(name)) => self.device = Some(name),
+            Update::Event(Event::Message(Message::State(tree))) => self.start(tree),
+            // Without a dump, the tree is that of an earlier session.
+            Update::Event(_) if !is_connected => {}
             Update::Event(Event::Unreadable(_)) => self.lost += 1,
-            Update::Event(Event::Message(Message::State(tree))) => self.replace_tree(tree),
             Update::Event(Event::Message(Message::Change { path, change })) => {
                 self.change(path, change);
             }
             Update::Ended(why) => {
+                self.is_reading = false;
                 self.status = Status::Failed(why.to_string());
                 self.marked.clear();
             }
         }
+    }
+
+    fn start(&mut self, tree: Node) {
+        self.status = Status::Connected;
+        self.lost = 0;
+        self.latest.clear();
+        self.replace_tree(tree);
     }
 
     fn replace_tree(&mut self, tree: Node) {
@@ -242,7 +289,8 @@ impl Oxicaster {
             self.lost += 1;
             return;
         };
-        let recent = match &change {
+        let shift = change.shift();
+        let property = match &change {
             Change::PropertySet { name, value } => Some((
                 name.clone(),
                 node.property(name).cloned(),
@@ -255,76 +303,76 @@ impl Oxicaster {
         };
         let label = label(node, &path);
         let is_meter = node.name == "METER";
-        if recent.is_none() {
-            self.follow(&path, &change);
-        }
-        let Some(tree) = &mut self.tree else { return };
         if !tree.apply(&path, change) {
             self.lost += 1;
             return;
         }
-        if let Some((property, old, new)) = recent
-            && (self.show_meters || !is_meter)
-        {
-            self.remember(path, label, property, old, new);
+        if let Some(shift) = shift {
+            self.follow(&path, shift);
+        }
+        if let Some((property, old, new)) = property {
+            let show = |value: Option<Value>| value.map_or("none".into(), |v| v.to_string());
+            let at = Instant::now();
+            self.marked.insert((path.clone(), property.clone()), at);
+            self.next_recent += 1;
+            self.remember(Recent {
+                id: self.next_recent,
+                path,
+                node: label,
+                is_meter,
+                property,
+                old: show(old),
+                new: show(new),
+                at,
+            });
         }
     }
 
     /// Keeps selection, open nodes and marks on their nodes when these move.
-    fn follow(&mut self, parent: &[usize], change: &Change) {
-        self.selected = change
+    fn follow(&mut self, parent: &[usize], shift: Shift) {
+        self.selected = shift
             .follow(parent, std::mem::take(&mut self.selected))
             .unwrap_or_default();
         self.expanded = std::mem::take(&mut self.expanded)
             .into_iter()
-            .filter_map(|path| change.follow(parent, path))
+            .filter_map(|path| shift.follow(parent, path))
             .collect();
         self.marked = std::mem::take(&mut self.marked)
             .into_iter()
-            .filter_map(|((path, name), at)| Some(((change.follow(parent, path)?, name), at)))
+            .filter_map(|((path, name), at)| Some(((shift.follow(parent, path)?, name), at)))
             .collect();
-        // Rows of a node that moved stay as they are, but collect no more changes.
         for recent in &mut self.latest {
             let path = std::mem::take(&mut recent.path);
-            recent.path = change.follow(parent, path).unwrap_or_default();
+            recent.path = shift.follow(parent, path).unwrap_or_default();
         }
     }
 
-    fn remember(
-        &mut self,
-        path: Path,
-        node: String,
-        property: String,
-        old: Option<Value>,
-        new: Option<Value>,
-    ) {
-        let at = Instant::now();
-        let show = |value: Option<Value>| value.map_or("none".into(), |v| v.to_string());
+    /// Puts a change on top of the list, together with the row of the same turn
+    /// of a control if there is one.
+    fn remember(&mut self, mut change: Recent) {
         let same = self.latest.iter().position(|recent| {
-            recent.path == path && recent.property == property && at - recent.at < SAME_TURN
+            recent.path == change.path
+                && recent.property == change.property
+                && change.at - recent.at < SAME_TURN
         });
-        let recent = match same.and_then(|i| self.latest.remove(i)) {
-            Some(recent) => Recent {
-                new: show(new),
-                at,
-                ..recent
-            },
-            None => {
-                self.next_recent += 1;
-                Recent {
-                    id: self.next_recent,
-                    path: path.clone(),
-                    node,
-                    property: property.clone(),
-                    old: show(old),
-                    new: show(new),
-                    at,
-                }
-            }
-        };
-        self.latest.push_front(recent);
-        self.latest.truncate(LATEST);
-        self.marked.insert((path, property), at);
+        if let Some(recent) = same.and_then(|i| self.latest.remove(i)) {
+            change.id = recent.id;
+            change.old = recent.old;
+        }
+        self.latest.push_front(change);
+        if self.latest.len() > LATEST {
+            // Hidden rows never push out a visible one.
+            let oldest_hidden = self
+                .latest
+                .iter()
+                .rposition(|recent| self.is_hidden(recent));
+            self.latest
+                .remove(oldest_hidden.unwrap_or(self.latest.len() - 1));
+        }
+    }
+
+    fn is_hidden(&self, change: &Recent) -> bool {
+        change.is_meter || self.hidden.contains(&change.property)
     }
 
     fn unmark_later(&mut self, cx: &mut Context<Self>) {
@@ -374,14 +422,26 @@ impl Oxicaster {
     }
 }
 
-/// Runs a session on its own thread, apart from the drawing.
-fn follow(source: &Source, app: &Sender<Update>) -> Result<(), Error> {
+/// Runs a session on its own thread, apart from the drawing, until the device
+/// or the app is gone. `previous` ends once this session is open.
+fn run_session(
+    source: &Source,
+    previous: Option<Receiver<Update>>,
+    app: &Sender<Update>,
+) -> Result<(), Error> {
     let mut session = Session::open(source, None)?;
-    let (name, tree) = session.dump()?;
-    let mut alive = app.send_blocking(Update::Dump(name, tree)).is_ok();
-    while alive {
+    drop(previous);
+    // The app is gone when sending fails; the loop below notices that.
+    let send = |update| drop(app.send_blocking(update));
+    send(Update::Opened);
+    match session.dump() {
+        Ok((name, tree)) => send(Update::Dump(name, tree)),
+        Err(e @ (Error::NoAnswer | Error::Incomplete(_))) => send(Update::NoDump(e)),
+        Err(e) => return Err(e),
+    }
+    while !app.is_closed() {
         if let Some(event) = session.next(Duration::from_secs(1))? {
-            alive = app.send_blocking(Update::Event(event)).is_ok();
+            send(Update::Event(event));
         }
     }
     Ok(())

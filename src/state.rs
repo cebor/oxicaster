@@ -1,6 +1,10 @@
 //! The state tree of the device: a JUCE `ValueTree` and the messages of
 //! `ValueTreeSynchroniser` that carry it. Decoding only; there is no encoder,
 //! so oxicaster cannot ask the device to change anything.
+//!
+//! Source of the format: OpenStentor d3a26ac (`crates/protocol`) and rodey
+//! bc3e70a (`docs/PROTOCOL.md`), both from a RØDECaster Pro II. Not confirmed
+//! on a Streamer X yet.
 
 use std::fmt;
 
@@ -145,22 +149,41 @@ impl Node {
     }
 }
 
+/// How a change moves the children of a node.
+#[derive(Clone, Copy)]
+pub enum Shift {
+    Added(usize),
+    Removed(usize),
+    Moved { from: usize, to: usize },
+}
+
 impl Change {
-    /// Where the node at `path` is after this change to the children of
-    /// `parent`; `None` when it is gone.
-    pub fn follow(&self, parent: &[usize], mut path: Path) -> Option<Path> {
+    pub fn shift(&self) -> Option<Shift> {
+        match *self {
+            Self::PropertySet { .. } | Self::PropertyRemoved { .. } => None,
+            Self::ChildAdded { index, .. } => Some(Shift::Added(index)),
+            Self::ChildRemoved { index } => Some(Shift::Removed(index)),
+            Self::ChildMoved { from, to } => Some(Shift::Moved { from, to }),
+        }
+    }
+}
+
+impl Shift {
+    /// Where the node that was at `path` is after the children of `parent`
+    /// shifted; `None` when it is gone.
+    pub fn follow(self, parent: &[usize], mut path: Path) -> Option<Path> {
         let level = parent.len();
         if path.len() <= level || !path.starts_with(parent) {
             return Some(path);
         }
         let at = path[level];
-        path[level] = match *self {
-            Self::ChildAdded { index, .. } if index <= at => at + 1,
-            Self::ChildRemoved { index } if index == at => return None,
-            Self::ChildRemoved { index } if index < at => at - 1,
-            Self::ChildMoved { from, to } if from == at => to,
-            Self::ChildMoved { from, to } if from < at && at <= to => at - 1,
-            Self::ChildMoved { from, to } if to <= at && at < from => at + 1,
+        path[level] = match self {
+            Self::Added(index) if index <= at => at + 1,
+            Self::Removed(index) if index == at => return None,
+            Self::Removed(index) if index < at => at - 1,
+            Self::Moved { from, to } if from == at => to,
+            Self::Moved { from, to } if from < at && at <= to => at - 1,
+            Self::Moved { from, to } if to <= at && at < from => at + 1,
             _ => at,
         };
         Some(path)

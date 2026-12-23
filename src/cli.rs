@@ -1,7 +1,7 @@
 //! The command line, and the `dump` command.
 
 use std::ffi::OsString;
-use std::fs::File;
+use std::fs::{self, File};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
@@ -82,12 +82,18 @@ impl Serialize for Dump {
 }
 
 pub fn dump(source: &Source, raw: Option<&Path>) -> Result<(), String> {
-    let raw = raw
+    let file = raw
         .map(|path| {
             File::create_new(path).map_err(|e| format!("Cannot create {}: {e}", path.display()))
         })
         .transpose()?;
-    let mut session = Session::open(source, raw).map_err(|e| e.to_string())?;
+    let mut session = Session::open(source, file).map_err(|e| {
+        // Nothing was recorded; the next attempt may use the name again.
+        if let Some(path) = raw {
+            let _ = fs::remove_file(path);
+        }
+        e.to_string()
+    })?;
     let dump = session.dump();
     eprintln!("{FREEZE_HINT}");
     let (device, state) = dump.map_err(|e| e.to_string())?;

@@ -316,11 +316,18 @@ impl Link {
     /// Everything that arrived after the handshake, once oxicaster is gone.
     pub fn received_after_handshake(mut self) -> Vec<u8> {
         let mut rest = Vec::new();
-        self.0.read_to_end(&mut rest).unwrap();
+        match self.0.read_to_end(&mut rest) {
+            // It gave up on a broken dump with reports still unread.
+            Err(e) if e.kind() == std::io::ErrorKind::ConnectionReset => {}
+            read => drop(read.unwrap()),
+        }
         rest
     }
 }
 
 pub fn oxicaster() -> Command {
-    Command::new(env!("CARGO_BIN_EXE_oxicaster"))
+    let mut command = Command::new(env!("CARGO_BIN_EXE_oxicaster"));
+    // Whatever a test does, it never reaches a real Streamer X.
+    command.env("OXICASTER_NO_USB", "1");
+    command
 }

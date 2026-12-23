@@ -1,7 +1,8 @@
 //! The Streamer X on USB: find it, open a session, receive its reports.
 //!
 //! Nothing else can be sent than the two constants of the handshake. Keep it
-//! that way: other bytes on report 1 start a firmware flash or update mode.
+//! that way: other bytes on report 1 start a firmware flash or update mode
+//! (rodey bc3e70a, `docs/PROTOCOL.md`, seen on a RØDECaster Pro II).
 
 use std::fmt;
 use std::fs::{self, File, OpenOptions};
@@ -16,6 +17,7 @@ use rustix::event::{PollFd, PollFlags, Timespec, poll};
 
 const VENDOR: &str = "000019F7";
 const STREAMER_X: &str = "00000038";
+/// Source: CasterManager c01b150, `device_monitor.py`; unconfirmed.
 const STREAMER_X_MULTITRACK: &str = "00000055";
 const CONTROL_INTERFACE: &str = "06";
 
@@ -28,7 +30,9 @@ const DESCRIPTOR: [u8; 46] = [
     0x03, 0x95, 0xff, 0x91, 0x02, 0x09, 0x05, 0x85, 0x04, 0x95, 0xff, 0x81, 0x02, 0xc0,
 ];
 
-/// Report 1: `N`, normal mode. The device answers with its name.
+/// Report 1: `N`, normal mode. The device answers with its name. Source:
+/// rodey bc3e70a and OpenStentor d3a26ac on a Pro II, CasterManager c01b150
+/// on a Streamer X; not confirmed by a dump of our own yet.
 const HELLO: [u8; 64] = {
     let mut report = [0; 64];
     report[0] = 0x01;
@@ -36,7 +40,7 @@ const HELLO: [u8; 64] = {
     report
 };
 
-/// Report 3: the framed message that opens the session.
+/// Report 3: the framed message that opens the session. Same sources.
 const OPEN_SESSION: [u8; 256] = {
     let mut report = [0; 256];
     report[0] = 0x03;
@@ -49,6 +53,10 @@ const OPEN_SESSION: [u8; 256] = {
 };
 
 const UDEV_RULE: &str = r#"KERNEL=="hidraw*", SUBSYSTEM=="hidraw", ATTRS{idVendor}=="19f7", ATTRS{idProduct}=="0038", TAG+="uaccess""#;
+
+/// The environment variable that keeps oxicaster away from the real device. The
+/// tests set it, so that no mistake in a test or in the app can reach it.
+const NO_USB: &str = "OXICASTER_NO_USB";
 
 /// Where the reports come from.
 #[derive(Clone, Debug)]
@@ -67,6 +75,8 @@ pub enum OpenError {
     NoAccess(PathBuf),
     /// Another device took its place while it was opened.
     Replaced,
+    /// `NO_USB` is set.
+    SwitchedOff,
     Io(io::Error),
 }
 
@@ -92,6 +102,7 @@ impl fmt::Display for OpenError {
             Self::Replaced => {
                 f.write_str("The device changed while it was opened. Nothing was sent to it.")
             }
+            Self::SwitchedOff => write!(f, "{NO_USB} is set, so the device stays closed."),
             Self::Io(e) => write!(f, "Cannot open the device: {e}"),
         }
     }
@@ -218,6 +229,9 @@ pub fn is_unplugged(e: &io::Error) -> bool {
 }
 
 fn open_usb() -> Result<File, OpenError> {
+    if std::env::var_os(NO_USB).is_some() {
+        return Err(OpenError::SwitchedOff);
+    }
     let found = find()?;
     let file = OpenOptions::new()
         .read(true)
@@ -243,8 +257,13 @@ fn open_simulated(path: &Path) -> io::Result<Link> {
 }
 
 fn shake_hands(link: &mut impl Write) -> io::Result<()> {
-    link.write_all(&HELLO)?;
-    link.write_all(&OPEN_SESSION)
+    for report in [HELLO.as_slice(), &OPEN_SESSION] {
+        // Never send the rest of a report: its first byte would count as an id.
+        if link.write(report)? != report.len() {
+            return Err(io::Error::other("the device took only a part of a report"));
+        }
+    }
+    Ok(())
 }
 
 fn readable(link: &impl AsFd, timeout: Duration) -> io::Result<bool> {

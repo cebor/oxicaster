@@ -1,4 +1,8 @@
 //! A session with the device: the handshake, one dump, then every change.
+//!
+//! Source of the framing and the name reply: OpenStentor d3a26ac
+//! (`crates/protocol/src/usb.rs`), from a RØDECaster Pro II. Not confirmed on a
+//! Streamer X yet.
 
 use std::fmt;
 use std::fs::File;
@@ -14,14 +18,14 @@ use crate::state::{Message, Node};
 pub const FREEZE_HINT: &str = "After oxicaster is closed, the Streamer X may stop reacting to its \
      controls. If it does, unplug it and plug it in again.";
 
-/// The dump of a Pro II is about 140 KB.
+/// The dump of a Pro II is about 140 KB (rodey bc3e70a).
 const MAX_MESSAGE: usize = 4 * 1024 * 1024;
 
 /// Longest silence of the device while it owes an answer or the rest of a message.
 const SILENCE: Duration = Duration::from_secs(3);
 
 /// Longest time a dump may take in all.
-const DUMP: Duration = Duration::from_secs(15);
+const DUMP: Duration = Duration::from_secs(10);
 
 pub enum Event {
     Name(String),
@@ -62,16 +66,20 @@ pub struct Session {
 }
 
 impl Session {
-    /// Opens the device and keeps reading it on a thread of its own until it is
-    /// unplugged, even when nobody takes the reports any more: unread reports
-    /// may freeze it. Every report is also saved to `raw`.
+    /// Opens the device and reads it without pause on a thread of its own, for
+    /// as long as the session is kept. Keep it while the device is plugged in:
+    /// unread reports may freeze it. Every report is also saved to `raw`.
     pub fn open(source: &Source, raw: Option<File>) -> Result<Self, Error> {
         let mut device = Device::open(source).map_err(Error::Open)?;
         let (sender, reports) = mpsc::channel();
         thread::spawn(move || {
             loop {
                 match device.receive(Duration::from_secs(1)) {
-                    Ok(Some(report)) => drop(sender.send(Ok(report))),
+                    Ok(Some(report)) => {
+                        if sender.send(Ok(report)).is_err() {
+                            return;
+                        }
+                    }
                     Ok(None) => {}
                     Err(e) => {
                         drop(sender.send(Err(e)));
@@ -90,28 +98,31 @@ impl Session {
 
     /// Waits for the dump at the start of the session, and the name of the device.
     pub fn dump(&mut self) -> Result<(Option<String>, Node), Error> {
-        let deadline = Instant::now() + DUMP;
+        let start = Instant::now();
         let mut name = None;
-        while Instant::now() < deadline {
-            match self.next(SILENCE)? {
+        while start.elapsed() < DUMP && self.last_report.unwrap_or(start).elapsed() < SILENCE {
+            match self.next(Duration::from_millis(100))? {
                 Some(Event::Name(n)) => name = Some(n),
                 Some(Event::Message(Message::State(node))) => return Ok((name, node)),
                 // A change before the dump is contained in it.
                 Some(Event::Message(Message::Change { .. })) => {}
                 Some(Event::Unreadable(why)) => return Err(Error::Incomplete(why)),
-                None => break,
+                None => {}
             }
         }
-        Err(if self.last_report.is_none() {
-            Error::NoAnswer
-        } else {
-            Error::Incomplete("the device sent no state tree".into())
-        })
+        if self.last_report.is_none() {
+            return Err(Error::NoAnswer);
+        }
+        Err(Error::Incomplete(
+            self.message
+                .give_up()
+                .unwrap_or_else(|| "the device sent no state tree".into()),
+        ))
     }
 
-    /// The next event. `None` when nothing came for `timeout`.
+    /// The next event. `None` when there was none within `timeout`.
     pub fn next(&mut self, timeout: Duration) -> Result<Option<Event>, Error> {
-        let mut deadline = Instant::now() + timeout;
+        let deadline = Instant::now() + timeout;
         loop {
             let left = deadline.saturating_duration_since(Instant::now());
             let report = match self.reports.recv_timeout(left) {
@@ -128,7 +139,6 @@ impl Session {
                 }
             };
             self.last_report = Some(Instant::now());
-            deadline = Instant::now() + timeout;
             if let Some(raw) = &mut self.raw {
                 raw.write_all(&report).map_err(Error::Save)?;
             }

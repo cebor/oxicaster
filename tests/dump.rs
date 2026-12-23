@@ -204,6 +204,46 @@ fn a_silent_device_is_an_error() {
     assert_eq!(received, b"");
 }
 
+/// Reports that carry nothing must not keep the command waiting for ever.
+#[test]
+fn a_device_that_only_sends_noise_is_an_error() {
+    let scratch = Scratch::new();
+    let device = SimulatedDevice::new(&scratch);
+    let mut child = start(device.path(), &[]);
+    let mut link = device.accept();
+    let mut empty = vec![4];
+    empty.resize(256, 0);
+    let begun = std::time::Instant::now();
+    while child.try_wait().unwrap().is_none() {
+        assert!(begun.elapsed() < WAIT, "still waiting");
+        link.send_reports(&[empty.clone()]);
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    let output = child.wait_with_output().unwrap();
+    assert!(failure(&output).contains("incomplete"));
+}
+
+/// The first attempt often fails for want of access; the same command must work then.
+#[test]
+fn a_dump_that_cannot_open_the_device_leaves_no_recording() {
+    let scratch = Scratch::new();
+    let recording = scratch.path("recording");
+    let output = start(
+        &scratch.path("nothing"),
+        &["--raw", recording.to_str().unwrap()],
+    )
+    .wait_with_output()
+    .unwrap();
+    assert!(failure(&output).contains("Cannot open"));
+    assert!(!recording.exists());
+}
+
+#[test]
+fn the_real_device_can_be_switched_off() {
+    let output = oxicaster().arg("dump").output().unwrap();
+    assert!(failure(&output).contains("OXICASTER_NO_USB"));
+}
+
 #[test]
 fn unplugging_during_a_dump_is_an_error() {
     let scratch = Scratch::new();

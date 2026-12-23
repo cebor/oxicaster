@@ -38,8 +38,10 @@ These rules outrank every task:
   data. They go to `/dumps/` (gitignored); fixtures are redacted first.
 
 Tests and the headless app never open the device: they use `--simulate`, and
-headless, connecting without it is refused. Never run `oxicaster dump` or the
-app without `--simulate` before Felix has made the first dump.
+headless, connecting without it is refused. The tests also set
+`OXICASTER_NO_USB=1`, which keeps the real device closed whatever happens; set
+it for your own experiments too. Never run `oxicaster dump` or the app without
+`--simulate` before Felix has made the first dump.
 
 ## Module map
 

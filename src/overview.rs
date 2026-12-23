@@ -7,7 +7,6 @@ pub struct Item {
     pub label: &'static str,
     /// Where it is said to be; `None` while no source tells how to find it.
     place: Option<Place>,
-    unit: Unit,
     /// The dump of a Streamer X that shows the property, and the control that
     /// moved it. An item without it never shows a value.
     confirmed: Option<&'static str>,
@@ -20,6 +19,7 @@ struct Place {
     key: &'static str,
     id: i32,
     property: &'static str,
+    unit: Unit,
 }
 
 enum Unit {
@@ -54,7 +54,7 @@ impl Item {
                 node.name == place.name && node.property(place.key) == Some(&Value::Int(place.id))
             })
             .and_then(|node| node.property(place.property));
-        match (&self.unit, value) {
+        match (&place.unit, value) {
             (Unit::Decibel, Some(Value::Int(v))) => Reading::Value(format!("{v} dB")),
             (Unit::OnOff, Some(Value::Bool(v))) => {
                 Reading::Value(if *v { "on" } else { "off" }.into())
@@ -73,8 +73,8 @@ const fn gain(input: i32) -> Item {
             key: "inputId",
             id: input,
             property: "inputMicrophoneGain",
+            unit: Unit::Decibel,
         }),
-        unit: Unit::Decibel,
         confirmed: None,
     }
 }
@@ -88,8 +88,8 @@ const fn effect(input: i32, label: &'static str, property: &'static str) -> Item
             key: "channelInputSource",
             id: input,
             property,
+            unit: Unit::OnOff,
         }),
-        unit: Unit::OnOff,
         confirmed: None,
     }
 }
@@ -100,7 +100,6 @@ const fn effect(input: i32, label: &'static str, property: &'static str) -> Item
 const MIX_LEVEL: Item = Item {
     label: "Mix level",
     place: None,
-    unit: Unit::Decibel,
     confirmed: None,
 };
 

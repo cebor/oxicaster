@@ -1,6 +1,6 @@
 //! The colors of the app.
 
-use gpui::{Rgba, rgb};
+use gpui::{Rgba, rgb, rgba};
 
 pub fn background() -> Rgba {
     rgb(0x17191c)
@@ -12,6 +12,10 @@ pub fn surface() -> Rgba {
 
 pub fn surface_hover() -> Rgba {
     rgb(0x2c3036)
+}
+
+pub fn surface_pressed() -> Rgba {
+    rgb(0x383d45)
 }
 
 pub fn selected() -> Rgba {
@@ -34,8 +38,21 @@ pub fn accent() -> Rgba {
     rgb(0x8ab8f0)
 }
 
+pub fn accent_hover() -> Rgba {
+    rgb(0xa3c8f5)
+}
+
+pub fn accent_pressed() -> Rgba {
+    rgb(0x6fa3e0)
+}
+
 pub fn on_accent() -> Rgba {
     rgb(0x10151c)
+}
+
+/// Over the window, behind a dialog.
+pub fn scrim() -> Rgba {
+    rgba(0x00000099)
 }
 
 pub fn warning() -> Rgba {

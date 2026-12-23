@@ -19,22 +19,24 @@ fn path_id(path: &[usize]) -> String {
     indices.join("-")
 }
 
-fn button(id: &'static str, label: &'static str) -> Stateful<Div> {
-    plain_button(id, label)
+fn button(id: impl Into<SharedString>, label: &'static str) -> Stateful<Div> {
+    plain_button(id.into(), label)
         .bg(theme::surface())
         .hover(|s| s.bg(theme::surface_hover()))
+        .active(|s| s.bg(theme::surface_pressed()))
 }
 
 fn primary_button(id: &'static str, label: &'static str) -> Stateful<Div> {
-    plain_button(id, label)
+    plain_button(id.into(), label)
         .bg(theme::accent())
         .text_color(theme::on_accent())
-        .hover(|s| s.opacity(0.9))
+        .hover(|s| s.bg(theme::accent_hover()))
+        .active(|s| s.bg(theme::accent_pressed()))
 }
 
-fn plain_button(id: &'static str, label: &'static str) -> Stateful<Div> {
+fn plain_button(id: SharedString, label: &'static str) -> Stateful<Div> {
     div()
-        .id(id)
+        .id(id.clone())
         .accessibility_id(id)
         .role(Role::Button)
         .aria_label(label)
@@ -85,7 +87,6 @@ fn changed(id: String) -> Div {
 
 impl Oxicaster {
     fn header(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let can_connect = matches!(self.status, Status::Disconnected | Status::Failed(_));
         let status = match &self.status {
             Status::Disconnected => "Disconnected",
             Status::Connecting => "Connecting",
@@ -100,7 +101,7 @@ impl Oxicaster {
             .child(text!(status))
             .children(self.device.clone().map(|name| text!(name)))
             .child(div().flex_1())
-            .when(can_connect, |header| {
+            .when(self.status.can_connect(), |header| {
                 header.child(
                     primary_button("connect", "Connect")
                         .on_click(cx.listener(|this, _, window, cx| this.connect(window, cx))),
@@ -113,8 +114,7 @@ impl Oxicaster {
             Status::Failed(why) => Some(why.clone()),
             _ => None,
         };
-        let stale = failed.is_some() && self.tree.is_some();
-        let can_connect = matches!(self.status, Status::Disconnected | Status::Failed(_));
+        let stale = self.tree.is_some() && !matches!(self.status, Status::Connected);
         div()
             .flex()
             .flex_col()
@@ -130,7 +130,10 @@ impl Oxicaster {
                     self.lost
                 )))
             })
-            .when(can_connect, |notices| {
+            .when(self.options.assume_confirmed, |notices| {
+                notices.child(text!("The channel overview shows unconfirmed values."))
+            })
+            .when(self.status.can_connect(), |notices| {
                 notices.child(
                     div()
                         .text_color(theme::text_muted())
@@ -297,6 +300,7 @@ impl Oxicaster {
                             .rounded_sm()
                             .cursor_pointer()
                             .hover(|s| s.bg(theme::surface_hover()))
+                            .active(|s| s.bg(theme::surface_pressed()))
                             .focus_visible(|s| s.bg(theme::surface_hover()))
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.toggle(toggle.clone());
@@ -322,6 +326,7 @@ impl Oxicaster {
                     .whitespace_nowrap()
                     .when(row.path == self.selected, |s| s.bg(theme::selected()))
                     .hover(|s| s.bg(theme::surface_hover()))
+                    .active(|s| s.bg(theme::surface_pressed()))
                     .focus_visible(|s| s.bg(theme::surface_hover()))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.selected.clone_from(&select);
@@ -392,11 +397,15 @@ impl Oxicaster {
     }
 
     fn latest(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let meters = if self.show_meters {
-            "Hide meters"
+        let hidden = if self.show_hidden {
+            "Hide meters and hidden"
         } else {
-            "Show meters"
+            "Show meters and hidden"
         };
+        let rows = self
+            .latest
+            .iter()
+            .filter(|change| self.show_hidden || !self.is_hidden(change));
         panel()
             .flex_1()
             .child(
@@ -406,31 +415,52 @@ impl Oxicaster {
                     .justify_between()
                     .child(heading("Latest changes"))
                     .child(
-                        button("meters", meters).on_click(cx.listener(|this, _, _, cx| {
-                            this.show_meters = !this.show_meters;
+                        button("hidden", hidden).on_click(cx.listener(|this, _, _, cx| {
+                            this.show_hidden = !this.show_hidden;
                             cx.notify();
                         })),
                     ),
             )
-            .child(scroll("latest").children(self.latest.iter().map(|recent| {
+            .child(scroll("latest").children(rows.map(|recent| {
                 let id = |what: &str| SharedString::from(format!("{what}-{}", recent.id));
+                let property = recent.property.clone();
+                let is_hidden = self.hidden.contains(&property);
                 div()
                     .flex()
-                    .flex_wrap()
-                    .gap_x_3()
+                    .items_center()
+                    .gap_3()
                     .py_1()
                     .border_b_1()
                     .border_color(theme::border())
                     .child(
                         div()
-                            .text_color(theme::text_muted())
-                            .child(text!(id = id("node"), recent.node.clone())),
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .flex_wrap()
+                            .gap_x_3()
+                            .child(
+                                div()
+                                    .text_color(theme::text_muted())
+                                    .child(text!(id = id("node"), recent.node.clone())),
+                            )
+                            .child(text!(id = id("property"), recent.property.clone()))
+                            .child(text!(
+                                id = id("values"),
+                                format!("{} to {}", recent.old, recent.new)
+                            )),
                     )
-                    .child(text!(id = id("property"), recent.property.clone()))
-                    .child(text!(
-                        id = id("values"),
-                        format!("{} to {}", recent.old, recent.new)
-                    ))
+                    .when(!recent.is_meter, |row| {
+                        let label = if is_hidden { "Unhide" } else { "Hide" };
+                        row.child(button(id("hide"), label).on_click(cx.listener(
+                            move |this, _, _, cx| {
+                                if !this.hidden.remove(&property) {
+                                    this.hidden.insert(property.clone());
+                                }
+                                cx.notify();
+                            },
+                        )))
+                    })
             })))
     }
 
@@ -443,9 +473,12 @@ impl Oxicaster {
             .flex()
             .items_center()
             .justify_center()
-            .bg(gpui::black().opacity(0.6))
+            .bg(theme::scrim())
             .child(
                 panel()
+                    .on_mouse_down_out(
+                        cx.listener(|this, _, window, cx| this.keep_open(window, cx)),
+                    )
                     .max_w(px(480.0))
                     .gap_4()
                     .border_1()

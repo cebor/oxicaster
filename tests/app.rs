@@ -79,6 +79,23 @@ impl App {
         self.ctl(&["tap", id]);
     }
 
+    fn tap_when_shown(&self, id: &str) {
+        self.ctl(&["wait-for", id]);
+        self.tap(id);
+    }
+
+    /// Presses the close button of the window. `quit` ends the app by force when
+    /// it does not close within 5 seconds.
+    fn press_close(&self) -> Child {
+        oxicaster()
+            .arg("ctl")
+            .arg(&self.control)
+            .arg("quit")
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap()
+    }
+
     fn connect(&self, device: &SimulatedDevice, tree: &N) -> Link {
         self.tap("#connect");
         let mut link = device.accept();
@@ -219,11 +236,35 @@ fn a_turned_dial_takes_one_row_and_meters_stay_out() {
     app.shows("34 to 60");
     app.hides("to 59");
     app.hides("meterLevel");
+    app.tap("#hidden");
+    app.shows("0.25 to 60");
+    app.tap("#hidden");
+    app.loses("0.25 to 60");
 
-    app.tap("#meters");
-    app.shows("Hide meters");
+    // A meter that is looked at is marked like everything else.
+    app.loses("changed");
+    app.tap("#node-3");
     link.send(&property_changed(&[3], "meterLevel", V::Double(0.5)));
-    app.shows("60 to 0.5");
+    app.shows("changed");
+}
+
+#[test]
+fn a_property_that_keeps_changing_can_be_hidden() {
+    let (app, device, _scratch) = setup();
+    let mut link = app.connect(&device, &small_tree());
+    link.send(&property_changed(&[0], "uptime", V::Int(1)));
+    app.shows("5000000000 to 1");
+    app.tap("#hide-1");
+    app.loses("5000000000 to 1");
+    link.send(&property_changed(&[0], "uptime", V::Int(2)));
+    link.send(&property_changed(&[2], "inputMicrophoneGain", V::Int(35)));
+    app.shows("34 to 35");
+    app.hides("uptime");
+    app.tap("#hidden");
+    app.shows("uptime");
+    app.ctl(&["tap", "--nth", "1", "Unhide"]);
+    app.tap("#hidden");
+    app.shows("uptime");
 }
 
 #[test]
@@ -236,6 +277,11 @@ fn counts_messages_it_cannot_follow() {
     app.shows_part("Unreadable messages: 2.");
     link.send(&child_removed(&[], 77));
     app.shows_part("Unreadable messages: 3.");
+    // A move that does not fit leaves the selection where it is.
+    app.tap("#node-2");
+    link.send(&child_moved(&[], 2, 77));
+    app.shows_part("Unreadable messages: 4.");
+    app.shows("inputMicrophoneGain");
     // Later messages still arrive.
     link.send(&property_changed(&[2], "inputMicrophoneGain", V::Int(1)));
     app.shows("34 to 1");
@@ -274,6 +320,30 @@ fn a_broken_dump_is_reported_and_the_device_still_read() {
     link.send(&[2, 0]);
     app.shows_part("The dump is incomplete");
     assert!(link.is_read());
+
+    // The device is still open, so closing warns.
+    let quit = app.press_close();
+    app.shows("Keep open");
+    app.tap("#stay");
+    app.loses("Keep open");
+    drop(quit);
+
+    // Connecting again opens a new session and then ends the old one.
+    let mut again = app.connect(&device, &small_tree());
+    app.shows("SYSTEM [0]");
+    assert!(!link.is_read());
+    assert!(again.is_read());
+}
+
+#[test]
+fn a_dump_that_comes_late_is_still_shown() {
+    let (app, device, _scratch) = setup();
+    app.tap("#connect");
+    let mut link = device.accept();
+    app.shows("The Streamer X did not answer.");
+    link.answer(&small_tree());
+    app.shows("Connected");
+    app.shows("SYSTEM [0]");
 }
 
 #[test]
@@ -304,14 +374,7 @@ fn confirmed_properties_show_their_value_or_that_they_are_missing() {
 fn closing_a_session_shows_the_hint_first() {
     let (mut app, device, _scratch) = setup();
     let link = app.connect(&device, &small_tree());
-    // `quit` presses the close button of the window and waits for the app to end.
-    let quit = oxicaster()
-        .arg("ctl")
-        .arg(&app.control)
-        .arg("quit")
-        .stdout(Stdio::piped())
-        .spawn()
-        .unwrap();
+    let quit = app.press_close();
     app.shows("Keep open");
     app.ctl(&["key", "esc"]);
     app.loses("Keep open");
@@ -325,15 +388,34 @@ fn closing_a_session_shows_the_hint_first() {
 
 #[test]
 fn nothing_but_the_handshake_is_sent_whatever_is_pressed() {
-    let (app, device, _scratch) = setup();
-    let link = app.connect(&device, &small_tree());
-    for id in ["#toggle-4", "#node-4-0", "#node-1", "#meters", "#search"] {
+    let (mut app, device, _scratch) = setup();
+    let mut link = app.connect(&device, &small_tree());
+    link.send(&property_changed(&[2], "inputMicrophoneGain", V::Int(35)));
+    app.shows("34 to 35");
+    for id in [
+        "#hide-1",
+        "#toggle-4",
+        "#node-4-0",
+        "#node-1",
+        "#hidden",
+        "#search",
+    ] {
         app.tap(id);
     }
     app.ctl(&["type", "gain"]);
     app.ctl(&["key", "enter"]);
     app.ctl(&["key", "tab"]);
     app.ctl(&["key", "enter"]);
-    drop(app);
+    let quit = app.press_close();
+    app.tap_when_shown("#stay");
+    app.loses("Keep open");
+    drop(quit);
+    let quit = app.press_close();
+    app.ctl(&["wait-for", "#close"]);
+    // The app may be gone before it answers.
+    let _ = app.try_ctl(&["tap", "#close"]);
+    let reply = quit.wait_with_output().unwrap();
+    assert_eq!(String::from_utf8_lossy(&reply.stdout).trim(), "ok");
+    let _ = app.host.wait();
     assert_eq!(link.received_after_handshake(), b"");
 }
