@@ -1,6 +1,6 @@
 # Handoff: oxicaster
 
-Stand: 2026-12-23. `oxicaster dump` und die nur lesende App sind fertig. Die Dumps vom echten Gerät liegen lokal in `/dumps/`, ein bereinigter in `tests/fixtures/streamer-x.reports`. Bestätigt sind Gain (Mic, Headset, Wireless) und Mute. Schritt 2 ist für das Mic erledigt: Mix-Pegel aller Quellen und Effekte des Mic sind per USB-Mitschnitt der RØDECaster App belegt, und oxicaster zeigt sie an. Schritt 3 ist gebaut und gegen das simulierte Gerät geprüft (Issue #2); am echten Gerät hat Felix die Mix-Pegel zum Testen freigegeben, das Ergebnis steht noch aus. Die Effekte von Headset und Wireless hat niemand bewegt; Felix und der Aufbau im Dump sprechen dafür, dass sie gleich funktionieren.
+Stand: 2026-12-23. `oxicaster dump` und die nur lesende App sind fertig. Die Dumps vom echten Gerät liegen lokal in `/dumps/`, ein bereinigter in `tests/fixtures/streamer-x.reports`. Bestätigt sind Gain (Mic, Headset, Wireless) und Mute. Schritt 2 ist für das Mic erledigt: Mix-Pegel aller Quellen und Effekte des Mic sind per USB-Mitschnitt der RØDECaster App belegt, und oxicaster zeigt sie an. Schritt 3 ist gebaut und gegen das simulierte Gerät geprüft (Issue #2); am echten Gerät hat Felix die Mix-Pegel zum Testen freigegeben. Der erste Wert ist angekommen: Stream-Pegel USB 2 von 0 auf 0,01, im Dump danach als einzige Änderung. Dass geschriebene Werte einen Stromausfall überstehen, nehmen wir an; Felix hat diese Prüfung gestrichen. Die Effekte von Headset und Wireless hat niemand bewegt; Felix und der Aufbau im Dump sprechen dafür, dass sie gleich funktionieren.
 
 ## Idee
 
@@ -27,7 +27,7 @@ Die erste Etappe (Schritt 1 und eine nur lesende Oberfläche) steht als Spec in 
 
 1. **`oxicaster dump`**: Session öffnen, Zustandsbaum lesen, als JSON ausgeben. Fertig, wenn zwei Dumps ohne Änderung am Gerät dieselbe Struktur haben und `CHANNEL`- und `INPUTSOURCE`-Knoten enthalten.
 2. **Abgleich mit der RØDECaster App**: Dump, einen Regler in der VM verstellen, erneut Dump, vergleichen. Fertig, wenn jede Eigenschaft, die Schritt 3 schreiben soll, am Streamer X mit Pfad, Typ, Bereich und Umrechnung belegt ist.
-3. **Schreiben**: Gain, Mix-Pegel, Effekte. Fertig, wenn jeder geschriebene Wert in einem frischen Dump steht und einen Stromausfall des Geräts übersteht.
+3. **Schreiben**: Gain, Mix-Pegel, Effekte. Fertig, wenn jeder geschriebene Wert in einem frischen Dump steht.
 4. **Oberfläche**, danach Pads. Das Laden von Sounds kommt zuletzt.
 
 ## Sicherheitsregeln
