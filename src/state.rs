@@ -1,6 +1,6 @@
 //! The state tree of the device: a JUCE `ValueTree` and the messages of
-//! `ValueTreeSynchroniser` that carry it. Decoding only; there is no encoder,
-//! so oxicaster cannot ask the device to change anything.
+//! `ValueTreeSynchroniser` that carry it. Decoding only: what oxicaster sends is
+//! made in `settings`.
 //!
 //! Source of the format: OpenStentor d3a26ac (`crates/protocol`) and rodey
 //! bc3e70a (`docs/PROTOCOL.md`), both from a RØDECaster Pro II. Not confirmed

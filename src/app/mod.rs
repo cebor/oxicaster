@@ -1,9 +1,11 @@
 //! The app: what it knows about the device, and how that changes.
 
+mod controls;
 mod theme;
 mod view;
 
 use std::collections::{HashMap, HashSet, VecDeque};
+use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 use async_channel::{Receiver, Sender};
@@ -12,8 +14,10 @@ use gpui::{
     WindowBounds, WindowOptions, actions, prelude::*, px, size,
 };
 
-use crate::device::Source;
-use crate::session::{Error, Event, Session};
+use crate::backup;
+use crate::device::{Access, Source};
+use crate::session::{Dump, Error, Event, Session};
+use crate::settings::{Setting, Write};
 use crate::state::{Change, Message, Node, Path, Shift, Value};
 
 actions!(oxicaster, [FocusNext, FocusPrevious, Cancel]);
@@ -28,6 +32,8 @@ const LATEST: usize = 200;
 
 pub struct Options {
     pub source: Source,
+    /// Whether settings may be changed, as far as they are approved.
+    pub write: bool,
     pub assume_confirmed: bool,
 }
 
@@ -83,11 +89,17 @@ impl Status {
 /// What the session thread tells the app.
 enum Update {
     /// The handshake was sent: from now on the device is read.
-    Opened,
-    Dump(Option<String>, Node),
+    Opened(Access),
+    Dump {
+        dump: Dump,
+        /// Why there is no backup of the dump although one was needed.
+        backup_failed: Option<String>,
+    },
     /// There was no usable dump, but the device is still read.
     NoDump(Error),
     Event(Event),
+    /// A change could not be sent, and why. None is sent after it.
+    WriteFailed(String),
     Ended(Error),
 }
 
@@ -108,6 +120,7 @@ struct Recent {
 /// until the last receiver is gone or the device is.
 struct Link {
     updates: Receiver<Update>,
+    changes: mpsc::Sender<Write>,
     _taking: Task<()>,
 }
 
@@ -121,6 +134,12 @@ pub struct Oxicaster {
     tree: Option<Node>,
     /// Messages that could not be read or did not fit the tree.
     lost: usize,
+    access: Access,
+    write_failed: Option<String>,
+    backup_failed: Option<String>,
+    drag: Option<controls::Drag>,
+    /// The link switch of a source with unequal levels, while the app asks.
+    linking: Option<Setting>,
     expanded: HashSet<Path>,
     selected: Path,
     /// The window itself: holds the focus when no control does, so that keys work.
@@ -156,6 +175,11 @@ impl Oxicaster {
             device: None,
             tree: None,
             lost: 0,
+            access: Access::default(),
+            write_failed: None,
+            backup_failed: None,
+            drag: None,
+            linking: None,
             expanded: HashSet::from([Path::new()]),
             selected: Path::new(),
             focus,
@@ -179,6 +203,7 @@ impl Oxicaster {
             return true;
         }
         self.closing = true;
+        self.linking = None;
         window.focus(&self.hint_focus, cx);
         cx.notify();
         false
@@ -190,8 +215,12 @@ impl Oxicaster {
         cx.notify();
     }
 
+    fn can_connect(&self) -> bool {
+        self.status.can_connect() || (matches!(self.status, Status::Connected) && self.is_stuck())
+    }
+
     fn connect(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.status.can_connect() {
+        if !self.can_connect() {
             return;
         }
         // The button goes away.
@@ -204,15 +233,22 @@ impl Oxicaster {
         }
         self.status = Status::Connecting;
         self.closing = false;
+        self.access = Access::default();
+        self.write_failed = None;
+        self.backup_failed = None;
+        self.drag = None;
+        self.linking = None;
         cx.notify();
 
         // A session without a dump still reads the device. It goes on until the
         // new one does, so that the device is never left unread.
         let previous = self.link.take().map(|link| link.updates);
         let (sender, updates) = async_channel::unbounded();
+        let (changes, to_send) = mpsc::channel();
         let source = self.options.source.clone();
+        let to_send = self.options.write.then_some(to_send);
         std::thread::spawn(move || {
-            if let Err(e) = run_session(&source, previous, &sender) {
+            if let Err(e) = run_session(&source, previous, to_send, &sender) {
                 drop(sender.send_blocking(Update::Ended(e)));
             }
         });
@@ -235,6 +271,7 @@ impl Oxicaster {
         });
         self.link = Some(Link {
             updates,
+            changes,
             _taking: taking,
         });
     }
@@ -242,28 +279,37 @@ impl Oxicaster {
     fn take(&mut self, update: Update) {
         let is_connected = matches!(self.status, Status::Connected);
         match update {
-            Update::Opened => self.is_reading = true,
-            Update::Dump(name, tree) => {
-                self.device = name;
-                self.start(tree);
+            Update::Opened(access) => {
+                self.is_reading = true;
+                self.access = access;
+            }
+            Update::Dump {
+                dump,
+                backup_failed,
+            } => {
+                self.device = dump.device.or(self.device.take());
+                self.backup_failed = backup_failed;
+                self.start(dump.state);
             }
             Update::NoDump(why) => self.status = Status::Failed(why.to_string()),
             Update::Event(Event::Name(name)) => self.device = Some(name),
-            Update::Event(Event::Message(Message::State(tree))) if is_connected => {
-                self.replace_tree(tree);
-            }
-            Update::Event(Event::Message(Message::State(tree))) => self.start(tree),
             // Without a dump, the tree is that of an earlier session.
             Update::Event(_) if !is_connected => {}
+            Update::Event(Event::Message(Message::State(tree))) => self.replace_tree(tree),
             Update::Event(Event::Unreadable(_)) => self.lost += 1,
             Update::Event(Event::Message(Message::Change { path, change })) => {
                 self.change(path, change);
             }
+            Update::WriteFailed(why) => self.write_failed = Some(why),
             Update::Ended(why) => {
                 self.is_reading = false;
                 self.status = Status::Failed(why.to_string());
                 self.marked.clear();
             }
+        }
+        if self.is_stuck() || !matches!(self.status, Status::Connected) {
+            self.drag = None;
+            self.linking = None;
         }
     }
 
@@ -423,25 +469,64 @@ impl Oxicaster {
 }
 
 /// Runs a session on its own thread, apart from the drawing, until the device
-/// or the app is gone. `previous` ends once this session is open.
+/// or the app is gone. `previous` ends once this session is open. `changes` are
+/// the settings to change, if that is wanted at all.
 fn run_session(
     source: &Source,
     previous: Option<Receiver<Update>>,
+    changes: Option<mpsc::Receiver<Write>>,
     app: &Sender<Update>,
 ) -> Result<(), Error> {
-    let mut session = Session::open(source, None)?;
+    let writes = changes.is_some();
+    let (mut session, access) = if let Some(changes) = changes {
+        let (session, writer) = Session::open_writable(source)?;
+        let access = match writer {
+            Ok(writer) => {
+                let access = writer.access().clone();
+                let app = app.clone();
+                std::thread::spawn(move || controls::send_changes(writer, &changes, &app));
+                access
+            }
+            Err(e) => {
+                drop(app.send_blocking(Update::WriteFailed(e.to_string())));
+                Access::default()
+            }
+        };
+        (session, access)
+    } else {
+        (Session::open(source, None)?, Access::default())
+    };
     drop(previous);
     // The app is gone when sending fails; the loop below notices that.
     let send = |update| drop(app.send_blocking(update));
-    send(Update::Opened);
+    let start = |dump| {
+        let backup_failed = writes.then(|| backup::save(&dump, source).err()).flatten();
+        send(Update::Dump {
+            dump,
+            backup_failed,
+        });
+    };
+    send(Update::Opened(access));
+    let mut has_dump = false;
     match session.dump() {
-        Ok((name, tree)) => send(Update::Dump(name, tree)),
+        Ok(dump) => {
+            has_dump = true;
+            start(dump);
+        }
         Err(e @ (Error::NoAnswer | Error::Incomplete(_))) => send(Update::NoDump(e)),
         Err(e) => return Err(e),
     }
     while !app.is_closed() {
-        if let Some(event) = session.next(Duration::from_secs(1))? {
-            send(Update::Event(event));
+        match session.next(Duration::from_secs(1))? {
+            Some(Event::Message(Message::State(state))) if !has_dump => {
+                has_dump = true;
+                start(Dump {
+                    device: None,
+                    state,
+                });
+            }
+            Some(event) => send(Update::Event(event)),
+            None => {}
         }
     }
     Ok(())

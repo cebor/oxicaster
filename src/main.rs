@@ -1,8 +1,9 @@
 mod app;
+mod backup;
 mod cli;
 mod device;
-mod overview;
 mod session;
+mod settings;
 mod state;
 
 use std::process::ExitCode;

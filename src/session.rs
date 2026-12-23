@@ -11,7 +11,9 @@ use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use crate::device::{Device, OpenError, Source, is_unplugged};
+use serde::ser::{Serialize, SerializeMap, Serializer};
+
+use crate::device::{Device, OpenError, Source, Writer, is_unplugged};
 use crate::state::{Message, Node};
 
 /// What to know about closing a session.
@@ -58,6 +60,21 @@ impl fmt::Display for Error {
     }
 }
 
+/// The state of the device at the start of a session.
+pub struct Dump {
+    pub device: Option<String>,
+    pub state: Node,
+}
+
+impl Serialize for Dump {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let mut map = serializer.serialize_map(Some(2))?;
+        map.serialize_entry("device", &self.device)?;
+        map.serialize_entry("state", &self.state)?;
+        map.end()
+    }
+}
+
 pub struct Session {
     reports: Receiver<io::Result<Vec<u8>>>,
     message: Assembler,
@@ -70,7 +87,18 @@ impl Session {
     /// as long as the session is kept. Keep it while the device is plugged in:
     /// unread reports may freeze it. Every report is also saved to `raw`.
     pub fn open(source: &Source, raw: Option<File>) -> Result<Self, Error> {
-        let mut device = Device::open(source).map_err(Error::Open)?;
+        Ok(Self::start(Device::open(source).map_err(Error::Open)?, raw))
+    }
+
+    /// Like `open`, and with the way to change settings. The writer stays usable
+    /// for as long as the device is plugged in; drop it with the session.
+    pub fn open_writable(source: &Source) -> Result<(Self, io::Result<Writer>), Error> {
+        let device = Device::open(source).map_err(Error::Open)?;
+        let writer = device.writer();
+        Ok((Self::start(device, None), writer))
+    }
+
+    fn start(mut device: Device, raw: Option<File>) -> Self {
         let (sender, reports) = mpsc::channel();
         thread::spawn(move || {
             loop {
@@ -88,22 +116,24 @@ impl Session {
                 }
             }
         });
-        Ok(Self {
+        Self {
             reports,
             message: Assembler::default(),
             raw,
             last_report: None,
-        })
+        }
     }
 
-    /// Waits for the dump at the start of the session, and the name of the device.
-    pub fn dump(&mut self) -> Result<(Option<String>, Node), Error> {
+    /// Waits for the dump at the start of the session.
+    pub fn dump(&mut self) -> Result<Dump, Error> {
         let start = Instant::now();
-        let mut name = None;
+        let mut device = None;
         while start.elapsed() < DUMP && self.last_report.unwrap_or(start).elapsed() < SILENCE {
             match self.next(Duration::from_millis(100))? {
-                Some(Event::Name(n)) => name = Some(n),
-                Some(Event::Message(Message::State(node))) => return Ok((name, node)),
+                Some(Event::Name(name)) => device = Some(name),
+                Some(Event::Message(Message::State(state))) => {
+                    return Ok(Dump { device, state });
+                }
                 // A change before the dump is contained in it.
                 Some(Event::Message(Message::Change { .. })) => {}
                 Some(Event::Unreadable(why)) => return Err(Error::Incomplete(why)),

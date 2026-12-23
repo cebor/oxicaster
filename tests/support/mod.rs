@@ -3,7 +3,11 @@
 //! independent of the decoder under test.
 #![allow(dead_code)]
 
+#[cfg(feature = "remote")]
+pub mod app;
+
 use std::io::{Read, Write};
+use std::net::Shutdown;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -347,6 +351,44 @@ impl Link {
         self.send(&full_sync(tree));
     }
 
+    /// The next message that changes a setting, unpacked from its report.
+    pub fn next_change(&mut self) -> Vec<u8> {
+        let mut report = [0; 256];
+        self.0.read_exact(&mut report).expect("no change arrived");
+        assert_eq!(report[0], 3);
+        let len = u32::from_le_bytes(report[1..5].try_into().unwrap()) as usize;
+        let (message, padding) = report[5..].split_at(len);
+        assert!(padding.iter().all(|b| *b == 0));
+        message.to_vec()
+    }
+
+    /// The changes that arrive until there is none for a while.
+    pub fn changes(&mut self) -> Vec<Vec<u8>> {
+        let mut changes = Vec::new();
+        let mut first = [0];
+        loop {
+            self.0
+                .set_read_timeout(Some(Duration::from_millis(300)))
+                .unwrap();
+            let is_quiet = self.0.read_exact(&mut first).is_err();
+            self.0.set_read_timeout(Some(WAIT)).unwrap();
+            if is_quiet {
+                return changes;
+            }
+            let mut report = vec![first[0]];
+            report.resize(256, 0);
+            self.0.read_exact(&mut report[1..]).unwrap();
+            assert_eq!(report[0], 3);
+            let len = u32::from_le_bytes(report[1..5].try_into().unwrap()) as usize;
+            changes.push(report[5..5 + len].to_vec());
+        }
+    }
+
+    /// From now on, sending to the device fails, while it still reports.
+    pub fn refuse(&self) {
+        self.0.shutdown(Shutdown::Read).unwrap();
+    }
+
     /// Everything that arrived after the handshake, once oxicaster is gone.
     pub fn received_after_handshake(mut self) -> Vec<u8> {
         let mut rest = Vec::new();
@@ -357,6 +399,20 @@ impl Link {
         }
         rest
     }
+}
+
+/// The reports of the redacted dump of a real Streamer X.
+pub fn streamer_x() -> Vec<Vec<u8>> {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/streamer-x.reports");
+    let recording = std::fs::read(path).unwrap();
+    let mut rest = recording.as_slice();
+    let mut reports = Vec::new();
+    while let Some(id) = rest.first() {
+        let (report, after) = rest.split_at(if *id == 2 { 64 } else { 256 });
+        reports.push(report.to_vec());
+        rest = after;
+    }
+    reports
 }
 
 pub fn oxicaster() -> Command {

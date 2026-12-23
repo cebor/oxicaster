@@ -1,8 +1,10 @@
-//! The Streamer X on USB: find it, open a session, receive its reports.
+//! The Streamer X on USB: find it, open a session, receive its reports, change
+//! its settings.
 //!
-//! Nothing else can be sent than the two constants of the handshake. Keep it
-//! that way: other bytes on report 1 start a firmware flash or update mode
-//! (rodey bc3e70a, `docs/PROTOCOL.md`, seen on a RØDECaster Pro II).
+//! Nothing else can be sent than the two constants of the handshake and a
+//! `Write`, which only `settings` can make. Keep it that way: other bytes on
+//! report 1 start a firmware flash or update mode (rodey bc3e70a,
+//! `docs/PROTOCOL.md`, seen on a RØDECaster Pro II).
 
 use std::fmt;
 use std::fs::{self, File, OpenOptions};
@@ -15,11 +17,21 @@ use std::time::{Duration, Instant};
 
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
 
+use crate::settings::{Group, Write as Change};
+
+/// The groups of settings Felix has approved for the real device. Add one only
+/// on his word.
+const APPROVED: &[Group] = &[];
+
 const VENDOR: &str = "000019F7";
 const STREAMER_X: &str = "00000038";
 /// Source: CasterManager c01b150, `device_monitor.py`; unconfirmed.
 const STREAMER_X_MULTITRACK: &str = "00000055";
 const CONTROL_INTERFACE: &str = "06";
+
+/// The `bcdDevice` of the release on which the positions of the mix levels were
+/// confirmed (`docs/adr/0001-write-mix-levels-by-position.md`).
+const KNOWN_RELEASE: &str = "0121";
 
 /// The report descriptor of the control interface, read from a Streamer X
 /// (bcdDevice 0x0121): vendor page 0xFF00, reports 1 out and 2 in with 63
@@ -159,8 +171,50 @@ fn interface(plug: &Path) -> Option<String> {
     Some(number.trim().to_owned())
 }
 
+/// The `bcdDevice` of the USB device a HID device belongs to.
+fn release(plug: &Path) -> Option<String> {
+    let release = fs::read_to_string(plug.parent()?.parent()?.join("bcdDevice")).ok()?;
+    Some(release.trim().to_owned())
+}
+
 /// A device with an open session.
-pub struct Device(Link);
+pub struct Device {
+    link: Link,
+    is_known_release: bool,
+}
+
+/// Which settings may be changed.
+#[derive(Clone, Debug, Default)]
+pub struct Access {
+    pub groups: Vec<Group>,
+    /// The mix levels are approved, but not for the firmware of this device.
+    pub unknown_release: bool,
+}
+
+/// The way to change settings of a device while another thread reads it.
+pub struct Writer {
+    link: Link,
+    access: Access,
+}
+
+impl Writer {
+    pub fn access(&self) -> &Access {
+        &self.access
+    }
+
+    /// Changes one setting. The device does not confirm it. After an error,
+    /// nothing is known about its value; it is not sent again.
+    pub fn change(&mut self, change: &Change) -> io::Result<()> {
+        if !self.access.groups.contains(&change.group()) {
+            return Err(io::Error::other("this setting is not approved"));
+        }
+        match &mut self.link {
+            Link::Hidraw(file) => send(file, change.report()),
+            Link::Socket(socket) => send(socket, change.report()),
+            Link::Recording(_) => Ok(()),
+        }
+    }
+}
 
 enum Link {
     Hidraw(File),
@@ -172,9 +226,12 @@ impl Device {
     /// Opens the device and sends the handshake. It answers at once: read
     /// immediately and without pause.
     pub fn open(source: &Source) -> Result<Self, OpenError> {
-        let mut link = match source {
-            Source::Usb => Link::Hidraw(open_usb()?),
-            Source::Simulated(path) => open_simulated(path).map_err(OpenError::Io)?,
+        let (mut link, is_known_release) = match source {
+            Source::Usb => {
+                let (file, is_known_release) = open_usb()?;
+                (Link::Hidraw(file), is_known_release)
+            }
+            Source::Simulated(path) => (open_simulated(path).map_err(OpenError::Io)?, true),
         };
         let sent = match &mut link {
             Link::Hidraw(file) => shake_hands(file),
@@ -182,12 +239,31 @@ impl Device {
             Link::Recording(_) => Ok(()),
         };
         sent.map_err(OpenError::Io)?;
-        Ok(Self(link))
+        Ok(Self {
+            link,
+            is_known_release,
+        })
+    }
+
+    pub fn writer(&self) -> io::Result<Writer> {
+        let (link, approved) = match &self.link {
+            Link::Hidraw(file) => (Link::Hidraw(file.try_clone()?), APPROVED),
+            Link::Socket(socket) => (Link::Socket(socket.try_clone()?), Group::ALL.as_slice()),
+            Link::Recording(file) => (Link::Recording(file.try_clone()?), Group::ALL.as_slice()),
+        };
+        let is_usable = |group: &Group| self.is_known_release || *group != Group::MixLevels;
+        Ok(Writer {
+            link,
+            access: Access {
+                groups: approved.iter().copied().filter(is_usable).collect(),
+                unknown_release: !approved.iter().all(is_usable),
+            },
+        })
     }
 
     /// The next input report, its id first. `None` when none came in time.
     pub fn receive(&mut self, timeout: Duration) -> io::Result<Option<Vec<u8>>> {
-        match &mut self.0 {
+        match &mut self.link {
             Link::Hidraw(file) => {
                 if !readable(&*file, timeout)? {
                     return Ok(None);
@@ -228,7 +304,8 @@ pub fn is_unplugged(e: &io::Error) -> bool {
     ) || matches!(e.raw_os_error(), Some(EIO | ENODEV))
 }
 
-fn open_usb() -> Result<File, OpenError> {
+/// The device, and whether its release is the known one.
+fn open_usb() -> Result<(File, bool), OpenError> {
     if std::env::var_os(NO_USB).is_some() {
         return Err(OpenError::SwitchedOff);
     }
@@ -245,7 +322,8 @@ fn open_usb() -> Result<File, OpenError> {
     if find()? != found {
         return Err(OpenError::Replaced);
     }
-    Ok(file)
+    let is_known_release = release(&found.plug).as_deref() == Some(KNOWN_RELEASE);
+    Ok((file, is_known_release))
 }
 
 fn open_simulated(path: &Path) -> io::Result<Link> {
@@ -257,11 +335,15 @@ fn open_simulated(path: &Path) -> io::Result<Link> {
 }
 
 fn shake_hands(link: &mut impl Write) -> io::Result<()> {
-    for report in [HELLO.as_slice(), &OPEN_SESSION] {
-        // Never send the rest of a report: its first byte would count as an id.
-        if link.write(report)? != report.len() {
-            return Err(io::Error::other("the device took only a part of a report"));
-        }
+    send(link, &HELLO)?;
+    send(link, &OPEN_SESSION)
+}
+
+/// Sends one whole report. Never the rest of one: its first byte would count as
+/// an id.
+fn send(link: &mut impl Write, report: &[u8]) -> io::Result<()> {
+    if link.write(report)? != report.len() {
+        return Err(io::Error::other("the device took only a part of a report"));
     }
     Ok(())
 }

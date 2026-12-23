@@ -1,13 +1,15 @@
 //! How the app looks. Every text and control is in the accessibility tree.
 
 use gpui::{
-    AnyElement, Context, Div, IntoElement, Render, Role, SharedString, Stateful, Window, div,
-    prelude::*, px, relative, text, uniform_list,
+    AnyElement, Context, DispatchPhase, Div, IntoElement, KeyDownEvent, MouseButton,
+    MouseDownEvent, MouseMoveEvent, MouseUpEvent, Render, Role, SharedString, Stateful, Toggled,
+    Window, accesskit, canvas, div, prelude::*, px, relative, text, uniform_list,
 };
 
+use super::controls::TRACK;
 use super::{Cancel, FocusNext, FocusPrevious, Oxicaster, Row, Status, theme};
-use crate::overview::{self, EffectsReading};
 use crate::session::FREEZE_HINT;
+use crate::settings::{self, Control, EffectsReading, Group, Reading};
 use crate::state::Path;
 
 /// `0-3` for the path `[0, 3]`, `root` for the root.
@@ -79,14 +81,21 @@ fn scroll(id: &'static str) -> Stateful<Div> {
         .overflow_y_scroll()
 }
 
-/// Values side by side, wrapping where the line ends.
-fn values(id: &str, values: Vec<String>) -> Div {
-    div().flex().flex_wrap().gap_x_4().children(
-        values
-            .into_iter()
-            .enumerate()
-            .map(|(i, value)| text!(id = SharedString::from(format!("{id}-{i}")), value)),
-    )
+/// The frame of a control for a setting.
+fn control(id: SharedString, role: Role, title: String) -> Stateful<Div> {
+    div()
+        .id(id.clone())
+        .accessibility_id(id)
+        .role(role)
+        .aria_label(title)
+        .focusable()
+        .tab_stop(true)
+        .flex_none()
+        .whitespace_nowrap()
+        .rounded_md()
+        .border_1()
+        .border_color(theme::border())
+        .focus_visible(|s| s.border_color(theme::text()))
 }
 
 fn changed(id: String) -> Div {
@@ -109,11 +118,28 @@ impl Oxicaster {
             .gap_4()
             .child(div().text_xl().child(text!("oxicaster")))
             .child(text!(status))
+            .when(matches!(self.status, Status::Connected), |header| {
+                let can_change = Group::ALL.into_iter().any(|group| self.can_change(group));
+                header.child(
+                    div()
+                        .text_color(theme::text_muted())
+                        .child(text!(if can_change {
+                            "Changes go to the device at once"
+                        } else {
+                            "Read-only"
+                        })),
+                )
+            })
             .children(self.device.clone().map(|name| text!(name)))
             .child(div().flex_1())
-            .when(self.status.can_connect(), |header| {
+            .when(self.can_connect(), |header| {
+                let label = if self.status.can_connect() {
+                    "Connect"
+                } else {
+                    "Reconnect"
+                };
                 header.child(
-                    primary_button("connect", "Connect")
+                    primary_button("connect", label)
                         .on_click(cx.listener(|this, _, window, cx| this.connect(window, cx))),
                 )
             })
@@ -140,6 +166,17 @@ impl Oxicaster {
                     self.lost
                 )))
             })
+            .children(self.write_failed.as_ref().map(|why| {
+                text!(format!(
+                    "A change could not be sent: {why}. The device may have other values than shown."
+                ))
+            }))
+            .children(self.backup_failed.as_ref().map(|why| {
+                text!(format!(
+                    "Nothing can be changed without a backup, and it could not be saved: {why}"
+                ))
+            }))
+            .children(self.missing_access().map(|why| text!(why)))
             .when(self.options.assume_confirmed, |notices| {
                 notices.child(text!("The channel overview shows unconfirmed values."))
             })
@@ -152,46 +189,46 @@ impl Oxicaster {
             })
     }
 
+    /// Why the device takes no changes although the app was started for them.
+    fn missing_access(&self) -> Option<&'static str> {
+        if !self.options.write || !matches!(self.status, Status::Connected) {
+            None
+        } else if self.access.unknown_release {
+            Some("The mix levels are read-only: oxicaster does not know this firmware.")
+        } else if self.access.groups.is_empty() && self.write_failed.is_none() {
+            Some("Read-only: no settings are approved for changes on the real device yet.")
+        } else {
+            None
+        }
+    }
+
     /// The channels, and the effects of those that have some.
-    fn overview(&self) -> (Div, Option<Div>) {
+    fn overview(&self, cx: &mut Context<Self>) -> (Div, Option<Div>) {
+        let row = |name: &'static str| {
+            div().flex().gap_3().child(
+                div()
+                    .w(px(96.0))
+                    .flex_none()
+                    .child(text!(id = SharedString::from(format!("{name}-name")), name)),
+            )
+        };
         let mut channels = Vec::new();
         let mut effects = Vec::new();
-        for channel in overview::read(self.tree.as_ref(), self.options.assume_confirmed) {
-            let name = channel.name;
-            let id = |what: &str| SharedString::from(format!("{name}-{what}"));
-            channels.push(
-                div()
-                    .flex()
-                    .gap_3()
-                    .child(
-                        div()
-                            .w(px(96.0))
-                            .flex_none()
-                            .child(text!(id = id("name"), name)),
-                    )
-                    .child(values(&id("value"), channel.values).flex_1().min_w_0()),
-            );
-            let Some(reading) = channel.effects else {
-                continue;
-            };
-            let section = div().flex().flex_col().gap_1().child(
-                div()
-                    .text_color(theme::text_muted())
-                    .child(text!(id = id("effects"), name)),
-            );
-            effects.push(match reading {
-                EffectsReading::Unconfirmed => section.child(
-                    div()
-                        .text_color(theme::text_muted())
-                        .child(text!(id = id("unconfirmed"), "Not confirmed yet")),
-                ),
-                EffectsReading::Lines(lines) => section.children(
-                    lines
-                        .into_iter()
-                        .enumerate()
-                        .map(|(i, line)| values(&id(&format!("effect-{i}")), line)),
-                ),
-            });
+        match &self.tree {
+            None => channels.extend(settings::channel_names().map(row)),
+            Some(tree) => {
+                for channel in settings::read(tree, self.options.assume_confirmed) {
+                    channels.push(
+                        row(channel.name)
+                            .child(self.values(&channel.values, cx).flex_1().min_w_0()),
+                    );
+                    effects.extend(
+                        channel
+                            .effects
+                            .map(|reading| self.effects(channel.name, &reading, cx)),
+                    );
+                }
+            }
         }
         // Limited, so that the panels below keep their place.
         let panel = |title, id, rows: Vec<Div>| {
@@ -205,6 +242,180 @@ impl Oxicaster {
             panel("Channels", "channels", channels),
             has_effects.then(|| panel("Effects", "effects", effects)),
         )
+    }
+
+    fn effects(
+        &self,
+        channel: &'static str,
+        reading: &EffectsReading,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let id = |what: &str| SharedString::from(format!("{channel}-{what}"));
+        let muted = || div().text_color(theme::text_muted());
+        let section = div()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .child(muted().child(text!(id = id("effects"), channel)));
+        match reading {
+            EffectsReading::Unconfirmed => {
+                section.child(muted().child(text!(id = id("unconfirmed"), "Not confirmed yet")))
+            }
+            EffectsReading::Lines { lines, is_locked } => section
+                .when(*is_locked && self.can_change(Group::Effects), |section| {
+                    section.child(muted().child(text!(
+                        id = id("locked"),
+                        "Advanced is off, so only Processing can be changed."
+                    )))
+                })
+                .children(lines.iter().map(|line| self.values(line, cx))),
+        }
+    }
+
+    /// Settings side by side, wrapping where the line ends. Those that can be
+    /// changed are controls, the others text.
+    fn values(&self, readings: &[Reading], cx: &mut Context<Self>) -> Div {
+        div()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap_x_4()
+            .gap_y_1()
+            .children(readings.iter().map(|reading| {
+                let can_change = reading.setting.group().is_some_and(|g| self.can_change(g));
+                match reading.control.filter(|_| can_change) {
+                    Some(Control::Switch(on)) => Self::switch(reading, on, cx).into_any_element(),
+                    Some(Control::Slider { position, min, max }) => self
+                        .slider(reading, position, min, max, cx)
+                        .into_any_element(),
+                    None => text!(
+                        id = SharedString::from(reading.setting.id()),
+                        reading.text.clone()
+                    )
+                    .into_any_element(),
+                }
+            }))
+    }
+
+    fn switch(reading: &Reading, on: bool, cx: &mut Context<Self>) -> Stateful<Div> {
+        let setting = reading.setting;
+        let id = SharedString::from(setting.id());
+        control(id.clone(), Role::Switch, reading.title.clone())
+            .aria_toggled(if on { Toggled::True } else { Toggled::False })
+            .px_2()
+            .cursor_pointer()
+            .bg(if on {
+                theme::selected()
+            } else {
+                theme::background()
+            })
+            .hover(|s| s.bg(theme::surface_hover()))
+            .active(|s| s.bg(theme::surface_pressed()))
+            .on_click(cx.listener(move |this, _, window, cx| this.flip(setting, window, cx)))
+            .child(text!(
+                id = SharedString::from(format!("{id}-text")),
+                reading.text.clone()
+            ))
+    }
+
+    /// Moves with the pointer from where it is; a click on it changes nothing.
+    fn slider(
+        &self,
+        reading: &Reading,
+        position: f64,
+        min: f64,
+        max: f64,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let setting = reading.setting;
+        let id = SharedString::from(setting.id());
+        let (position, shown) = match self.held_at(setting) {
+            Some(held) => (held, setting.show(held)),
+            None => (position, reading.text.clone()),
+        };
+        let part = ((position - min) / (max - min)) as f32;
+        let nudge = |up| {
+            let this = cx.weak_entity();
+            move |_: Option<&accesskit::ActionData>, _: &mut Window, cx: &mut gpui::App| {
+                // The app may be closing.
+                let _ = this.update(cx, |this, cx| this.nudge(setting, up, cx));
+            }
+        };
+        let (raise, lower) = (nudge(true), nudge(false));
+        control(id.clone(), Role::Slider, reading.title.clone())
+            .aria_numeric_value(position)
+            .aria_min_numeric_value(min)
+            .aria_max_numeric_value(max)
+            .aria_numeric_value_step((setting.step(min, true) - min).abs())
+            .on_a11y_action(accesskit::Action::Increment, raise)
+            .on_a11y_action(accesskit::Action::Decrement, lower)
+            .px_1()
+            .cursor_ew_resize()
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, event: &MouseDownEvent, _, _| {
+                    this.grab(setting, event.position.x);
+                }),
+            )
+            .on_key_down(cx.listener(move |this, event: &KeyDownEvent, _, cx| {
+                let up = match event.keystroke.key.as_str() {
+                    "right" | "up" => true,
+                    "left" | "down" => false,
+                    _ => return,
+                };
+                if !event.keystroke.modifiers.modified() {
+                    cx.stop_propagation();
+                    this.nudge(setting, up, cx);
+                }
+            }))
+            .child(text!(id = SharedString::from(format!("{id}-text")), shown))
+            .child(
+                div()
+                    .w(TRACK)
+                    .h(px(6.0))
+                    .mb_1()
+                    .rounded_full()
+                    .bg(theme::border())
+                    .child(
+                        div()
+                            .w(relative(part))
+                            .h_full()
+                            .rounded_full()
+                            .bg(theme::accent()),
+                    ),
+            )
+    }
+
+    /// Follows the pointer wherever it goes while it holds a slider.
+    fn drag_listener(cx: &mut Context<Self>) -> impl IntoElement {
+        let this = cx.entity();
+        canvas(
+            |_, _, _| {},
+            move |_, (), window, _| {
+                let moving = this.clone();
+                window.on_mouse_event(move |event: &MouseMoveEvent, phase, _, cx| {
+                    if phase == DispatchPhase::Capture {
+                        moving.update(cx, |this, cx| {
+                            if event.pressed_button == Some(MouseButton::Left) {
+                                this.drag_to(event.position.x, cx);
+                            } else {
+                                this.let_go(cx);
+                            }
+                        });
+                    }
+                });
+                window.on_mouse_event(move |event: &MouseUpEvent, phase, _, cx| {
+                    if phase == DispatchPhase::Capture && event.button == MouseButton::Left {
+                        this.update(cx, |this, cx| {
+                            this.drag_to(event.position.x, cx);
+                            this.let_go(cx);
+                        });
+                    }
+                });
+            },
+        )
+        .absolute()
+        .size_0()
     }
 
     fn search(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -466,7 +677,14 @@ impl Oxicaster {
             })))
     }
 
-    fn close_hint(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    /// A box over the window. A press beside it is like `dismiss`.
+    fn dialog(
+        &self,
+        what: String,
+        dismiss: Stateful<Div>,
+        go_on: Stateful<Div>,
+        cx: &mut Context<Self>,
+    ) -> Div {
         div()
             .track_focus(&self.hint_focus)
             .absolute()
@@ -478,41 +696,76 @@ impl Oxicaster {
             .bg(theme::scrim())
             .child(
                 panel()
-                    .on_mouse_down_out(
-                        cx.listener(|this, _, window, cx| this.keep_open(window, cx)),
-                    )
+                    .on_mouse_down_out(cx.listener(|this, _, window, cx| this.dismiss(window, cx)))
                     .max_w(px(480.0))
                     .gap_4()
                     .border_1()
                     .border_color(theme::border())
-                    .child(text!(FREEZE_HINT))
+                    .child(text!(what))
                     .child(
                         div()
                             .flex()
                             .gap_2()
                             .justify_end()
-                            .child(button("stay", "Keep open").on_click(
-                                cx.listener(|this, _, window, cx| this.keep_open(window, cx)),
-                            ))
-                            .child(button("close", "Close").on_click(|_, window, _| {
-                                window.remove_window();
-                            })),
+                            .child(dismiss)
+                            .child(go_on),
                     ),
             )
+    }
+
+    fn close_hint(&self, cx: &mut Context<Self>) -> Div {
+        self.dialog(
+            FREEZE_HINT.to_owned(),
+            button("stay", "Keep open")
+                .on_click(cx.listener(|this, _, window, cx| this.dismiss(window, cx))),
+            button("close", "Close").on_click(|_, window, _| window.remove_window()),
+            cx,
+        )
+    }
+
+    fn link_question(&self, cx: &mut Context<Self>) -> Option<Div> {
+        let setting = self.linking?;
+        let [stream, headphones] = setting.unequal_levels(self.tree.as_ref()?)?;
+        let what = format!(
+            "The two levels of {} differ: {stream}, {headphones}. Linking leaves them as they are, \
+             but the next time you move one, both take its value.",
+            setting.channel()
+        );
+        Some(
+            self.dialog(
+                what,
+                button("keep-apart", "Cancel")
+                    .on_click(cx.listener(|this, _, window, cx| this.dismiss(window, cx))),
+                button("link", "Link")
+                    .on_click(cx.listener(|this, _, window, cx| this.answer(true, window, cx))),
+                cx,
+            ),
+        )
+    }
+
+    /// Closes the open dialog without doing what it asks.
+    fn dismiss(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.closing {
+            self.keep_open(window, cx);
+        } else {
+            self.answer(false, window, cx);
+        }
     }
 }
 
 impl Render for Oxicaster {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let (channels, effects) = self.overview();
+        let (channels, effects) = self.overview(cx);
         div()
             .id("oxicaster")
             .track_focus(&self.focus)
             .on_action(cx.listener(|_, _: &FocusNext, window, cx| window.focus_next(cx)))
             .on_action(cx.listener(|_, _: &FocusPrevious, window, cx| window.focus_prev(cx)))
             .on_action(cx.listener(|this, _: &Cancel, window, cx| {
-                if this.closing {
-                    this.keep_open(window, cx);
+                if this.drag.is_some() {
+                    this.cancel_drag(cx);
+                } else if this.closing || this.linking.is_some() {
+                    this.dismiss(window, cx);
                 } else {
                     cx.propagate();
                 }
@@ -558,6 +811,8 @@ impl Render for Oxicaster {
                             .child(self.latest(cx)),
                     ),
             )
+            .child(Self::drag_listener(cx))
+            .children(self.link_question(cx))
             .when(self.closing, |root| root.child(self.close_hint(cx)))
     }
 }

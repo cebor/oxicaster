@@ -1,6 +1,6 @@
 # Handoff: oxicaster
 
-Stand: 2026-12-23. `oxicaster dump` und die nur lesende App sind fertig. Die Dumps vom echten Gerät liegen lokal in `/dumps/`, ein bereinigter in `tests/fixtures/streamer-x.reports`. Bestätigt sind Gain (Mic, Headset, Wireless) und Mute. Schritt 2 ist für das Mic erledigt: Mix-Pegel aller Quellen und Effekte des Mic sind per USB-Mitschnitt der RØDECaster App belegt, und oxicaster zeigt sie an. Die Effekte von Headset und Wireless hat niemand bewegt; Felix und der Aufbau im Dump sprechen dafür, dass sie gleich funktionieren.
+Stand: 2026-12-23. `oxicaster dump` und die nur lesende App sind fertig. Die Dumps vom echten Gerät liegen lokal in `/dumps/`, ein bereinigter in `tests/fixtures/streamer-x.reports`. Bestätigt sind Gain (Mic, Headset, Wireless) und Mute. Schritt 2 ist für das Mic erledigt: Mix-Pegel aller Quellen und Effekte des Mic sind per USB-Mitschnitt der RØDECaster App belegt, und oxicaster zeigt sie an. Schritt 3 ist gebaut und gegen das simulierte Gerät geprüft (Issue #2); am echten Gerät ist noch keine Gruppe freigegeben und nichts getestet. Die Effekte von Headset und Wireless hat niemand bewegt; Felix und der Aufbau im Dump sprechen dafür, dass sie gleich funktionieren.
 
 ## Idee
 
@@ -14,7 +14,7 @@ Name: `oxicaster` (Rust-Oxid + Caster), am 2026-12-23 frei auf crates.io und im 
 
 Stand 2026-12-23:
 
-- Das Protokoll schreiben wir selbst, vorerst nur zum Lesen. Aus OpenStentor (MPL-2.0) kommt kein Code, nur Fakten; sein Decoder dient außerhalb des Repos als Gegenprobe.
+- Das Protokoll schreiben wir selbst. Aus OpenStentor (MPL-2.0) kommt kein Code, nur Fakten; sein Decoder dient außerhalb des Repos als Gegenprobe.
 - Den Handshake hat Felix freigegeben, sonst keine Nachricht. Den ersten Dump startet er selbst.
 - Vorerst kein Schutz gegen Einfrieren: Hängt das Gerät nach dem Schließen, wird es aus- und eingesteckt. Der Kernel-Quirk bleibt die Alternative; `usbhid` ist hier fest im Kernel, er muss also als `usbhid.quirks=0x19f7:0x0038:0x400` in die Kernel-Zeile (Limine), nicht nach `modprobe.d`.
 - GUI-Toolkit ist `gpui`, dazu `gpui_remote` für die Headless-Prüfung.
@@ -68,7 +68,7 @@ RØDE veröffentlicht keine Spezifikation, soweit gefunden. Alles hier stammt au
 - Nachricht = `u32` Länge (little-endian) + Inhalt, in 255-Byte-Blöcke zerlegt.
 - Start: `N` auf Report 1, dann `AD 10 A7 B0` als Nachricht auf Report 3. Antwort ist der komplette Baum auf Report 4, danach kommen nur Änderungen.
 - Eigene Schreibzugriffe meldet das Gerät laut rodey nicht an denselben Client zurück; zur Kontrolle neu dumpen.
-- rodeys „Objekt-IDs“ sind Kind-Indizes ab der Wurzel: `01 01 01 01 1C` bedeutet „Eigenschaft geändert, Pfad der Länge 1, Index 28“.
+- rodeys „Objekt-IDs“ sind Kind-Indizes ab der Wurzel: `01 01 01 01 1C` bedeutet „Eigenschaft geändert (`01`), Pfad der Länge 1 (`01 01`), Index 28 (`01 1C`)“.
 
 ### Am eigenen Streamer X belegt (Dumps vom 2026-12-23)
 
@@ -111,7 +111,7 @@ Felix hat jeden Fader einzeln bewegt, die Kopplung vorher gelöst (Headset und W
 - Das Kettensymbol ist `MIX.mixLink` am selben Knoten wie der Kopfhörer-Pegel. Gekoppelt schreibt die App bei jeder Bewegung beide Pegel auf denselben Wert; das Gerät koppelt sie nicht selbst, soweit im Mitschnitt zu sehen. Beim Koppeln selbst schreibt sie nur `mixLink`; beide Pegel standen dabei gleich, das Koppeln ungleicher Pegel ist also nicht beobachtet.
 - Den aktiven Eingang (Mic, Headset, Wireless) wählt die App mit `systemChannelSelected` 0, 1 oder 2.
 - Die 120 `MIX`-Knoten (59–178) sind 12 Blöcke zu je 10, ein Block je Eingang; der erste im Block ist der Kopfhörer-Mix. Die Stream-Knoten stehen dagegen in der Reihenfolge der `CHANNEL`-Knoten. Beides zusammen ergibt: Eingang 8 ist HDMI und 9 ist USB 2, umgekehrt zu CasterManager. Unabhängig von der Reihenfolge der Fader belegt: Vor allen Bewegungen zeigte die App HDMI gekoppelt und USB 2 entkoppelt, und im Dump davor war `mixLink` an 139 `true` und an 149 `false`.
-- Die Pegel-Knoten haben kein Merkmal, das die Quelle nennt; sie unterscheiden sich nur durch die Position. oxicaster findet sie deshalb über die Position unter den gleichnamigen Knoten und zeigt sie nur, wenn der Baum so aufgebaut ist wie im Dump (`src/overview.rs`).
+- Die Pegel-Knoten haben kein Merkmal, das die Quelle nennt; sie unterscheiden sich nur durch die Position. oxicaster findet sie deshalb über die Position unter den gleichnamigen Knoten und zeigt sie nur, wenn der Baum so aufgebaut ist wie im Dump (`src/settings.rs`).
 - Pegel in dB: OpenStentor hat eine am Pro II gemessene Tabelle (`values.md`, 4.1). Am Streamer X unbestätigt, oxicaster zeigt deshalb Prozent.
 - Ein Dump nach der Sitzung wich vom Dump davor nur in den sechs Werten ab, die der Mitschnitt vorhersagte.
 - Beim Verbinden schreibt die App von sich aus. Beobachtet: Kopfhörer-Pegel Mic sowie Stream-Pegel USB 1 und USB 2 von 0 auf 0,71, `channelAdvancedProcessing` an `CHANNEL` 37 auf `true`.
@@ -142,7 +142,7 @@ Felix hat jeden Fader einzeln bewegt, die Kopplung vorher gelöst (Headset und W
 | `aphexBBDrive`, `aphexAEMix` | 0 bis 100 % | linear |
 | `channelPan` | 100 % links bis 100 % rechts | 0,5 ist Mitte |
 
-  Quadratisch heißt `min + (max - min)·x²`, logarithmisch `min·(max/min)^x`. Beim Ziehen rundet die App meist auf 0,01; Standardwerte wie 0,527 liegen dazwischen. Nicht bewegt: die EQ-Bandschalter und `eq*Q`.
+  Quadratisch heißt `min + (max - min)·x²`, logarithmisch `min·(max/min)^x`. Alle Werte sendet die App auf f32 gerundet. Beim Ziehen rundet sie auf 0,01, bei `hpfSlope` auf Drittel und bei `noiseGateRange` anders (vermutlich auf ganze dB); Standardwerte wie 0,527 liegen dazwischen. Nicht bewegt: die EQ-Bandschalter und `eq*Q`.
 - **Vorsicht:** Der Instrument-Schalter (Gitarrensymbol) schreibt nur `INPUTSOURCE.inputMicrophoneType`: an = 1, aus = 3. Das Gerät lädt daraufhin eine Voreinstellung für diesen Typ und meldet sie:
   - Typ 1: `inputType` 1, `inputInstrumentGain` 20, `channelBypassProcessing` `true`, Depth 0,75, Sparkle 0,8, Punch 0,7 und die daraus folgenden Effektwerte.
   - Typ 3: `inputType` 0, `inputMicrophoneGain` **25**, Depth 0,7, Sparkle 0,75 und die daraus folgenden Effektwerte. `channelBypassProcessing` blieb `true`.

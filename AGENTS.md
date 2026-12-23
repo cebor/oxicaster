@@ -18,17 +18,22 @@ These rules outrank every task:
 
 - **No output report reaches the real device without Felix's approval** for
   that kind of access. Approved so far: the handshake, once Felix has made the
-  first dump himself. Nothing else.
+  first dump himself. Settings are approved per group (`APPROVED` in
+  `device.rs`, empty so far); add a group only when Felix asks to test it.
+  Even then Felix makes the changes, in the app: an agent never changes a
+  setting of the real device unless he allows that very test.
 - **Never touch firmware.** Report 1 sends `N` (0x4E) and nothing else: `U`
   (0x55) starts a firmware flash, `M` (0x4D) update mode. The code has a fixed
   command for it, no function that takes a byte.
-- **Property writes go through an allowlist**, and only to properties the node
-  already has in the current dump. Blind writes left permanent bogus
+- **Property writes go through an allowlist** (`changeable` in `settings.rs`),
+  and only to properties the node already has in the current state tree, in
+  the same type. No command or option writes a setting. Blind writes left permanent bogus
   properties on a Pro II.
 - **Find nodes at run time** by name plus `inputId`/`channelInputSource`,
-  never by a fixed index. The mix levels have no such id: `overview.rs` finds
+  never by a fixed index. The mix levels have no such id: `settings.rs` finds
   them by their position among the nodes of the same name, after checking the
-  layout of the tree. That is approved for reading only.
+  layout of the tree, and writes them only on the known release
+  (`docs/adr/0001-write-mix-levels-by-position.md`).
 - **Read at once and without pause** while the device is open. It may freeze
   when reports stay unread, even after the handle is closed.
 - **Evidence before writes.** Most protocol knowledge comes from the Pro II
@@ -49,19 +54,21 @@ it for your own experiments too. Never run `oxicaster dump` or the app without
 
 | File | Contents |
 |---|---|
-| `src/device.rs` | finds and opens the control interface, sends the handshake, receives reports; the only code that writes to the device |
+| `src/device.rs` | finds and opens the control interface, sends the handshake and changes, receives reports; the only code that writes to the device |
 | `src/session.rs` | reading thread, messages from reports, the dump at the start |
-| `src/state.rs` | state tree, decoder, changes; no encoder on purpose |
-| `src/overview.rs` | properties of the channel overview, their source and confirmation |
+| `src/state.rs` | state tree, decoder, changes |
+| `src/settings.rs` | settings of the channels, their source and confirmation; the allowlist and the encoder for changes |
+| `src/backup.rs` | the dump saved before anything can be changed |
 | `src/cli.rs` | arguments, `dump` |
-| `src/app/` | the app: `mod.rs` state and updates, `view.rs` drawing, `theme.rs` colors |
+| `src/app/` | the app: `mod.rs` state and updates, `controls.rs` changing settings, `view.rs` drawing, `theme.rs` colors |
 | `tests/support/` | simulated Streamer X and message encoder |
 
 `tests/fixtures/streamer-x.reports` is a redacted dump of Felix's Streamer X
 (all texts replaced), `small.reports` a small tree built by hand. `--simulate`
-takes both.
+takes both. With `--write`, set `XDG_STATE_HOME` to a scratch directory: each
+connect saves a backup there.
 
-`overview.rs` shows a property only when a dump of Felix's Streamer X shows it
+`settings.rs` shows a property only when a dump of Felix's Streamer X shows it
 and it changed with the matching control, on the device or in the RØDECaster
 App. What is only assumed stays behind `--assume-confirmed`.
 
