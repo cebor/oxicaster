@@ -117,6 +117,8 @@ One family, Barlow, bundled, always with figures of equal width, because values 
 
 The window draws its own frame: 12 px of shadow around it, where the pointer resizes it, corners of 12 px, and none of both where it touches an edge of the screen. The header is the title bar. Its buttons stand where the desktop has them, and only those it has.
 
+The chosen microphone is the one selected on the device: choosing it in the app selects it there, and the app follows the device. A held fader stays until the hand lets go.
+
 Two pages. **Mixer**: on the left the microphones with the faders of the chosen one, then the other sources, then the stream mix; below, across the width, the effects of the chosen microphone. **Device**: the state tree and what changed in it.
 
 - The tracks of the faders take the height the window has left (`Sizes` in `src/app/mixer.rs`), and the columns take its width. The whole mixer fits into 960x600, where the tiles leave out their pictures; it scrolls only when notices take more room.

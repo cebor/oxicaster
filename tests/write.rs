@@ -83,6 +83,19 @@ fn press(app: &App, id: &str, key: &str) {
     app.ctl(&["key", key]);
 }
 
+/// Chooses a microphone, which selects it on the device if it was not yet.
+fn choose(app: &App, link: &mut Link, id: &str) {
+    app.tap(&format!("#choose-{id}"));
+    let input = match id {
+        "microphone" => 0,
+        "headset" => 1,
+        _ => 2,
+    };
+    for change in link.changes() {
+        assert_eq!(change, selection(input));
+    }
+}
+
 /// The position of an element: left, top, width, height.
 fn place(app: &App, id: &str) -> [f32; 4] {
     let reply = app.ctl(&["find", id]);
@@ -197,7 +210,7 @@ fn every_setting_goes_to_its_own_node() {
         let link_off = property_changed(&[headphone_node], "mixLink", V::Bool(false));
         link.send(&link_off);
         if headphone_node < 80 {
-            app.tap(&format!("#choose-{id}"));
+            choose(&app, &mut link, id);
         }
         app.reads(&format!("{id}-mixLink"), "Link");
         press(&app, &format!("#{id}-streammixmixLevel"), "right");
@@ -211,13 +224,13 @@ fn every_setting_goes_to_its_own_node() {
         ("headset", 192, 16),
         ("wireless", 193, 1),
     ] {
-        app.tap(&format!("#choose-{id}"));
+        choose(&app, &mut link, id);
         press(&app, &format!("#{id}-inputMicrophoneGain"), "right");
         let expected = property_changed(&[node], "inputMicrophoneGain", V::Int(gain));
         assert_eq!(link.next_change(), expected, "{id}");
     }
     for (id, node) in [("microphone", 28), ("headset", 29), ("wireless", 30)] {
-        app.tap(&format!("#choose-{id}"));
+        choose(&app, &mut link, id);
         let advanced = property_changed(&[node], "channelAdvancedProcessing", V::Bool(true));
         link.send(&advanced);
         for name in [
@@ -569,9 +582,52 @@ fn a_setting_the_device_does_not_have_as_expected_is_locked() {
     }
     app.tap("#microphone-mixLink");
     assert_eq!(link.changes(), Vec::<Vec<u8>>::new());
-    app.tap("#choose-headset");
+    choose(&app, &mut link, "headset");
     press(&app, "#headset-inputMicrophoneGain", "right");
     assert_eq!(link.changes().len(), 1);
+}
+
+#[test]
+fn app_and_device_have_the_same_microphone_selected() {
+    let (app, mut link, _scratch) = real_tree();
+    app.tap("#choose-microphone");
+    assert_eq!(link.changes(), Vec::<Vec<u8>>::new());
+    app.tap("#choose-headset");
+    // From the USB recording of the RØDECaster App.
+    let recorded = b"\x01\x01\x01\x01\x0fsystemChannelSelected\0\x01\x05\x01\x01\0\0\0";
+    assert_eq!(link.changes(), [recorded.to_vec()]);
+
+    link.send(&selection(2));
+    app.reads("wireless-inputMicrophoneGain", "0 dB");
+    // Nothing is sent back, and a selection oxicaster does not know changes nothing.
+    link.send(&selection(7));
+    app.ctl(&["wait-idle"]);
+    app.reads("wireless-inputMicrophoneGain", "0 dB");
+    assert_eq!(link.changes(), Vec::<Vec<u8>>::new());
+    app.ctl(&["key", "1"]);
+    app.reads("microphone-inputMicrophoneGain", "54 dB");
+    assert_eq!(link.changes(), [selection(0)]);
+
+    // A held fader stays until the hand lets go.
+    let [x, y, w, h] = place(&app, "#microphone-inputMicrophoneGain");
+    let (x, y) = ((x + w / 2.0).to_string(), (y + h / 2.0).to_string());
+    app.ctl(&["move", &x, &y]);
+    app.ctl(&["down"]);
+    link.send(&selection(1));
+    app.ctl(&["wait-idle"]);
+    app.reads("microphone-inputMicrophoneGain", "54 dB");
+    app.ctl(&["up"]);
+    app.reads("headset-inputMicrophoneGain", "15 dB");
+}
+
+#[test]
+fn without_a_known_selection_choosing_only_shows_the_microphone() {
+    let (app, mut link, _scratch) = real_tree();
+    link.send(&property_removed(&[15], "systemChannelSelected"));
+    app.ctl(&["wait-idle"]);
+    app.tap("#choose-headset");
+    app.reads("headset-inputMicrophoneGain", "15 dB");
+    assert_eq!(link.changes(), Vec::<Vec<u8>>::new());
 }
 
 #[test]

@@ -273,7 +273,7 @@ fn a_microphone_brings_its_own_faders_and_effects() {
     app.reads("wireless-inputMicrophoneGain", "0 dB");
     app.ctl(&["key", "1"]);
     app.reads("microphone-inputMicrophoneGain", "40 dB");
-    assert_eq!(link.changes(), Vec::<Vec<u8>>::new());
+    assert_eq!(link.changes().last(), Some(&selection(0)));
 
     // The keys are letters elsewhere.
     app.tap("#page-device");
@@ -351,7 +351,8 @@ fn the_keyboard_survives_that_a_focused_fader_goes_away() {
     }
     app.ctl(&["key", "up"]);
     app.reads("wireless-inputMicrophoneGain", "1 dB");
-    assert_eq!(link.changes().len(), 1);
+    let gain = property_changed(&[193], "inputMicrophoneGain", V::Int(1));
+    assert_eq!(link.changes().last(), Some(&gain));
 }
 
 #[test]

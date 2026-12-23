@@ -154,10 +154,11 @@ pub enum Group {
     MixLevels,
     Gain,
     Effects,
+    Selection,
 }
 
 impl Group {
-    pub const ALL: [Self; 3] = [Self::MixLevels, Self::Gain, Self::Effects];
+    pub const ALL: [Self; 4] = [Self::MixLevels, Self::Gain, Self::Effects, Self::Selection];
 }
 
 /// Reads all channels, the microphones first.
@@ -167,6 +168,31 @@ pub fn read(tree: &Node) -> Vec<ChannelReading> {
         .iter()
         .map(|channel| channel.read(&nodes))
         .collect()
+}
+
+/// The property that says which microphone is selected on the device.
+pub const SELECTED: &str = "systemChannelSelected";
+
+/// The microphone that is selected on the device: the one its dial sets.
+pub fn selected(tree: &Node) -> Option<Source> {
+    let nodes = Nodes::new(tree);
+    CHANNELS
+        .iter()
+        .find(|channel| {
+            let selection = channel.setting(&SELECTION).control(&nodes);
+            matches!(selection, Some(Control::Switch(true)))
+        })
+        .map(|channel| channel.source)
+}
+
+/// The write that selects a microphone on the device. `None` when the device
+/// does not have the selection as expected.
+pub fn select(tree: &Node, source: Source) -> Option<Write> {
+    CHANNELS
+        .iter()
+        .find(|channel| channel.source == source)?
+        .setting(&SELECTION)
+        .switch(tree, true)
 }
 
 struct Channel {
@@ -481,9 +507,12 @@ impl Setting {
             let Control::Switch(_) = control else {
                 return None;
             };
-            Some(Value::Bool(
-                on != matches!(self.property.unit, Unit::Bypass),
-            ))
+            match self.property.unit {
+                // Selecting another microphone is the only way to turn it off.
+                Unit::Selected => on.then_some(Value::Int(self.channel.input)),
+                Unit::Bypass => Some(Value::Bool(!on)),
+                _ => Some(Value::Bool(on)),
+            }
         })
     }
 
@@ -586,6 +615,7 @@ impl Setting {
         match self.property.place {
             Place::Input => nodes.with_id("INPUTSOURCE", "inputId", input),
             Place::Mute => nodes.named("EMERGENCYMUTE").next(),
+            Place::System => nodes.named("SYSTEM").next(),
             Place::StreamMix => {
                 let position = CHANNELS.iter().position(|c| c.input == input)?;
                 nodes.mixes.as_ref()?.stream.get(position).copied()
@@ -613,6 +643,10 @@ impl Setting {
         match (&self.property.unit, self.value(nodes)?) {
             (Unit::Switch | Unit::Link, Value::Bool(on)) => Some(Control::Switch(*on)),
             (Unit::Bypass, Value::Bool(off)) => Some(Control::Switch(!off)),
+            // Only the microphones can be selected.
+            (Unit::Selected, Value::Int(input)) if self.channel.gain.is_some() => {
+                Some(Control::Switch(*input == self.channel.input))
+            }
             (_, value) => {
                 let position = self.position(value)?;
                 let (min, max) = self.range();
@@ -816,6 +850,7 @@ struct Property {
 enum Place {
     Input,
     Mute,
+    System,
     StreamMix,
     HeadphoneMix,
     Channel,
@@ -838,6 +873,8 @@ enum Unit {
     Bypass,
     /// A bool: linked or not.
     Link,
+    /// The `inputId` of the selected microphone.
+    Selected,
     /// A text with the level from 0 to 1 and an anchor, like `0.71|-1`.
     LevelText,
     Percent,
@@ -975,6 +1012,14 @@ static GAIN: Property = changeable(
 /// It silences only the microphone. `CHANNEL.channelOutputMute` is something
 /// else: the mute button leaves it alone.
 static MUTE: Property = shown("Mute", "emergencyMuteActive", Unit::Switch, Place::Mute);
+/// Selecting a microphone in the RØDECaster App sends this and nothing else.
+static SELECTION: Property = changeable(
+    "Selected",
+    SELECTED,
+    Unit::Selected,
+    Place::System,
+    Group::Selection,
+);
 static STREAM_MIX: Property = changeable(
     "Stream mix",
     "streammixmixLevel",
@@ -1143,9 +1188,12 @@ impl Unit {
         }
         let percent = (raw * 100.0).round();
         Some(match self {
-            Self::Decibel | Self::Switch | Self::Bypass | Self::Link | Self::LevelText => {
-                return None;
-            }
+            Self::Decibel
+            | Self::Switch
+            | Self::Bypass
+            | Self::Link
+            | Self::Selected
+            | Self::LevelText => return None,
             Self::Percent => format!("{percent} %"),
             Self::Pan if percent < 50.0 => format!("left {} %", 100.0 - 2.0 * percent),
             Self::Pan if percent > 50.0 => format!("right {} %", 2.0 * percent - 100.0),

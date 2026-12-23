@@ -203,6 +203,11 @@ pub fn property_changed(path: &[i32], name: &str, v: V) -> Vec<u8> {
     out
 }
 
+/// The message that selects a microphone, in the tree of a real Streamer X.
+pub fn selection(input: i32) -> Vec<u8> {
+    property_changed(&[15], "systemChannelSelected", V::Int(input))
+}
+
 pub fn child_added(path: &[i32], index: i32, tree: &N) -> Vec<u8> {
     let mut out = message(3, path);
     number(&mut out, index);

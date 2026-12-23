@@ -8,7 +8,7 @@ use gpui::{Context, Pixels, Point, Window};
 
 use super::{Oxicaster, Status, Update};
 use crate::device::Writer;
-use crate::settings::{Control, Group, Question, Reset, Setting, Write};
+use crate::settings::{self, Control, Group, Question, Reset, Setting, Source, Write};
 use crate::sound;
 
 /// Shortest time between two values of a setting, as in the RØDECaster App.
@@ -104,6 +104,30 @@ impl Oxicaster {
         }
         self.unmark_later(cx);
         cx.notify();
+    }
+
+    /// Shows a microphone, and selects it on the device if that is possible.
+    pub(super) fn choose(&mut self, source: Source, cx: &mut Context<Self>) {
+        // A held fader belongs to the microphone it was grabbed at.
+        if self.drag.is_some() {
+            return;
+        }
+        self.chosen.change(source);
+        let select = self
+            .tree
+            .as_ref()
+            .and_then(|tree| settings::select(tree, source));
+        self.write(select.into_iter().collect(), cx);
+        cx.notify();
+    }
+
+    /// Shows the microphone that is selected on the device.
+    pub(super) fn follow_selection(&mut self) {
+        if self.drag.is_none()
+            && let Some(source) = self.tree.as_ref().and_then(settings::selected)
+        {
+            self.chosen.change(source);
+        }
     }
 
     fn slide(&mut self, setting: Setting, position: f64, cx: &mut Context<Self>) {
@@ -277,16 +301,18 @@ impl Oxicaster {
 
     pub(super) fn let_go(&mut self, cx: &mut Context<Self>) {
         if self.drag.take().is_some() {
+            self.follow_selection();
             cx.notify();
         }
     }
 
     /// Ends a drag and brings back the values from before.
     pub(super) fn cancel_drag(&mut self, cx: &mut Context<Self>) {
-        if let Some(drag) = self.drag.take()
-            && drag.held.iter().any(|held| held.position.is_some())
-        {
-            self.write(drag.before, cx);
+        if let Some(drag) = self.drag.take() {
+            if drag.held.iter().any(|held| held.position.is_some()) {
+                self.write(drag.before, cx);
+            }
+            self.follow_selection();
         }
         cx.notify();
     }

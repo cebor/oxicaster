@@ -488,6 +488,7 @@ impl Oxicaster {
             self.selected.clear();
         }
         self.tree = Some(tree);
+        self.follow_selection();
     }
 
     fn change(&mut self, path: Path, change: Change) {
@@ -518,6 +519,9 @@ impl Oxicaster {
             self.follow(&path, shift);
         }
         if let Some((property, old, new)) = property {
+            if property == settings::SELECTED {
+                self.follow_selection();
+            }
             let show = |value: Option<Value>| value.map_or("none".into(), |v| v.to_string());
             let at = Instant::now();
             self.marked.insert((path.clone(), property.clone()), at);

@@ -235,14 +235,6 @@ impl Oxicaster {
             )
     }
 
-    pub(super) fn choose(&mut self, source: Source, cx: &mut Context<Self>) {
-        // A held fader belongs to the microphone it was grabbed at.
-        if self.drag.is_none() {
-            self.chosen.change(source);
-            cx.notify();
-        }
-    }
-
     fn strip(&self, channel: &ChannelReading, window: &Window, cx: &mut Context<Self>) -> Div {
         let source = channel.source;
         let color = theme::source(source);
