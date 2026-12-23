@@ -91,7 +91,7 @@ Der Baum hat 359 Knoten, 222 davon direkt unter der Wurzel. Zwischen den beiden 
 
 ### Was die RØDECaster App sendet (USB-Mitschnitt vom 2026-12-23, Firmware 1.2.1)
 
-Die App öffnet die Session mit denselben zwei Nachrichten wie oxicaster. Danach sendet sie je Änderung eine Nachricht „Eigenschaft geändert“; das Gerät meldet diese nicht zurück.
+Die App öffnet die Session mit denselben zwei Nachrichten wie oxicaster. Danach sendet sie je Änderung eine Nachricht „Eigenschaft geändert“; das Gerät meldet diese nicht zurück, nur Werte, die es selbst dabei ändert.
 
 Felix hat jeden Fader einzeln bewegt, die Kopplung vorher gelöst (Headset und Wireless gekoppelt):
 
@@ -140,7 +140,7 @@ Felix hat jeden Fader einzeln bewegt, die Kopplung vorher gelöst (Headset und W
 | `channelPan` | 100 % links bis 100 % rechts | 0,5 ist Mitte |
 
   Quadratisch heißt `min + (max - min)·x²`, logarithmisch `min·(max/min)^x`. Beim Ziehen rundet die App meist auf 0,01; Standardwerte wie 0,527 liegen dazwischen. Nicht bewegt: die EQ-Bandschalter und `eq*Q`.
-- Schaltet man in der App „Advanced“ ab, setzt sie laut Felix die Effekte zurück. Laut Dump unterscheiden sich die Effektwerte des Mic von Headset und Wireless nur bei Noise Gate, Advanced (`channelAdvancedProcessing`) und `channelBypassProcessing`.
+- **Vorsicht:** `channelAdvancedProcessing` auf `false` setzt die Effekte des Kanals zurück, und zwar im Gerät. Die App sendet nur diese eine Nachricht (vorher fragt sie nach), das Gerät meldet danach selbst die geänderten Werte. Im Mitschnitt waren das genau die 19 Regler, die vom Standard abwichen. `noiseGateOn` war an und blieb an; ob Schalter zurückgesetzt werden, ist offen. Laut Dump unterscheiden sich die Effektwerte des Mic von Headset und Wireless nur bei Noise Gate, Advanced (`channelAdvancedProcessing`) und `channelBypassProcessing`.
 - Die App zeigt den Mic-Gain als „54dB“ an, also gleich dem Rohwert.
 
 ### Streamer X laut CasterManager (sonst unbestätigt)
