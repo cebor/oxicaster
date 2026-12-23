@@ -19,6 +19,8 @@ Stand 2026-12-23:
 - Vorerst kein Schutz gegen Einfrieren: Hängt das Gerät nach dem Schließen, wird es aus- und eingesteckt. Der Kernel-Quirk bleibt die Alternative; `usbhid` ist hier fest im Kernel, er muss also als `usbhid.quirks=0x19f7:0x0038:0x400` in die Kernel-Zeile (Limine), nicht nach `modprobe.d`.
 - GUI-Toolkit ist `gpui`, dazu `gpui_remote` für die Headless-Prüfung.
 - Lizenz ist `MIT OR Apache-2.0`.
+- Releases: Repo öffentlich, 0.1.0 als erste Version, nur x86_64, als deb, Flatpak, AppImage und tar.gz. Der Tag veröffentlicht direkt. Signiert mit eigenem GPG-Schlüssel (`packaging/release-key.asc`) und GitHub-Attestation; Ablauf in `CONTRIBUTING.md`.
+- App-ID ist `io.github.cebor.oxicaster`. Icon: Stimme mit Motorfader, von Felix gewählt.
 - Das Schreiben ist geplant und von Felix bestätigt, der Spec steht in [Issue #2](https://github.com/cebor/oxicaster/issues/2). Freigegebene Gruppen stehen in `APPROVED` (`src/device.rs`); Agenten schreiben nur, wenn Felix den konkreten Test erlaubt.
 
 ## Plan

@@ -1,5 +1,7 @@
 <div align="center">
 
+<img src="packaging/io.github.cebor.oxicaster.svg" width="128" alt="">
+
 # oxicaster
 
 **The RØDE Streamer X, at home on Linux.**
@@ -73,29 +75,27 @@ Out of scope: firmware updates and the multitrack mode.
 
 ## Install
 
-There are no packages yet, so you build oxicaster yourself.
+Take a package from the [latest release](https://github.com/cebor/oxicaster/releases/latest).
+They are for x86_64 and need glibc 2.35 or newer (Debian 12, Ubuntu 22.04, any
+current Arch or Fedora) and a graphics driver with Vulkan or OpenGL. The Flatpak
+brings its own glibc.
 
-**1. Get what it needs.** Rust 1.100 or newer, a graphics driver with Vulkan or
-OpenGL, and these libraries:
+| Package | Install | Udev rule |
+|---|---|---|
+| **deb** (Debian, Ubuntu) | `sudo apt install ./oxicaster_*_amd64.deb` | included |
+| **Flatpak** | `flatpak install --user ./oxicaster-*-x86_64.flatpak` | [by hand](#the-udev-rule) |
+| **AppImage** | `chmod +x oxicaster-*-x86_64.AppImage`, then start it | [by hand](#the-udev-rule) |
+| **tar.gz** | `sudo tar -xzf oxicaster-*-x86_64.tar.gz -C /usr/local --strip-components=1` | included, plug the device in again |
 
-```sh
-# Arch
-sudo pacman -S --needed base-devel libxkbcommon-x11 wayland fontconfig libx11 libxcb
+The live displays also need PipeWire, and outside the Flatpak its tools `pw-cat`
+and `pw-dump`.
 
-# Debian, Ubuntu
-sudo apt install build-essential libxkbcommon-x11-dev libwayland-dev \
-    libfontconfig-dev libx11-xcb-dev libxcb1-dev
-```
+The Flatpak may use all devices, because Flatpak has no narrower permission for
+the control interface of the Streamer X.
 
-The live displays also need PipeWire with its tools `pw-cat` and `pw-dump`.
+### The udev rule
 
-**2. Build it.**
-
-```sh
-cargo install --git https://github.com/cebor/oxicaster --locked
-```
-
-**3. Let your user talk to the device.** Without this rule only root may:
+Without it, only root may talk to the device:
 
 ```sh
 echo 'KERNEL=="hidraw*", SUBSYSTEM=="hidraw", ATTRS{idVendor}=="19f7", ATTRS{idProduct}=="0038", TAG+="uaccess"' \
@@ -104,6 +104,37 @@ sudo udevadm control --reload
 ```
 
 Then unplug the Streamer X and plug it in again.
+
+### Verify a download
+
+`SHA256SUMS` has the checksums, and every file has a signature (`.asc`) by the
+release key `AF0D 7FBA F1B1 58CB 6D1C  6692 C2E5 FDF9 1F12 ABD8`:
+
+```sh
+curl -LO https://raw.githubusercontent.com/cebor/oxicaster/main/packaging/release-key.asc
+gpg --import release-key.asc
+gpg --verify SHA256SUMS.asc SHA256SUMS && sha256sum --check --ignore-missing SHA256SUMS
+```
+
+`gh attestation verify FILE --repo cebor/oxicaster` proves that GitHub built the
+file from this repository.
+
+### Build it yourself
+
+You need Rust 1.100 or newer and these libraries:
+
+```sh
+# Arch
+sudo pacman -S --needed base-devel libxkbcommon-x11 wayland fontconfig libx11 libxcb
+
+# Debian, Ubuntu
+sudo apt install build-essential libxkbcommon-x11-dev libwayland-dev \
+    libfontconfig-dev libx11-xcb-dev libxcb1-dev
+
+cargo install --git https://github.com/cebor/oxicaster --locked
+```
+
+Then add [the udev rule](#the-udev-rule).
 
 ## Using it
 
@@ -155,7 +186,8 @@ device. No one can promise you anything here, but these rules are built in:
 - **Unknown firmware, fewer controls.** The mix levels can only be changed on the
   firmware release they were tested on.
 - **A backup first.** Each time you connect, it saves the state of the device to
-  `~/.local/state/oxicaster/`, readable only by you. The last ten stay. They are
+  `~/.local/state/oxicaster/` (the Flatpak: in
+  `~/.var/app/io.github.cebor.oxicaster/.local/state/oxicaster/`), readable only by you. The last ten stay. They are
   for looking things up; oxicaster cannot load them back.
 
 ## Troubleshooting
@@ -171,8 +203,8 @@ you of this when you close it.
 <details>
 <summary><b>"No access to /dev/hidraw…"</b></summary>
 
-The udev rule is missing or not active yet. Do step 3 of [Install](#install), and
-do not forget to unplug the device.
+The udev rule is missing or not active yet. Add [the rule](#the-udev-rule), and do
+not forget to unplug the device.
 </details>
 
 <details>

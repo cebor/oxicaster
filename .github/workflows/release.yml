@@ -1,0 +1,103 @@
+name: Release
+
+# A pushed vX.Y.Z tag: compare it with the version in the sources, run CI, which
+# builds and tries the packages, then sign them and publish the release.
+# CONTRIBUTING.md has the steps before the tag.
+on:
+  push:
+    tags: ["v[0-9]+.[0-9]+.[0-9]+"]
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    name: Tag and versions agree
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Compare
+        run: |
+          version=${GITHUB_REF_NAME#v}
+          crate=$(cargo metadata --no-deps --format-version 1 | jq -r '.packages[0].version')
+          if [[ $version != "$crate" ]]; then
+            echo "::error::tag $GITHUB_REF_NAME does not match Cargo.toml version $crate"
+            exit 1
+          fi
+          if ! grep -qF "<release version=\"$version\"" packaging/*.metainfo.xml; then
+            echo "::error::the metainfo has no release $version"
+            exit 1
+          fi
+
+  ci:
+    name: CI
+    needs: check
+    uses: ./.github/workflows/ci.yml
+
+  publish:
+    name: Sign and publish
+    needs: ci
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    # Holds the signing key and gives it only to version tags.
+    environment: release
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      # The checkout has the commit of the tag, but not its message.
+      - name: Fetch the tag
+        run: git fetch --force origin "refs/tags/$GITHUB_REF_NAME:refs/tags/$GITHUB_REF_NAME"
+
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: "{packages,flatpak}"
+          path: dist
+          merge-multiple: true
+
+      - name: Checksums and signatures
+        working-directory: dist
+        env:
+          RELEASE_GPG_KEY: ${{ secrets.RELEASE_GPG_KEY }}
+        run: |
+          ls -l
+          for kind in tar.gz deb AppImage flatpak; do
+            files=(*."$kind")
+            test "${#files[@]}" = 1 && test -f "${files[0]}"
+          done
+          sha256sum -- * > "$RUNNER_TEMP/SHA256SUMS"
+          mv "$RUNNER_TEMP/SHA256SUMS" .
+
+          GNUPGHOME=$(mktemp -d) && export GNUPGHOME
+          gpg --batch --quiet --import <<< "$RELEASE_GPG_KEY"
+          for file in *; do
+            gpg --batch --armor --detach-sign "$file"
+          done
+          gpgconf --kill all && rm -rf "$GNUPGHOME"
+
+          # With the public key everyone else has.
+          GNUPGHOME=$(mktemp -d) && export GNUPGHOME
+          gpg --batch --quiet --import ../packaging/release-key.asc
+          for signature in *.asc; do
+            gpg --batch --verify "$signature" "${signature%.asc}"
+          done
+          sha256sum --check SHA256SUMS
+
+      - uses: actions/attest-build-provenance@v4
+        with:
+          subject-checksums: dist/SHA256SUMS
+
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          packaging/release-notes.sh "$GITHUB_REF_NAME" > "$RUNNER_TEMP/notes.md"
+          gh release create "$GITHUB_REF_NAME" dist/* --verify-tag \
+            --title "oxicaster ${GITHUB_REF_NAME#v}" --notes-file "$RUNNER_TEMP/notes.md"

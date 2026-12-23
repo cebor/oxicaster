@@ -73,3 +73,33 @@ git commit --amend --no-edit --trailer "Changelog: added"
 git log --reverse --format='%(trailers:key=Changelog,valueonly,separator=%x2C)%x09%h %s' <from>..HEAD \
   | grep -v $'^\t' | sort -s -k1,1
 ```
+
+## Releases
+
+CI builds and tries the packages on every push to `main`. A pushed tag `vX.Y.Z`
+lets it sign them and publish the release at once.
+
+1. Set the version in `Cargo.toml` (and `Cargo.lock`), and add the release to
+   `packaging/io.github.cebor.oxicaster.metainfo.xml`. Push, and wait for CI.
+2. Tag with a message: a title, an empty line, then the introduction of the
+   release notes in Markdown. The changelog entries since the last tag follow it
+   on their own (`packaging/release-notes.sh`).
+
+   ```sh
+   git tag -a --cleanup=whitespace vX.Y.Z
+   git push origin vX.Y.Z
+   ```
+
+The files are signed with the key in `packaging/release-key.asc`. Its secret half
+is the secret `RELEASE_GPG_KEY` of the environment `release`, which only version
+tags can use.
+
+To build the packages without CI, as root in a `debian:12` container with Rust:
+
+```sh
+packaging/build-deps.sh
+APPIMAGE_RUNTIME=/opt/appimage-runtime packaging/build.sh
+packaging/smoke.sh
+```
+
+`packaging/flatpak.sh` then makes the Flatpak, outside the container.
