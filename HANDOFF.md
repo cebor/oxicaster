@@ -105,7 +105,7 @@ Felix hat jeden Fader einzeln bewegt, die Kopplung vorher gelöst (Headset und W
 | HDMI | 184 | 139 |
 | USB 2 | 185 | 149 |
 
-- Stream-Pegel: ganz unten 0,0, ganz oben 1,0 (am Mic ausgefahren), in Schritten von 0,01. Die Werte sind auf f32 gerundet und als double gesendet. Die Pfeile an den Fadern der App markieren etwa 0,71; was das in dB ist, ist offen.
+- Stream-Pegel: ganz unten 0,0, ganz oben 1,0 (am Mic ausgefahren), in Schritten von 0,01. Die Werte sind auf f32 gerundet und als double gesendet. Die Pfeile an den Fadern der App markieren etwa 0,71; laut OpenStentor (`values.md`, Pro II) ist 0,709 die Marke für 0 dB.
 - Der Kopfhörer-Pegel ist ein Text wie `0.71|-1`: Pegel 0 bis 1, dann ein Anker (Bedeutung offen, bisher immer -1).
 - Das Kettensymbol ist `MIX.mixLink` am selben Knoten wie der Kopfhörer-Pegel. Gekoppelt schreibt die App bei jeder Bewegung beide Pegel; das Gerät koppelt sie nicht selbst, soweit im Mitschnitt zu sehen.
 - Den aktiven Eingang (Mic, Headset, Wireless) wählt die App mit `systemChannelSelected` 0, 1 oder 2.
@@ -113,6 +113,33 @@ Felix hat jeden Fader einzeln bewegt, die Kopplung vorher gelöst (Headset und W
 - Die Pegel-Knoten haben kein Merkmal, das die Quelle nennt; sie unterscheiden sich nur durch die Position.
 - Beim Verbinden schreibt die App von sich aus. Beobachtet: Kopfhörer-Pegel Mic sowie Stream-Pegel USB 1 und USB 2 von 0 auf 0,71, `channelAdvancedProcessing` an `CHANNEL` 37 auf `true`.
 - Effektschalter des Mic, alle an `CHANNEL` mit `channelInputSource` 0: High-Pass `hpfOn`, De-Esser `deesserOn`, Noise Gate `noiseGateOn`, Compressor `compressorOn`, EQ `eqOn`, Aural Exciter (Ax) und Big Bottom (BB) gemeinsam `aphexOn`, Panorama `channelPanOn`. Jeder Klick sendet genau eine Nachricht.
+- Die Effektregler liegen am selben `CHANNEL`-Knoten, alle double 0 bis 1 (Rohwert `x`). An jedem Regler wurden beide Enden und ein Zwischenwert in der App abgelesen (Ausnahmen in der Tabelle):
+
+| Eigenschaft | Anzeige bei 0 bis 1 | Umrechnung |
+|---|---|---|
+| `hpfFrequency` | 20 bis 200 Hz | quadratisch |
+| `hpfSlope` | 6 bis 24 dB/Okt | linear, Stufen zu 6 (1/3 ist 12) |
+| `noiseGateThreshold`, `compressorThreshold`, `deesserThreshold` | -60 bis 0 dB | linear |
+| `noiseGateAttack` | 0,1 bis 1000 ms | logarithmisch |
+| `noiseGateHold` | 50 bis 2000 ms | nur Enden abgelesen, laut OpenStentor logarithmisch |
+| `noiseGateRelease`, `deesserRelease` | 50 bis 2000 ms | logarithmisch |
+| `noiseGateRange` | 0 bis -100 dB, 0 ist 0 dB | etwa -100·x^1,5, nur an einem Zwischenwert geprüft |
+| `noiseGateHysteresis` | 0 bis 100 % | linear |
+| `compressorRatio` | 1,5 bis 4,5 | quadratisch |
+| `deesserRatio` | 1 bis 10 | quadratisch |
+| `compressorAttack`, `deesserAttack` | 0,1 bis 10 ms | logarithmisch |
+| `compressorRelease` | 5 bis 200 ms | logarithmisch |
+| `compressorGain` | 0 bis 9 dB | linear |
+| `deesserGain` | 0 bis 9 dB | nur Enden abgelesen |
+| `deesserFrequency` | 1000 bis 8000 Hz | logarithmisch |
+| `eqHighBell` / `eqMidBell` / `eqLowShelf` | 2000 bis 12000 / 200 bis 2000 / 20 bis 200 Hz | quadratisch |
+| `eqHighGain`, `eqMidGain`, `eqLowGain` | -12 bis 12 dB | linear, 0,5 ist 0 dB |
+| `aphexBBTune` | 60 bis 312 Hz | quadratisch |
+| `aphexAETune` | 600 bis 5000 Hz | quadratisch |
+| `aphexBBDrive`, `aphexAEMix` | 0 bis 100 % | linear |
+| `channelPan` | 100 % links bis 100 % rechts | 0,5 ist Mitte |
+
+  Quadratisch heißt `min + (max - min)·x²`, logarithmisch `min·(max/min)^x`. Beim Ziehen rundet die App meist auf 0,01; Standardwerte wie 0,527 liegen dazwischen. Nicht bewegt: die EQ-Bandschalter und `eq*Q`.
 - Schaltet man in der App „Advanced“ ab, setzt sie laut Felix die Effekte zurück. Laut Dump unterscheiden sich die Effektwerte des Mic von Headset und Wireless nur bei Noise Gate, Advanced (`channelAdvancedProcessing`) und `channelBypassProcessing`.
 - Die App zeigt den Mic-Gain als „54dB“ an, also gleich dem Rohwert.
 
