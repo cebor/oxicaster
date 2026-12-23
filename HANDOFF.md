@@ -4,22 +4,25 @@ Stand: 2026-12-23. Das Repo enthält das Grundgerüst (leeres GPUI-Fenster, Repo
 
 ## Idee
 
-Native Rust-App für Linux, die das RØDE Streamer X einstellt: **Fader (Gain und Mix-Pegel), Effekte, eventuell Pads**. RØDE bietet die nötige „RØDECaster App“ nur für Windows und macOS an. Die Einstellungen bleiben laut Felix im Gerät gespeichert.
+Native Rust-App für Linux, die das RØDE Streamer X einstellt: **Gain, Mix-Pegel, Effekte, eventuell Pads**. Physische Fader hat das Gerät nicht. RØDE bietet die nötige „RØDECaster App“ nur für Windows und macOS an. Die Einstellungen bleiben laut Felix im Gerät gespeichert.
 
 Außerhalb des Umfangs: Firmware-Updates (Risiko, das Gerät unbrauchbar zu machen) und UNIFY/Multitrack.
 
 Name: `oxicaster` (Rust-Oxid + Caster), am 2026-12-23 frei auf crates.io und im AUR. Die README braucht den Hinweis „inoffiziell, nicht mit RØDE verbunden“; RØDE-Logo und „Rode“ im Namen bleiben draußen.
 
-## Offene Entscheidungen für Felix
+## Entscheidungen
 
-1. **Protokoll-Basis:** `openstentor-protocol` nutzen (Empfehlung: rund 800 Zeilen, kein I/O; nicht auf crates.io, also Git-Abhängigkeit mit festem Commit) oder selbst schreiben. Es ist MPL-2.0: Änderungen an dessen Dateien müssen bei Weitergabe offengelegt werden, der eigene Code nicht.
+Stand 2026-12-23:
 
-Entschieden am 2026-12-23:
-
+- Das Protokoll schreiben wir selbst, vorerst nur zum Lesen. Aus OpenStentor (MPL-2.0) kommt kein Code, nur Fakten; sein Decoder dient außerhalb des Repos als Gegenprobe.
+- Den Handshake hat Felix freigegeben, sonst keine Nachricht. Den ersten Dump startet er selbst.
+- Vorerst kein Schutz gegen Einfrieren: Hängt das Gerät nach dem Schließen, wird es aus- und eingesteckt. Der Kernel-Quirk bleibt die Alternative; `usbhid` ist hier fest im Kernel, er muss also als `usbhid.quirks=0x19f7:0x0038:0x400` in die Kernel-Zeile (Limine), nicht nach `modprobe.d`.
 - GUI-Toolkit ist `gpui`, dazu `gpui_remote` für die Headless-Prüfung.
 - Lizenz ist `MIT OR Apache-2.0`.
 
 ## Plan
+
+Die erste Etappe (Schritt 1 und eine nur lesende Oberfläche) steht als Spec in den GitHub-Issues. Sie zieht die Anzeige aus Schritt 4 vor.
 
 1. **`oxicaster dump`**: Session öffnen, Zustandsbaum lesen, als JSON ausgeben. Fertig, wenn zwei Dumps ohne Änderung am Gerät dieselbe Struktur haben und `CHANNEL`- und `INPUTSOURCE`-Knoten enthalten.
 2. **Abgleich mit der RØDECaster App**: Dump, einen Regler in der VM verstellen, erneut Dump, vergleichen. Fertig, wenn jede Eigenschaft, die Schritt 3 schreiben soll, am Streamer X mit Pfad, Typ, Bereich und Umrechnung belegt ist.

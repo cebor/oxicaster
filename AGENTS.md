@@ -1,10 +1,10 @@
 # oxicaster
 
-Native Linux app (Rust, GPUI) for the settings of the RØDE Streamer X: faders,
-effects, maybe pads. RØDE ships its RØDECaster App only for Windows and macOS.
+Native Linux app (Rust, GPUI) for the settings of the RØDE Streamer X: gain,
+mix levels, effects, maybe pads. RØDE ships its RØDECaster App only for Windows and macOS.
 Out of scope: firmware updates and UNIFY/multitrack.
 
-`HANDOFF.md` (German) holds the plan, the protocol notes, the open decisions
+`HANDOFF.md` (German) holds the plan, the protocol notes, the decisions
 and the sources with their pinned commits. Read it before any work on the
 device or the protocol. `CONTRIBUTING.md` is the process: checks, commits,
 changelog trailers.
@@ -17,7 +17,8 @@ The Streamer X is Felix's working device and must not be damaged or bricked.
 These rules outrank every task:
 
 - **No output report reaches the real device without Felix's approval** for
-  that kind of access. The handshake of a dump is an output report too.
+  that kind of access. Approved so far: the handshake, once Felix has made the
+  first dump himself. Nothing else.
 - **Never touch firmware.** Report 1 sends `N` (0x4E) and nothing else: `U`
   (0x55) starts a firmware flash, `M` (0x4D) update mode. The code has a fixed
   command for it, no function that takes a byte.
