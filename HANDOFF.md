@@ -1,6 +1,6 @@
 # Handoff: oxicaster
 
-Stand: 2026-12-23. `oxicaster dump` und die nur lesende App sind fertig. Die Dumps vom echten Gerät liegen lokal in `/dumps/`, ein bereinigter in `tests/fixtures/streamer-x.reports`. Bestätigt sind Gain (Mic, Headset, Wireless) und Mute. Schritt 2 ist für das Mic erledigt: Mix-Pegel aller Quellen und Effekte des Mic sind per USB-Mitschnitt der RØDECaster App belegt, und oxicaster zeigt sie an. Schritt 3 ist gebaut und gegen das simulierte Gerät geprüft (Issue #2); am echten Gerät ist Gruppe 1 bestanden: Alle 14 Mix-Pegel und die Kopplung (an USB 2) kamen am richtigen Knoten an, im Dump gab es keine andere Änderung, und nach dem Zurückstellen war er gleich dem Anfang. Gain ist zum Testen freigegeben, die Effekte sind noch gesperrt. Dass geschriebene Werte einen Stromausfall überstehen, nehmen wir an; Felix hat diese Prüfung gestrichen. Die Effekte von Headset und Wireless hat niemand bewegt; Felix und der Aufbau im Dump sprechen dafür, dass sie gleich funktionieren.
+Stand: 2026-12-23. `oxicaster dump` und die nur lesende App sind fertig. Die Dumps vom echten Gerät liegen lokal in `/dumps/`, ein bereinigter in `tests/fixtures/streamer-x.reports`. Bestätigt sind Gain (Mic, Headset, Wireless) und Mute. Schritt 2 ist für das Mic erledigt: Mix-Pegel aller Quellen und Effekte des Mic sind per USB-Mitschnitt der RØDECaster App belegt, und oxicaster zeigt sie an. Schritt 3 ist gebaut und gegen das simulierte Gerät geprüft (Issue #2); am echten Gerät ist Gruppe 1 bestanden: Alle 14 Mix-Pegel und die Kopplung (an USB 2) kamen am richtigen Knoten an, im Dump gab es keine andere Änderung, und nach dem Zurückstellen war er gleich dem Anfang. Gruppe 2 ist ebenso bestanden: Mic 54 → 53, Headset 15 → 14, Wireless 0 → -1 und zurück. Die Effekte sind noch gesperrt. Dass geschriebene Werte einen Stromausfall überstehen, nehmen wir an; Felix hat diese Prüfung gestrichen. Die Effekte von Headset und Wireless hat niemand bewegt; Felix und der Aufbau im Dump sprechen dafür, dass sie gleich funktionieren.
 
 ## Idee
 
@@ -149,7 +149,7 @@ Felix hat jeden Fader einzeln bewegt, die Kopplung vorher gelöst (Headset und W
   - Aus- und Einschalten stellt den alten Zustand also nicht wieder her. Vorher war der Typ 0 bei `inputType` 0; die App hat ihn nicht wieder gesetzt. Laut OpenStentor ist 1 Instrument und 3 Kondensator (Gain 25 passt), 0 dort Line-in mit `inputType` 2, was für den Streamer X nicht zum Dump passt.
 - Schalter „Processing“ ist `channelBypassProcessing`, umgekehrt: `true` heißt aus. Er ändert keine anderen Werte.
 - P48 ist `INPUTSOURCE.inputPower` (int): 1 an, 0 aus. Das Gerät ändert dabei sonst nichts. Legt 48 V auf den Eingang, braucht in oxicaster eine Rückfrage.
-- `+` und `-` am Level senden den Gain in Schritten von 1.
+- `+` und `-` am Level senden den Gain in Schritten von 1. Headset und Wireless nehmen ihn genauso an (von oxicaster geschrieben, im Dump gesehen).
 - Ohne Advanced zeigt die App nur die Regler Depth, Sparkle und Punch (`channelDepth`, `channelSparkle`, `channelPunch`, double 0 bis 1). Die App sendet nur diesen einen Wert; das Gerät rechnet daraus die echten Effektwerte aus und meldet sie. Aus den Endpunkten und dem Wert bei 0,6 abgeleitet:
 
 | Regler (0 bis 1) | Setzt |
