@@ -112,7 +112,9 @@ Felix hat jeden Fader einzeln bewegt, die Kopplung vorher gelöst (Headset und W
 - Die 120 `MIX`-Knoten (59–178) sind 12 Blöcke zu je 10, ein Block je Eingang; der erste im Block ist der Kopfhörer-Mix. Die Stream-Knoten stehen dagegen in der Reihenfolge der `CHANNEL`-Knoten. Beides zusammen ergibt: Eingang 8 ist HDMI und 9 ist USB 2, umgekehrt zu CasterManager.
 - Die Pegel-Knoten haben kein Merkmal, das die Quelle nennt; sie unterscheiden sich nur durch die Position.
 - Beim Verbinden schreibt die App von sich aus. Beobachtet: Kopfhörer-Pegel Mic sowie Stream-Pegel USB 1 und USB 2 von 0 auf 0,71, `channelAdvancedProcessing` an `CHANNEL` 37 auf `true`.
-- Effektschalter: Noise Gate des Mic ist `noiseGateOn` an `CHANNEL` mit `channelInputSource` 0.
+- Effektschalter des Mic, alle an `CHANNEL` mit `channelInputSource` 0: High-Pass `hpfOn`, De-Esser `deesserOn`, Noise Gate `noiseGateOn`, Compressor `compressorOn`, EQ `eqOn`, Aural Exciter (Ax) und Big Bottom (BB) gemeinsam `aphexOn`, Panorama `channelPanOn`. Jeder Klick sendet genau eine Nachricht.
+- Schaltet man in der App „Advanced“ ab, setzt sie laut Felix die Effekte zurück. Laut Dump unterscheiden sich die Effektwerte des Mic von Headset und Wireless nur bei Noise Gate, Advanced (`channelAdvancedProcessing`) und `channelBypassProcessing`.
+- Die App zeigt den Mic-Gain als „54dB“ an, also gleich dem Rohwert.
 
 ### Streamer X laut CasterManager (sonst unbestätigt)
 

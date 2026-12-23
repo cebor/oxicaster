@@ -349,10 +349,21 @@ fn a_dump_that_comes_late_is_still_shown() {
 #[test]
 fn only_confirmed_properties_show_a_value() {
     let (app, device, _scratch) = setup();
-    let _link = app.connect(&device, &small_tree());
+    let mut tree = small_tree();
+    tree.children.push(n(
+        "CHANNEL",
+        vec![
+            ("channelInputSource", V::Int(1)),
+            ("deesserOn", V::Bool(true)),
+        ],
+        vec![],
+    ));
+    let _link = app.connect(&device, &tree);
     app.shows("Gain 34 dB");
+    app.shows("Noise gate on");
+    app.shows("De-esser unavailable");
     app.shows_part("Not confirmed yet: Mix level, Noise gate");
-    app.hides("Noise gate on");
+    app.hides("De-esser on");
 }
 
 /// The redacted dump of a real Streamer X.

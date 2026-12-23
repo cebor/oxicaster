@@ -82,7 +82,12 @@ const fn gain(input: i32, confirmed: &'static str) -> Item {
 }
 
 /// Source: CasterManager c01b150, `state_manager.py`.
-const fn effect(input: i32, label: &'static str, property: &'static str) -> Item {
+const fn effect(
+    input: i32,
+    label: &'static str,
+    property: &'static str,
+    confirmed: Option<&'static str>,
+) -> Item {
     Item {
         label,
         place: Some(Place {
@@ -91,7 +96,7 @@ const fn effect(input: i32, label: &'static str, property: &'static str) -> Item
             property,
             unit: Unit::OnOff,
         }),
-        confirmed: None,
+        confirmed,
     }
 }
 
@@ -121,16 +126,20 @@ const MUTE: Item = Item {
     ),
 };
 
-const fn voice(input: i32, gain_confirmed: &'static str) -> [Item; 8] {
+const fn voice(
+    input: i32,
+    gain_confirmed: &'static str,
+    effects: Option<&'static str>,
+) -> [Item; 8] {
     [
         gain(input, gain_confirmed),
         MIX_LEVEL,
-        effect(input, "Noise gate", "noiseGateOn"),
-        effect(input, "Compressor", "compressorOn"),
-        effect(input, "De-esser", "deesserOn"),
-        effect(input, "Equalizer", "eqOn"),
-        effect(input, "High-pass filter", "hpfOn"),
-        effect(input, "Aphex", "aphexOn"),
+        effect(input, "Noise gate", "noiseGateOn", effects),
+        effect(input, "Compressor", "compressorOn", effects),
+        effect(input, "De-esser", "deesserOn", effects),
+        effect(input, "Equalizer", "eqOn", effects),
+        effect(input, "High-pass filter", "hpfOn", effects),
+        effect(input, "Aphex", "aphexOn", effects),
     ]
 }
 
@@ -138,6 +147,10 @@ const MICROPHONE: [Item; 9] = {
     let [gain, mix_level, gate, compressor, deesser, eq, hpf, aphex] = voice(
         0,
         "dumps of 2026-12-23: 54 -> 46 when Felix turned the microphone down",
+        Some(
+            "dumps of 2026-12-23 show them; USB recording of the same day: \
+             the RØDECaster App sets them when Felix switches the effects",
+        ),
     );
     [
         gain, MUTE, mix_level, gate, compressor, deesser, eq, hpf, aphex,
@@ -146,6 +159,7 @@ const MICROPHONE: [Item; 9] = {
 const HEADSET: [Item; 8] = voice(
     1,
     "dumps of 2026-12-23 show it; 15 -> 14 -> 15 live when Felix selected the headset and turned the gain",
+    None,
 );
 
 const WIRELESS: [Item; 2] = [
