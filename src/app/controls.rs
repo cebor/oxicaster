@@ -176,7 +176,7 @@ impl Oxicaster {
     pub(super) fn ask(&mut self, what: Asked, window: &mut Window, cx: &mut Context<Self>) {
         if self.resetting.is_none() {
             self.asking = Some(what);
-            window.focus(&self.hint_focus, cx);
+            window.focus(&self.dialog_focus, cx);
             cx.notify();
         }
     }

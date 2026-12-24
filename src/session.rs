@@ -16,10 +16,6 @@ use serde::ser::{Serialize, SerializeMap, Serializer};
 use crate::device::{Device, OpenError, Source, Writer, is_unplugged};
 use crate::state::{Message, Node};
 
-/// What to know about closing a session.
-pub const FREEZE_HINT: &str = "After oxicaster is closed, the Streamer X may stop reacting to its \
-     controls. If it does, unplug it and plug it in again.";
-
 /// The dump of a Pro II is about 140 KB (rodey bc3e70a).
 const MAX_MESSAGE: usize = 4 * 1024 * 1024;
 

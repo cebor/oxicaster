@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 
 use crate::app;
 use crate::device::Source;
-use crate::session::{FREEZE_HINT, Session};
+use crate::session::Session;
 use crate::sound::Feed;
 
 pub const USAGE: &str = "\
@@ -81,9 +81,7 @@ pub fn dump(source: &Source, raw: Option<&Path>) -> Result<(), String> {
         }
         e.to_string()
     })?;
-    let dump = session.dump();
-    eprintln!("{FREEZE_HINT}");
-    let dump = dump.map_err(|e| e.to_string())?;
+    let dump = session.dump().map_err(|e| e.to_string())?;
     let mut out = io::stdout().lock();
     serde_json::to_writer_pretty(&mut out, &dump)
         .map_err(io::Error::from)

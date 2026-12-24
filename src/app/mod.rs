@@ -206,8 +206,6 @@ pub struct Oxicaster {
     sound_failed: Option<String>,
     status: Status,
     link: Option<Link>,
-    /// Whether the device is open, also after a dump that failed.
-    is_reading: bool,
     device: Option<String>,
     tree: Option<Node>,
     /// Messages that could not be read or did not fit the tree.
@@ -224,7 +222,7 @@ pub struct Oxicaster {
     selected: Path,
     /// The window itself: holds the focus when no control does, so that keys work.
     focus: FocusHandle,
-    hint_focus: FocusHandle,
+    dialog_focus: FocusHandle,
     search: String,
     search_focus: FocusHandle,
     /// Properties that changed in the last moments.
@@ -235,16 +233,10 @@ pub struct Oxicaster {
     /// Properties that stay out of the list of changes, besides the meters.
     hidden: HashSet<String>,
     show_hidden: bool,
-    closing: bool,
 }
 
 impl Oxicaster {
     fn new(options: Options, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let this = cx.weak_entity();
-        window.on_window_should_close(cx, move |window, cx| {
-            this.update(cx, |this, cx| this.may_close(window, cx))
-                .unwrap_or(true)
-        });
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
         cx.observe_button_layout_changed(window, |_, _, cx| cx.notify())
@@ -272,7 +264,6 @@ impl Oxicaster {
             sound_failed: None,
             status: Status::Disconnected,
             link: None,
-            is_reading: false,
             device: None,
             tree: None,
             lost: 0,
@@ -285,7 +276,7 @@ impl Oxicaster {
             expanded: HashSet::from([Path::new()]),
             selected: Path::new(),
             focus,
-            hint_focus: cx.focus_handle(),
+            dialog_focus: cx.focus_handle(),
             search: String::new(),
             search_focus: cx.focus_handle().tab_stop(true),
             marked: HashMap::new(),
@@ -294,27 +285,7 @@ impl Oxicaster {
             next_recent: 0,
             hidden: HashSet::new(),
             show_hidden: false,
-            closing: false,
         }
-    }
-
-    /// Closing ends the session, so the first attempt only shows the hint.
-    fn may_close(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        let is_open = self.is_reading || matches!(self.status, Status::Connecting);
-        if self.closing || !is_open {
-            return true;
-        }
-        self.closing = true;
-        self.asking = None;
-        window.focus(&self.hint_focus, cx);
-        cx.notify();
-        false
-    }
-
-    fn keep_open(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.closing = false;
-        window.focus(&self.focus, cx);
-        cx.notify();
     }
 
     fn can_connect(&self) -> bool {
@@ -334,7 +305,6 @@ impl Oxicaster {
             return;
         }
         self.status = Status::Connecting;
-        self.closing = false;
         self.access = Access::default();
         self.write_failed = None;
         self.backup_failed = None;
@@ -440,10 +410,7 @@ impl Oxicaster {
     fn take(&mut self, update: Update) {
         let is_connected = matches!(self.status, Status::Connected);
         match update {
-            Update::Opened(access) => {
-                self.is_reading = true;
-                self.access = access;
-            }
+            Update::Opened(access) => self.access = access,
             Update::Dump {
                 dump,
                 backup_failed,
@@ -463,7 +430,6 @@ impl Oxicaster {
             }
             Update::WriteFailed(why) => self.write_failed = Some(why),
             Update::Ended(why) => {
-                self.is_reading = false;
                 self.status = Status::Failed(why.to_string());
                 self.marked.clear();
             }

@@ -58,9 +58,9 @@ Fixed decisions:
   as long as the session is open. The start of the dump is lost when reading
   begins late.
 - Refuse a device in multitrack mode, with the reason.
-- When the app closes, tell the user that the device may freeze and that
-  unplugging it helps. There is no other protection against a freeze
-  ([3.6](#36-freeze)).
+- Keep the device open after oxicaster has ended, until it is unplugged, so that
+  it does not freeze ([3.6](#36-freeze)). A process of its own does this; it sends
+  and reads nothing.
 - `oxicaster dump` prints the state tree as JSON. Two dumps without a change in
   between have the same structure, and properties keep the order of the device.
 
@@ -220,6 +220,18 @@ The device may freeze when reports stay unread, even after the handle is closed
 (reported: CasterManager). After our first dump the audio went on and the controls
 still worked.
 
+Confirmed on Felix's Streamer X on 2026-12-24: after the app was closed, pressing
+mute turned the button red, then the controls no longer reacted; the audio went
+on. With a second process reading the hidraw device (`cat`), it did not freeze.
+
+Linux stops fetching reports when the last handle of a hidraw device is closed.
+While one is open, it goes on and drops what does not fit into the queue of that
+handle, so holding the device open is enough (kernel sources: `usbhid_close`,
+`hidraw_report_event`). oxicaster starts `oxicaster hold` for this with each
+plug of the device; a lock on the hidraw device keeps it at one. Tested on Felix's
+Streamer X on 2026-12-24: with it, the controls keep working after the app is
+closed. Not tested: after sleep, after logging out, and from Flatpak and AppImage.
+
 Seen once, on 2026-12-24 after the computer woke from sleep, which reset the
 device on USB: it did not answer the handshake, and its controls no longer
 reacted. After plugging in only USB again, `19f7:0051` came back but `19f7:0038`
@@ -230,7 +242,7 @@ A session that ends before its dump is read to the end leaves the rest in the
 device. The next one gets that rest first and fails, until everything was read.
 Two sessions at the same time caused it; never open two.
 
-If the hint at closing turns out not to be enough, the alternative is the kernel
+Where the holding process is not enough, the alternative is the kernel
 quirk `HID_QUIRK_ALWAYS_POLL`. Where `usbhid` is built into the kernel, as on
 Felix's computer, it goes to the kernel command line as
 `usbhid.quirks=0x19f7:0x0038:0x400`, not to `modprobe.d`.

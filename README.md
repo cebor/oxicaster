@@ -195,9 +195,10 @@ device. No one can promise you anything here, but these rules are built in:
 <details>
 <summary><b>The Streamer X no longer reacts to its own controls after I closed the app</b></summary>
 
-Unplug it and plug it in again. The device waits until its messages are read, and
-after oxicaster is closed nobody reads them. Your settings stay. The app reminds
-you of this when you close it.
+Unplug it and plug it in again. Your settings stay. The device waits until its
+messages are fetched, so a small process, `oxicaster hold`, stays behind when you
+close the app and keeps the device open until you unplug it. Do not end that
+process while the device is plugged in.
 </details>
 
 <details>

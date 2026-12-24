@@ -7,12 +7,11 @@ use gpui::{
 };
 
 use super::mixer::Sizes;
-use super::parts::{BODY, FONT, SMALL, TITLE, button, panel, primary_button, scroll, tab};
+use super::parts::{BODY, FONT, TITLE, button, panel, primary_button, scroll, tab};
 use super::{
     Cancel, ChooseHeadset, ChooseMicrophone, ChooseWireless, FocusNext, FocusPrevious, Oxicaster,
     Page, Status, frame, theme,
 };
-use crate::session::FREEZE_HINT;
 use crate::settings::{self, Group, Source};
 use crate::state::Node;
 
@@ -210,13 +209,7 @@ impl Oxicaster {
                 .when(self.can_connect(), |page| {
                     page.child(text!("Plug it in over USB, then press Connect."))
                         .child(self.connect_button(cx))
-                })
-                .child(
-                    div()
-                        .text_size(SMALL)
-                        .text_color(theme::text_muted())
-                        .child(text!(FREEZE_HINT)),
-                ),
+                }),
         )
     }
 
@@ -246,7 +239,7 @@ impl Oxicaster {
         cx: &mut Context<Self>,
     ) -> Div {
         frame::round(div(), window)
-            .track_focus(&self.hint_focus)
+            .track_focus(&self.dialog_focus)
             .absolute()
             .inset_0()
             .occlude()
@@ -274,17 +267,6 @@ impl Oxicaster {
             )
     }
 
-    fn close_hint(&self, window: &Window, cx: &mut Context<Self>) -> Div {
-        self.dialog(
-            FREEZE_HINT.to_owned(),
-            button("stay", "Keep open")
-                .on_click(cx.listener(|this, _, window, cx| this.dismiss(window, cx))),
-            primary_button("close", "Close").on_click(|_, window, _| window.remove_window()),
-            window,
-            cx,
-        )
-    }
-
     fn question(&self, window: &Window, cx: &mut Context<Self>) -> Option<Div> {
         let question = self.open_question()?;
         Some(
@@ -302,11 +284,7 @@ impl Oxicaster {
 
     /// Closes the open dialog without doing what it asks.
     fn dismiss(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.closing {
-            self.keep_open(window, cx);
-        } else {
-            self.answer(false, window, cx);
-        }
+        self.answer(false, window, cx);
     }
 }
 
@@ -318,7 +296,7 @@ impl Render for Oxicaster {
             (Some(tree), Page::Mixer) => self.console(tree, window, cx).into_any_element(),
             (Some(_), Page::Device) => self.inspector(cx).into_any_element(),
         };
-        let has_dialog = self.closing || self.asking.is_some();
+        let has_dialog = self.asking.is_some();
         let content = div()
             .id("oxicaster")
             .track_focus(&self.focus)
@@ -337,7 +315,7 @@ impl Render for Oxicaster {
             .on_action(cx.listener(|this, _: &Cancel, window, cx| {
                 if this.drag.is_some() {
                     this.cancel_drag(cx);
-                } else if this.closing || this.asking.is_some() {
+                } else if this.asking.is_some() {
                     this.dismiss(window, cx);
                 } else {
                     cx.propagate();
@@ -360,8 +338,7 @@ impl Render for Oxicaster {
             .children(self.notices())
             .child(page)
             .child(Self::drag_listener(cx))
-            .children(self.question(window, cx))
-            .when(self.closing, |root| root.child(self.close_hint(window, cx)));
+            .children(self.question(window, cx));
         frame::around(content, window)
     }
 }

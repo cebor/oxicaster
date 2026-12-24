@@ -2,8 +2,12 @@
 
 mod support;
 
+use std::io::{Read, Write};
+use std::os::fd::OwnedFd;
+use std::os::unix::net::UnixStream;
 use std::path::Path;
 use std::process::{Child, Output, Stdio};
+use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 use support::*;
@@ -44,7 +48,6 @@ fn prints_the_state_tree_and_sends_only_the_handshake() {
     let (output, received) = dump(|link| link.answer(&small_tree()));
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(output.status.success(), "{stderr}");
-    assert!(stderr.contains("unplug"), "says how to end a freeze");
     assert_eq!(received, b"");
     let printed: Value = serde_json::from_slice(&output.stdout).unwrap();
     assert_eq!(
@@ -242,6 +245,35 @@ fn a_dump_that_cannot_open_the_device_leaves_no_recording() {
 fn the_real_device_can_be_switched_off() {
     let output = oxicaster().arg("dump").output().unwrap();
     assert!(failure(&output).contains("OXICASTER_NO_USB"));
+}
+
+/// The process that keeps the device open after oxicaster has ended.
+#[test]
+fn the_holder_leaves_the_reports_alone_and_ends_with_the_device() {
+    let (mut device, held) = UnixStream::pair().unwrap();
+    let mut session = held.try_clone().unwrap();
+    let mut holder = oxicaster()
+        .arg("hold")
+        .stdin(OwnedFd::from(held))
+        .spawn()
+        .unwrap();
+    device.write_all(b"report").unwrap();
+    std::thread::sleep(Duration::from_millis(300));
+    assert!(holder.try_wait().unwrap().is_none(), "ended too early");
+    let mut report = [0; 6];
+    session.read_exact(&mut report).unwrap();
+    assert_eq!(&report, b"report");
+
+    drop(device);
+    let begun = Instant::now();
+    while holder.try_wait().unwrap().is_none() {
+        if begun.elapsed() > WAIT {
+            holder.kill().unwrap();
+            panic!("still there without the device");
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert!(holder.wait().unwrap().success());
 }
 
 #[test]

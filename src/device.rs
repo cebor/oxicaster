@@ -12,7 +12,10 @@ use std::io::{self, Read, Write};
 use std::os::fd::AsFd;
 use std::os::unix::fs::FileTypeExt;
 use std::os::unix::net::UnixStream;
+use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::thread;
 use std::time::{Duration, Instant};
 
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
@@ -331,8 +334,51 @@ fn open_usb() -> Result<(File, bool), OpenError> {
     if find()? != found {
         return Err(OpenError::Replaced);
     }
+    keep_open(&file).map_err(OpenError::Io)?;
     let is_known_release = release(&found.plug).as_deref() == Some(KNOWN_RELEASE);
     Ok((file, is_known_release))
+}
+
+/// The command of the process that `keep_open` starts. Not for users.
+pub const HOLD: &str = "hold";
+
+/// Keeps the device open after oxicaster has ended, however it ends, until the
+/// device is unplugged. The kernel fetches the reports of a device only while it
+/// is open, and the Streamer X freezes when nobody fetches them (`SPEC.md` 3.6).
+fn keep_open(device: &File) -> io::Result<()> {
+    // The process shares the lock, so an earlier one still holds it.
+    match device.try_lock() {
+        Ok(()) => {}
+        Err(fs::TryLockError::WouldBlock) => return Ok(()),
+        Err(fs::TryLockError::Error(e)) => return Err(e),
+    }
+    // This path works even after an update has replaced the program.
+    let mut holder = Command::new("/proc/self/exe")
+        .arg0("oxicaster")
+        .arg(HOLD)
+        .stdin(device.try_clone()?)
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .current_dir("/")
+        // Ctrl-C in a terminal is not for it.
+        .process_group(0)
+        .spawn()?;
+    thread::spawn(move || holder.wait());
+    Ok(())
+}
+
+/// Waits until the device at the standard input is gone. Reads nothing: it would
+/// take the reports away from the session, and the kernel drops what is too much.
+pub fn hold() -> io::Result<()> {
+    let device = io::stdin();
+    loop {
+        // Without any flag, only the end of the device counts.
+        match poll(&mut [PollFd::new(&device, PollFlags::empty())], None) {
+            Ok(_) => return Ok(()),
+            Err(rustix::io::Errno::INTR) => {}
+            Err(e) => return Err(e.into()),
+        }
+    }
 }
 
 fn open_simulated(path: &Path) -> io::Result<Link> {

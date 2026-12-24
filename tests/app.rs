@@ -13,7 +13,6 @@ use support::*;
 fn starts_without_touching_the_device() {
     let (app, device, _scratch) = setup();
     app.shows("Disconnected");
-    app.shows_part("may stop reacting");
     app.ctl(&["wait-idle"]);
     assert!(device.is_untouched());
 }
@@ -225,13 +224,6 @@ fn a_broken_dump_is_reported_and_the_device_still_read() {
     link.send(&[2, 0]);
     app.shows_part("The dump is incomplete");
     assert!(link.is_read());
-
-    // The device is still open, so closing warns.
-    let quit = app.press_close();
-    app.shows("Keep open");
-    app.tap("#stay");
-    app.loses("Keep open");
-    drop(quit);
 
     // Connecting again opens a new session and then ends the old one.
     let mut again = app.connect(&device, &small_tree());
@@ -591,37 +583,14 @@ fn settings_show_that_they_are_missing() {
 }
 
 #[test]
-fn closing_a_session_shows_the_hint_first() {
+fn the_close_button_closes_the_window_at_once() {
     let (mut app, device, _scratch) = setup();
     let link = app.connect(&device, &small_tree());
-    let quit = app.press_close();
-    app.shows("Keep open");
-    app.ctl(&["key", "esc"]);
-    app.loses("Keep open");
-    app.shows("Connected");
-    // Not closed by itself: `quit` has to end the app by force.
-    let reply = quit.wait_with_output().unwrap();
-    assert_eq!(String::from_utf8_lossy(&reply.stdout).trim(), "ok forced");
-    let _ = app.host.wait();
-    assert_eq!(link.received_after_handshake(), b"");
-}
-
-#[test]
-fn the_close_button_closes_the_window_after_the_hint() {
-    let (mut app, device, _scratch) = setup();
-    let link = app.connect(&device, &small_tree());
-    app.tap("#window-close");
-    app.tap_when_shown("#stay");
-    app.loses("Keep open");
-    app.shows("Connected");
-    app.tap("#window-close");
-    app.ctl(&["wait-for", "#close"]);
     // The app may be gone before it answers.
-    let _ = app.try_ctl(&["tap", "#close"]);
+    let _ = app.try_ctl(&["tap", "#window-close"]);
     assert!(app.host.wait().unwrap().success());
     assert_eq!(link.received_after_handshake(), b"");
 
-    // Without a session there is nothing to warn of.
     let (mut app, _device, _scratch) = setup();
     app.shows("Disconnected");
     let _ = app.try_ctl(&["tap", "#window-close"]);
@@ -657,15 +626,7 @@ fn nothing_but_the_handshake_is_sent_whatever_is_pressed() {
     app.ctl(&["key", "enter"]);
     app.ctl(&["key", "tab"]);
     app.ctl(&["key", "enter"]);
-    let quit = app.press_close();
-    app.tap_when_shown("#stay");
-    app.loses("Keep open");
-    drop(quit);
-    let quit = app.press_close();
-    app.ctl(&["wait-for", "#close"]);
-    // The app may be gone before it answers.
-    let _ = app.try_ctl(&["tap", "#close"]);
-    let reply = quit.wait_with_output().unwrap();
+    let reply = app.press_close().wait_with_output().unwrap();
     assert_eq!(String::from_utf8_lossy(&reply.stdout).trim(), "ok");
     let _ = app.host.wait();
     assert_eq!(link.received_after_handshake(), b"");

@@ -197,15 +197,11 @@ impl Oxicaster {
                     .rounded_full()
                     .hover(|s| s.bg(theme::raised_hover()))
                     .active(|s| s.bg(theme::raised_pressed()))
-                    .on_click(cx.listener(move |this, _, window, cx| match button {
+                    .on_click(move |_, window, _| match button {
                         WindowButton::Minimize => window.minimize_window(),
                         WindowButton::Maximize => window.zoom_window(),
-                        WindowButton::Close => {
-                            if this.may_close(window, cx) {
-                                window.remove_window();
-                            }
-                        }
-                    }))
+                        WindowButton::Close => window.remove_window(),
+                    })
                     .child(icon(picture, theme::text()).size(px(16.0)))
             })
             .collect();

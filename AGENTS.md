@@ -35,7 +35,8 @@ These rules outrank every task:
   layout of the tree, and writes them only on the known release
   (`docs/adr/0001-write-mix-levels-by-position.md`).
 - **Read at once and without pause** while the device is open. It may freeze
-  when reports stay unread, even after the handle is closed.
+  when reports stay unread, even after the handle is closed. That is why
+  `oxicaster hold` outlives the app: never end it while the device is plugged in.
 - **Evidence before writes.** Most protocol knowledge comes from the Pro II
   and Duo. A property counts as known for the Streamer X only when a dump of
   this device shows its path, type, range and conversion. State the source of
@@ -123,10 +124,9 @@ EOF
 ```
 
 Every visible string is `text!(..)` or `said(..)`, clickables have an id and a
-role; otherwise the accessibility tree does not show them. While connected, `quit`
-takes 5 seconds: the close hint holds the window open first. The headless window
-has its frame too: add 24 px to the size the content shall have. Controls in the
-title bar need `occlude()`, or pressing them also moves the window.
+role; otherwise the accessibility tree does not show them. The headless window has
+its frame too: add 24 px to the size the content shall have. Controls in the title
+bar need `occlude()`, or pressing them also moves the window.
 
 ## Agent skills
 

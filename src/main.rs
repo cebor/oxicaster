@@ -13,6 +13,15 @@ use std::process::ExitCode;
 use cli::Command;
 
 fn main() -> ExitCode {
+    if std::env::args_os()
+        .nth(1)
+        .is_some_and(|arg| arg == device::HOLD)
+    {
+        return match device::hold() {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(_) => ExitCode::FAILURE,
+        };
+    }
     // `ctl` talks to a running headless app and never starts one.
     #[cfg(feature = "remote")]
     if std::env::args_os().nth(1).is_some_and(|arg| arg == "ctl") {
