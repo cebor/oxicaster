@@ -232,6 +232,14 @@ plug of the device; a lock on the hidraw device keeps it at one. Tested on Felix
 Streamer X on 2026-12-24: with it, the controls keep working after the app is
 closed. Not tested: after sleep, after logging out, and from Flatpak and AppImage.
 
+**There is no message that ends a session**, at least none that the RØDECaster App
+sends. Recorded on 2026-12-24 with firmware 1.2.1: closing the app, and leaving the
+device in the app and then closing it, sent nothing to the control interface. Only
+the audio stream of the app ended. With the app closed, the device went on
+reporting every press of mute (`mutePressed`, `emergencyMuteActive`), and it did
+not freeze, because Windows fetches the reports itself: it begins before the app
+starts and goes on after it is closed. `oxicaster hold` does the same on Linux.
+
 Seen once, on 2026-12-24 after the computer woke from sleep, which reset the
 device on USB: it did not answer the handshake, and its controls no longer
 reacted. After plugging in only USB again, `19f7:0051` came back but `19f7:0038`
