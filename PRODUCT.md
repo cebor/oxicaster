@@ -42,7 +42,7 @@ The window stands next to a game, a call or a streaming program, often in a dim 
 
 ## Evidence on Hand
 
-- `HANDOFF.md`: what was confirmed on the device, with dates.
+- `SPEC.md`: what was confirmed on the device, and how.
 - `tests/fixtures/streamer-x.reports`: a redacted dump of a real device.
 
 ## Product Principles

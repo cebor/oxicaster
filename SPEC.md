@@ -1,0 +1,454 @@
+# oxicaster specification
+
+What oxicaster does, the protocol it speaks, and the evidence for both. As of
+2026-12-23, version 0.1.0, Streamer X with firmware 1.2.1.
+
+|Related|Contents|
+|---|---|
+|[GLOSSARY.md](GLOSSARY.md)|the terms used here|
+|[AGENTS.md](AGENTS.md#device-safety)|rules for anyone who works with the real device|
+|[PRODUCT.md](PRODUCT.md), [DESIGN.md](DESIGN.md)|purpose and look|
+|[docs/adr/](docs/adr/)|decisions with their alternatives|
+
+**Evidence.** Unless marked, a statement about the device is confirmed on Felix's
+Streamer X, by a dump, by the USB recording of the RØDECaster App or by a test
+with oxicaster, all of 2026-12-23. Other statements carry a mark:
+
+- **Reported**: from another project, mostly about a RØDECaster Pro II or Duo.
+  The project is named; its commit is under [Sources](#sources).
+- **Assumed**: a conclusion nobody has tested.
+
+## 1. Scope
+
+A native Linux app for the settings of the RØDE Streamer X. The device has no
+physical faders, and RØDE makes the RØDECaster App only for Windows and macOS.
+
+|Setting|Shown|Changed|
+|---|---|---|
+|Gain of Microphone, Headset, Wireless|yes|yes|
+|Mix levels of all seven sources, and their link|yes|yes|
+|Effects of Microphone, Headset, Wireless, with Advanced, Processing, Depth, Sparkle, Punch|yes|yes|
+|Selected microphone|yes|yes|
+|Mute|yes|no|
+|Phantom power, instrument input|only in the state tree|no|
+|Pads|only in the state tree|not yet; loading sounds comes last|
+
+Out of scope: firmware updates (they can brick the device) and UNIFY/multitrack.
+
+Fixed decisions:
+
+- The protocol code is our own. OpenStentor (MPL-2.0) gives facts, not code; its
+  decoder serves as a cross-check outside the repository.
+- The toolkit is `gpui`, with `gpui_remote` for headless checks.
+- The license is `MIT OR Apache-2.0`.
+- The app is unofficial and says so. No RØDE logo, no "Rode" in the name.
+- The app ID is `io.github.cebor.oxicaster`.
+- Releases are for x86_64 as deb, Flatpak, AppImage and tar.gz, signed with our
+  own GPG key and attested by GitHub. A version tag publishes at once
+  ([CONTRIBUTING.md](CONTRIBUTING.md#releases)).
+
+## 2. Requirements
+
+### 2.1 Session
+
+- Find the control interface by vendor, product, interface number and report
+  descriptor. The number of the hidraw device changes. Send nothing to an
+  interface with another descriptor.
+- Send the two messages of the handshake, then read at once and without pause for
+  as long as the session is open. The start of the dump is lost when reading
+  begins late.
+- Refuse a device in multitrack mode, with the reason.
+- When the app closes, tell the user that the device may freeze and that
+  unplugging it helps. There is no other protection against a freeze
+  ([3.6](#36-freeze)).
+- `oxicaster dump` prints the state tree as JSON. Two dumps without a change in
+  between have the same structure, and properties keep the order of the device.
+
+### 2.2 Writing
+
+- **Report 1 sends `N` (0x4E) and nothing else.** It is a constant; no function
+  takes the byte.
+- **Only the allowlist** (`changeable` in `src/settings.rs`) can be written. No
+  function takes a path, a property name or bytes from outside, and no command
+  writes a setting. "Property changed" is the only kind of change that can be
+  encoded.
+- **Only what is there.** The node must have the property in the current state
+  tree, in the expected type and range. The new value has the same type and stays
+  within the range. Otherwise the control is locked.
+- **Nodes are found at run time** by name plus `inputId` or
+  `channelInputSource`. The mix levels have no such id: they are found by
+  position, only when the tree has the known layout, and written only on
+  `bcdDevice` 0x0121
+  ([ADR 0001](docs/adr/0001-write-mix-levels-by-position.md)).
+- **Only approved groups** (`APPROVED` in `src/device.rs`) reach the real device:
+  mix levels, gain, effects, selection.
+- **A backup first.** Each connect saves the dump to `oxicaster/` in the state
+  directory of the user, readable only by the user. The last ten stay. Without a
+  backup, nothing can be changed.
+- A report is sent whole or counts as failed. Nothing is sent again.
+- After a failed write, or a message that cannot be read or does not fit the
+  tree, all controls are locked until the user connects again.
+
+### 2.3 Controls
+
+- A drag starts from the current value and sends the newest value at most every
+  20 ms, the last one always. A click on the track and the mouse wheel change
+  nothing. Escape during a drag brings back the exact value from before.
+- An arrow key moves by one step: 1 dB for the gain, 6 dB/oct for the slope of the
+  high-pass filter, 0.01 of the raw value for everything else.
+- Moving a linked mix level writes both levels to the same value. Linking writes
+  only the link, and asks first when the levels differ.
+- Single effect values and effect switches can be changed only while Advanced is
+  on, Depth, Sparkle and Punch only while it is off. The RØDECaster App offers
+  them the same way.
+- Turning Advanced off and "Reset effects" ask first, because the user's own
+  values are lost.
+- Choosing a microphone in the app selects it on the device, and the app follows
+  when it is selected there.
+- A change made on the device moves the control in the app, except while the user
+  holds it.
+- Mix levels are shown in percent: the known dB table was measured on a Pro II
+  (OpenStentor, `values.md`, 4.1).
+
+### 2.4 Live displays
+
+The device reports no levels ([4.8](#48-no-levels)), so the displays use the
+stream mix from USB audio: the PipeWire source of 19f7:0038, stereo, 48 kHz, after
+effects and mix levels. What compressor, gate and de-esser take away is computed
+and labeled as an estimate. No sound is saved or sent anywhere.
+
+## 3. Device and protocol
+
+RØDE publishes no specification that we found. Everything here comes from reverse
+engineering.
+
+### 3.1 USB
+
+|USB ID|Contents|
+|---|---|
+|`19f7:0038`|audio, mass storage (interface 5), **control: HID interface 6**, keyboard HID (interface 7)|
+|`19f7:0051`|video and HDMI audio, own HID (interface 7, purpose unknown)|
+|`19f7:0055`|the device in multitrack mode, instead of `0038` (reported: CasterManager)|
+
+- Interface 6 has the usage page `0xFF00`. Reports 1 (out) and 2 (in) have 63
+  bytes, reports 3 (out) and 4 (in) have 255, each without the id.
+- `bcdDevice` is `0x0121`, taken to be firmware 1.2.1 (assumed).
+- `/dev/hidraw*` belongs to root. `packaging/70-oxicaster.rules` gives access to
+  the user at the desk.
+
+### 3.2 Session
+
+The device keeps a JUCE `ValueTree` and syncs it with messages of
+`ValueTreeSynchroniser`.
+
+1. Send `N` on report 1. A Pro II answers with its name on report 2 (reported:
+   OpenStentor); our Streamer X never sent report 2, in no dump and not to the
+   RØDECaster App.
+2. Send the message `AD 10 A7 B0` on report 3.
+3. The device sends the whole state tree on report 4, then every change.
+
+The RØDECaster App opens its session with the same two messages.
+
+> [!CAUTION]
+> Other bytes on report 1 are dangerous: `U` (0x55) starts a firmware flash, `M`
+> (0x4D) the update mode (reported: rodey).
+
+### 3.3 Messages
+
+A message is a little-endian `u32` length, then the content, cut into chunks of
+255 bytes. It starts with a new report, and the last report is padded.
+
+Seen from the Streamer X: kinds 1 and 2, and values of size above 0 with the types
+1 to 6 and 8. The rest of this section is reported by OpenStentor and rodey.
+
+The content starts with its kind:
+
+|Kind|Meaning|After the path|
+|---|---|---|
+|1|property changed|name, value|
+|2|whole state tree|(no path) the root node|
+|3|child added|index, node|
+|4|child removed|index|
+|5|child moved|from, to|
+|6|property removed|name|
+
+- **Number**: one byte with the count of bytes that follow, then these bytes,
+  little-endian.
+- **Path**: its length, then the child index at each level from the root, all as
+  numbers. `01 01 01 01 1C` is "property changed" (`01`), path of length 1
+  (`01 01`), index 28 (`01 1C`). The "object ids" of rodey are such indices.
+- **Text**: UTF-8, ended by a zero byte.
+- **Node**: name, number of properties, each with name and value, number of
+  children, each a node.
+- **Value**: size in bytes as a number, a type byte, the content. Size 0 is void.
+
+|Type|Value|Content|
+|---|---|---|
+|1|int|`i32`|
+|2, 3|bool|true, false; no content|
+|4|double|`f64`|
+|5|string|text|
+|6|int64|`i64`|
+|7|array|count, then values|
+|8|binary|bytes|
+|9|undefined|none|
+
+### 3.4 Changes from a client
+
+- Each change is one "property changed" message on report 3.
+- **The device does not confirm it.** It reports only other values it changes as a
+  consequence. A fresh dump shows whether a write arrived.
+- A report from the device does not prove a change: before another input is
+  selected, it sends the gain once more with the same value.
+- Written values survive a loss of power (assumed; Felix dropped this test).
+- Writing blindly left permanent bogus properties on a Pro II (reported).
+
+### 3.5 State tree
+
+359 nodes, 222 of them directly below the root, with the same structure in every
+dump. The tree contains the serial number and maybe network data.
+
+### 3.6 Freeze
+
+The device may freeze when reports stay unread, even after the handle is closed
+(reported: CasterManager). After our first dump the audio went on and the controls
+still worked.
+
+If the hint at closing turns out not to be enough, the alternative is the kernel
+quirk `HID_QUIRK_ALWAYS_POLL`. Where `usbhid` is built into the kernel, as on
+Felix's computer, it goes to the kernel command line as
+`usbhid.quirks=0x19f7:0x0038:0x400`, not to `modprobe.d`.
+
+## 4. Settings in the state tree
+
+Indices are those of the known layout. They are for cross-checks; the code never
+starts from them.
+
+### 4.1 Sources
+
+|Source|Input|Gain (dB)|`STREAMERXSTREAMMIX`|`MIX`|`inputColour`|
+|---|---|---|---|---|---|
+|Microphone|0|0 to 76|179|59|`d43580`|
+|Headset|1|0 to 40|180|69|`59dd20`|
+|Wireless|2|-24 to 12|181|79|`00c0e0`|
+|Pads|11|none|182|169|`dd1919`|
+|USB 1|7|none|183|129|`ff7a00`|
+|HDMI|8|none|184|139|`00b800`|
+|USB 2|9|none|185|149|`7000ff`|
+
+- "Input" is `inputId` of `INPUTSOURCE` and `channelInputSource` of `CHANNEL`. The
+  rows are in the order of the `CHANNEL` nodes.
+- `inputColour` of `INPUTSOURCE` is ARGB as text; the table has the RGB part.
+- CasterManager has HDMI and USB 2 the other way round, and other nodes for the
+  mix levels. Both are refuted. Independent of the order of the faders: the
+  RØDECaster App showed HDMI linked and USB 2 not, and the dump before had
+  `mixLink` `true` at 139 and `false` at 149.
+
+### 4.2 Gain and selection
+
+- **Gain**: `INPUTSOURCE.inputMicrophoneGain`, int, the value in dB. For Wireless,
+  dB is assumed. The ranges were found by turning the dial to both ends. The
+  RØDECaster App sends steps of 1.
+- **Selected microphone**: `SYSTEM.systemChannelSelected`, int, 0, 1 or 2. The dial
+  on the device sets the gain of this input. Writing it changes nothing else.
+
+### 4.3 Mix levels
+
+- **Stream mix**: `STREAMERXSTREAMMIX.streammixmixLevel`, double from 0 to 1,
+  rounded to single precision, in steps of 0.01.
+- **Headphone mix**: `MIX.mixLevelWithAnchor`, a text such as `0.71|-1`: the level
+  from 0 to 1, then an anchor. Its meaning is open and it was always -1; oxicaster
+  keeps it as it is.
+- **Link**: `MIX.mixLink`, bool, in the node of the headphone mix. The device does
+  not move the other level itself; the client writes both.
+- The RØDECaster App marks about 0.71 on its faders. On a Pro II, 0.709 is 0 dB
+  (reported: OpenStentor, `values.md`).
+- **Layout**: the 120 `MIX` nodes (59 to 178) are 12 blocks of 10, one block per
+  input in the order of `inputId`. The first of a block is the headphone mix. The
+  12 `STREAMERXSTREAMMIX` nodes are in the order of the `CHANNEL` nodes. Nothing in
+  these nodes names the source.
+
+### 4.4 Mute
+
+- The mute button sets `EMERGENCYMUTE.emergencyMuteActive` (bool). Only the
+  microphone goes silent.
+- The device then reports `mutePressed` false → false at the `SOLOMUTEBUTTON`
+  nodes 93, 94 and 95 below `PHYSICALINTERFACE`.
+- The button leaves `CHANNEL.channelOutputMute` alone. Its meaning is disputed:
+  `true` is "sound on" for rodey, while CasterManager writes `true` to mute.
+
+### 4.5 Effects
+
+All in the `CHANNEL` node of the source: 28 Microphone, 29 Headset, 30 Wireless.
+The three have the same effects.
+
+**Switches** (bool): high-pass filter `hpfOn`, de-esser `deesserOn`, noise gate
+`noiseGateOn`, compressor `compressorOn`, equalizer `eqOn`, Aural Exciter and Big
+Bottom together `aphexOn`, panning `channelPanOn`. Processing is
+`channelBypassProcessing`, inverted: `true` is off. It changes no other value.
+
+**Values** are doubles, raw `x` from 0 to 1, sent in single precision. Conversions:
+
+- linear: `min + (max - min)·x`
+- square: `min + (max - min)·x²`
+- logarithmic: `min·(max/min)^x`
+
+Both ends and a value in between were read in the RØDECaster App, unless noted.
+
+|Property|Range|Conversion|
+|---|---|---|
+|`hpfFrequency`|20 to 200 Hz|square|
+|`hpfSlope`|6 to 24 dB/oct|linear, steps of 6 (1/3 is 12)|
+|`noiseGateThreshold`, `compressorThreshold`, `deesserThreshold`|-60 to 0 dB|linear|
+|`noiseGateAttack`|0.1 to 1000 ms|logarithmic|
+|`noiseGateHold`|50 to 2000 ms|logarithmic (reported: OpenStentor; only the ends read)|
+|`noiseGateRelease`, `deesserRelease`|50 to 2000 ms|logarithmic|
+|`noiseGateRange`|0 to -100 dB, 0 is 0 dB|`round(100·√(1 - x)) - 100` (formula from OpenStentor, fits all values read)|
+|`noiseGateHysteresis`|0 to 100 %|linear|
+|`compressorRatio`|1.5 to 4.5|square|
+|`deesserRatio`|1 to 10|square|
+|`compressorAttack`, `deesserAttack`|0.1 to 10 ms|logarithmic|
+|`compressorRelease`|5 to 200 ms|logarithmic|
+|`compressorGain`|0 to 9 dB|linear|
+|`deesserGain`|0 to 9 dB|linear (assumed; only the ends read)|
+|`deesserFrequency`|1000 to 8000 Hz|logarithmic|
+|`eqLowShelf`|20 to 200 Hz|square|
+|`eqMidBell`|200 to 2000 Hz|square|
+|`eqHighBell`|2000 to 12000 Hz|square|
+|`eqLowGain`, `eqMidGain`, `eqHighGain`|-12 to 12 dB|linear, 0.5 is 0 dB|
+|`aphexBBTune`|60 to 312 Hz|square|
+|`aphexAETune`|600 to 5000 Hz|square|
+|`aphexBBDrive`, `aphexAEMix`|0 to 100 %|linear|
+|`channelPan`|100 % left to 100 % right|linear, 0.5 is the center|
+
+While dragging, the RØDECaster App rounds `x` to 0.01, `hpfSlope` to thirds and
+`noiseGateRange` in another way (assumed: to whole dB). Defaults such as 0.527 lie
+in between. Never moved, so unknown: the band switches of the equalizer and
+`eq*Q`.
+
+### 4.6 Advanced, Depth, Sparkle, Punch
+
+With Advanced (`channelAdvancedProcessing`) off, three doubles from 0 to 1 set the
+effects. The client writes only the one value; the device computes the others and
+reports them:
+
+|Control|Sets|
+|---|---|
+|Depth `d` (`channelDepth`)|`eqLowGain` and `eqHighGain` = 0.5 + 0.125·d, `eqMidGain` = 0.5 - 0.0625·d, `aphexBBDrive` = 0.9·d|
+|Sparkle `s` (`channelSparkle`)|`aphexAEMix` = 0.9·s|
+|Punch `p` (`channelPunch`)|`compressorThreshold` = 0.7667 - 0.2667·p, `compressorGain` = p/3, `deesserThreshold` = 0.5833 - 0.0833·p, `noiseGateThreshold` = 0.25 + p/6, `noiseGateRange` = √(0.13·p)|
+
+- They change no switch.
+- New from the factory, all three are 0.6, but the effects then have the defaults
+  of the device, **not** what the formulas give for 0.6. Moving one of the three
+  replaces its defaults until the effects are reset.
+
+> [!WARNING]
+> Turning Advanced off makes the device reset the effects of the channel: all
+> effect values to their defaults and all effect switches on. `channelPan`,
+> `channelPanOn` and `channelBypassProcessing` stay, and so do Depth, Sparkle and
+> Punch. Turning Advanced on changes nothing else.
+
+**Reset effects.** The device has no reset for Depth, Sparkle and Punch that we
+found. oxicaster sets all three to 0.6 while Advanced is off, then turns Advanced
+on and off, and on again if it was on before, with 300 ms after each step. The
+channel of the Microphone then equals the one in the first dump.
+
+Headset and Wireless come with Advanced off, Processing off and the noise gate
+off. The first reset turns the gate on, so "Advanced off, gate off" cannot be
+reached again with oxicaster.
+
+### 4.7 Known, not written
+
+- **Instrument input**: `INPUTSOURCE.inputMicrophoneType`, on is 1, off is 3. The
+  device then loads a preset, so off and on does **not** bring back the old state:
+  - 1: `inputType` 1, `inputInstrumentGain` 20, `channelBypassProcessing` `true`,
+    Depth 0.75, Sparkle 0.8, Punch 0.7 and the effect values that follow.
+  - 3: `inputType` 0, `inputMicrophoneGain` **25**, Depth 0.7, Sparkle 0.75 and the
+    effect values that follow. `channelBypassProcessing` stayed `true`.
+  - The type was 0 before, with `inputType` 0, and the RØDECaster App did not set
+    it again. In OpenStentor, 1 is instrument, 3 condenser, and 0 line-in with
+    `inputType` 2, which does not fit our dump.
+- **Phantom power (P48)**: `INPUTSOURCE.inputPower`, int, 1 is on. Changes nothing
+  else. It puts 48 V on the input, so a control for it has to ask first.
+- **Pads**: `GUI.selectedBank`, int, is the page (page 2 is 1). There are 8 banks
+  of 4 pads (reported: CasterManager). Their properties are in sections 6 and 7.3
+  of OpenStentor's `values.md`. On a Pro II, `transferModeType` = 2 shows the
+  memory of the pads as a USB drive and 0 ends that (reported).
+
+### 4.8 No levels
+
+The 18 `METER` nodes are 0 (12, stereo) or 1 (6, mono) in every dump, and 37
+minutes of recording had no change of them. On a Pro II, `GUI.broadcastMeters` has
+no effect (reported: AccessCaster, `PROPERTY_LIST_PRO2.md`) and there is no value
+for the gain reduction (reported: OpenStentor).
+
+### 4.9 What the RØDECaster App writes when it connects
+
+Seen once: the headphone level of the Microphone and the stream levels of USB 1 and
+USB 2 from 0 to 0.71, and `channelAdvancedProcessing` at `CHANNEL` 37 to `true`.
+Take this into account when comparing dumps around a session of that app.
+
+## 5. Evidence
+
+|What|Result|
+|---|---|
+|Three dumps around three changes on the device|exactly three properties changed (gain 54 → 46, mute, bank of the pads); after putting them back, the old values|
+|USB recording of the RØDECaster App|each fader moved on its own, each effect value to both ends; the dump after it differed from the one before only in the six values the recording predicted|
+|Every setting changed with oxicaster (the link only at USB 2)|no dump had another change, and after putting everything back it equaled the first|
+|Headset and Wireless: 30 values, 8 switches, Advanced, Depth, Sparkle, Punch|only the own node changed; after putting them back, 0 of 3164 entries differed|
+|Reset effects|tested with Advanced on and off|
+|Live displays|tested with Felix's voice|
+
+Raw dumps and the HID packets of the recording (`rode-app.pcap`) are only in the
+local `/dumps/`. `tests/fixtures/streamer-x.reports` is a redacted dump.
+
+A new setting can be written when a dump of this device shows its path, type, range
+and conversion, and is done when a fresh dump has the written value.
+
+## 6. Open questions
+
+- What does `channelOutputMute` mean? To be settled before it is ever written.
+- What is the anchor in `mixLevelWithAnchor`?
+- What does the RØDECaster App do when it links unequal levels? Seen only with
+  equal ones.
+- Do written values survive a loss of power?
+- Is the gain of Wireless in dB?
+- Do mix levels follow the dB table of the Pro II?
+- What is the HID interface of `19f7:0051` for?
+
+## 7. Recording the RØDECaster App
+
+Felix's setup, in `~/vms/windows` on his computer: dockur/windows with Windows 11,
+the RØDECaster App, USB passthrough and a recording.
+
+```sh
+cd ~/vms/windows
+docker compose -f compose.yml up -d                          # no USB, http://127.0.0.1:8006
+docker compose -f compose.yml -f compose.capture.yml up -d   # USB and recording, no network
+docker compose down
+```
+
+- `compose.capture.yml` passes only `19f7:0038` through. QEMU writes the USB
+  traffic to `storage/streamer-x.pcap`.
+- The recording has the serial number and sound in it, grows by about 100 MB a
+  minute and is overwritten at the next start. It never goes into the repository.
+- While the VM has the device, Linux has neither the device nor its audio. After
+  `docker compose down` it is back without replugging.
+- In the VM, decline firmware updates (dockur has no USB hotplug) and formatting
+  drives (the device shows a mass storage).
+
+After a failed firmware update, according to
+[RØDE](https://help.rode.com/hc/en-us/articles/8280402442255): hold P48 while
+plugging into USB 1, delete `usb-update.img` on the drive that appears, plug in
+again and repeat the update, on Windows 10 only.
+
+## Sources
+
+|Project|Commit|License|Used for|
+|---|---|---|---|
+|[OpenStentor](https://github.com/BaptGosse/OpenStentor)|`d3a26ac`|MPL-2.0|`crates/protocol`, `crates/device/src/session.rs`; values in `docs/protocol/values.md` (effects: 5.1 and 5.2)|
+|[CasterManager](https://github.com/ernestoacostame/CasterManager)|`c01b150`|MIT|the only source found for the Streamer X: `src/backend/state_manager.py`, `patches/`|
+|[rcp2-cli](https://github.com/x1h0/rcp2-cli)|`c2f5591`|MIT|Rust CLI, the base of CasterManager|
+|[rodey](https://github.com/seanheiney/rodey)|`bc3e70a`|MIT|`docs/PROTOCOL.md`: handshake and dangers|
+|[AccessCaster](https://github.com/ShaunPreece/AccessCaster)|`1dd8fe8`|GPL-3.0|`docs/RODECASTER_PROTOCOL.txt`; read for facts only, never copy code|

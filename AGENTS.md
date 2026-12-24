@@ -4,7 +4,7 @@ Native Linux app (Rust, GPUI) for the settings of the RØDE Streamer X: gain,
 mix levels, effects, maybe pads. RØDE ships its RØDECaster App only for Windows and macOS.
 Out of scope: firmware updates and UNIFY/multitrack.
 
-`HANDOFF.md` (German) holds the plan, the protocol notes, the decisions
+`SPEC.md` holds the requirements, the protocol, the evidence, the open questions
 and the sources with their pinned commits. Read it before any work on the
 device or the protocol. `CONTRIBUTING.md` is the process: checks, commits,
 changelog trailers.

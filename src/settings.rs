@@ -2,7 +2,7 @@
 //! tree, how their raw values read, and which of them oxicaster may change.
 //!
 //! Everything here is confirmed on Felix's Streamer X (firmware 1.2.1) by dumps
-//! and a USB recording of the RØDECaster App, both of 2026-12-23. `HANDOFF.md`
+//! and a USB recording of the RØDECaster App, both of 2026-12-23. `SPEC.md`
 //! has the evidence.
 //!
 //! A `Write` can only be made here, for a setting marked as `changeable`. The

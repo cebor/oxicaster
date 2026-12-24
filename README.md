@@ -250,8 +250,8 @@ cargo run -- --simulate tests/fixtures/streamer-x.reports
 ```
 
 How the app looks and why is in [DESIGN.md](DESIGN.md), the words it uses are in
-[GLOSSARY.md](GLOSSARY.md), and the notes on the protocol are in
-[HANDOFF.md](HANDOFF.md) (in German).
+[GLOSSARY.md](GLOSSARY.md), and what it does and the protocol it speaks are in
+[SPEC.md](SPEC.md).
 
 ## Thanks
 
