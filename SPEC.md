@@ -1,7 +1,7 @@
 # oxicaster specification
 
 What oxicaster does, the protocol it speaks, and the evidence for both. As of
-2026-12-23, version 0.1.0, Streamer X with firmware 1.2.1.
+2026-12-24, version 0.1.0, Streamer X with firmware 1.2.1.
 
 |Related|Contents|
 |---|---|
@@ -12,7 +12,7 @@ What oxicaster does, the protocol it speaks, and the evidence for both. As of
 
 **Evidence.** Unless marked, a statement about the device is confirmed on Felix's
 Streamer X, by a dump, by the USB recording of the RØDECaster App or by a test
-with oxicaster, all of 2026-12-23. Other statements carry a mark:
+with oxicaster, all of 2026-12-23 and 24. Other statements carry a mark:
 
 - **Reported**: from another project, mostly about a RØDECaster Pro II or Duo.
   The project is named; its commit is under [Sources](#sources).
@@ -30,7 +30,7 @@ physical faders, and RØDE makes the RØDECaster App only for Windows and macOS.
 |Effects of Microphone, Headset, Wireless, with Advanced, Processing, Depth, Sparkle, Punch|yes|yes|
 |Selected microphone|yes|yes|
 |Mute|yes|no|
-|Phantom power, instrument input|only in the state tree|no|
+|Phantom power (P48) and instrument input of Microphone, with the gain for instruments|yes|yes|
 |Pads|only in the state tree|not yet; loading sounds comes last|
 
 Out of scope: firmware updates (they can brick the device) and UNIFY/multitrack.
@@ -81,7 +81,7 @@ Fixed decisions:
   `bcdDevice` 0x0121
   ([ADR 0001](docs/adr/0001-write-mix-levels-by-position.md)).
 - **Only approved groups** (`APPROVED` in `src/device.rs`) reach the real device:
-  mix levels, gain, effects, selection.
+  mix levels, gain, effects, selection, input.
 - **A backup first.** Each connect saves the dump to `oxicaster/` in the state
   directory of the user, readable only by the user. The last ten stay. Without a
   backup, nothing can be changed.
@@ -101,8 +101,11 @@ Fixed decisions:
 - Single effect values and effect switches can be changed only while Advanced is
   on, Depth, Sparkle and Punch only while it is off. The RØDECaster App offers
   them the same way.
-- Turning Advanced off and "Reset effects" ask first, because the user's own
-  values are lost.
+- Turning Advanced off, "Reset effects" and turning Instrument on or off ask
+  first, because the user's own values are lost.
+- Turning P48 on asks first, because 48 V can damage what is not made for it.
+- P48 and Instrument are only at Microphone, the only input with the combo jack.
+  While Instrument is on, the gain fader shows and sets the gain for instruments.
 - Choosing a microphone in the app selects it on the device, and the app follows
   when it is selected there.
 - A change made on the device moves the control in the app, except while the user
@@ -200,7 +203,10 @@ The content starts with its kind:
   consequence. A fresh dump shows whether a write arrived.
 - A report from the device does not prove a change: before another input is
   selected, it sends the gain once more with the same value.
-- Written values survive a loss of power (assumed; Felix dropped this test).
+- Written values survive a loss of power: after a power cycle, the dump equaled
+  the one before, except that `channelAdvancedProcessing` at `CHANNEL` 37, written
+  by the RØDECaster App ([4.9](#49-what-the-rødecaster-app-writes-when-it-connects)),
+  was `false` again.
 - Writing blindly left permanent bogus properties on a Pro II (reported).
 
 ### 3.5 State tree
@@ -213,6 +219,16 @@ dump. The tree contains the serial number and maybe network data.
 The device may freeze when reports stay unread, even after the handle is closed
 (reported: CasterManager). After our first dump the audio went on and the controls
 still worked.
+
+Seen once, on 2026-12-24 after the computer woke from sleep, which reset the
+device on USB: it did not answer the handshake, and its controls no longer
+reacted. After plugging in only USB again, `19f7:0051` came back but `19f7:0038`
+did not. Pulling all cables, the power supply too, for 30 seconds helped. Whether
+the sleep or the session of the day before was the cause is unknown.
+
+A session that ends before its dump is read to the end leaves the rest in the
+device. The next one gets that rest first and fails, until everything was read.
+Two sessions at the same time caused it; never open two.
 
 If the hint at closing turns out not to be enough, the alternative is the kernel
 quirk `HID_QUIRK_ALWAYS_POLL`. Where `usbhid` is built into the kernel, as on
@@ -249,6 +265,31 @@ starts from them.
 - **Gain**: `INPUTSOURCE.inputMicrophoneGain`, int, the value in dB. For Wireless,
   dB is assumed. The ranges were found by turning the dial to both ends. The
   RØDECaster App sends steps of 1.
+- **Gain for instruments**: `INPUTSOURCE.inputInstrumentGain`, int, the value in
+  dB, 0 to 76 at both ends of the dial. The dial changes it instead of
+  `inputMicrophoneGain` while Instrument is on.
+- **Phantom power (P48)**: `INPUTSOURCE.inputPower`, int, 1 is on, 0 off. The
+  device reports nothing back; the P48 light turns red. It changes nothing else
+  and works with Instrument on too. RØDE's guide says that the input is silent
+  for 3 seconds.
+- **Instrument**: `INPUTSOURCE.inputMicrophoneType`, int, on is 1, off is 3. Holding
+  the dial of the device writes the same values. About 240 to 480 ms later the
+  device loads a preset, so off and on does **not** bring back the old state:
+
+  |Written|The device sets|
+  |---|---|
+  |1|`inputType` 1, `inputInstrumentGain` 20, `inputPower` 0, `channelBypassProcessing` `true`, Depth 0.75, Sparkle 0.8, Punch 0.7|
+  |3|`inputType` 0, `inputMicrophoneGain` **25**, Depth 0.7, Sparkle 0.75|
+
+  - With Advanced off, the effect values that follow from Depth, Sparkle and Punch
+    change too. With Advanced on, they stay.
+  - It reports the values that change, not those that are the same already.
+  - After 3, `channelBypassProcessing` stayed `true`. Punch was 0.7 already, so
+    whether 3 sets it is open; oxicaster warns of it. Whether 3 changes P48 is
+    not known either.
+  - The type was 0 in the first dump, with `inputType` 0. In OpenStentor, 1 is
+    instrument, 3 condenser, and 0 line-in with `inputType` 2, which does not fit
+    our dump.
 - **Selected microphone**: `SYSTEM.systemChannelSelected`, int, 0, 1 or 2. The dial
   on the device sets the gain of this input. Writing it changes nothing else.
 
@@ -360,17 +401,6 @@ reached again with oxicaster.
 
 ### 4.7 Known, not written
 
-- **Instrument input**: `INPUTSOURCE.inputMicrophoneType`, on is 1, off is 3. The
-  device then loads a preset, so off and on does **not** bring back the old state:
-  - 1: `inputType` 1, `inputInstrumentGain` 20, `channelBypassProcessing` `true`,
-    Depth 0.75, Sparkle 0.8, Punch 0.7 and the effect values that follow.
-  - 3: `inputType` 0, `inputMicrophoneGain` **25**, Depth 0.7, Sparkle 0.75 and the
-    effect values that follow. `channelBypassProcessing` stayed `true`.
-  - The type was 0 before, with `inputType` 0, and the RØDECaster App did not set
-    it again. In OpenStentor, 1 is instrument, 3 condenser, and 0 line-in with
-    `inputType` 2, which does not fit our dump.
-- **Phantom power (P48)**: `INPUTSOURCE.inputPower`, int, 1 is on. Changes nothing
-  else. It puts 48 V on the input, so a control for it has to ask first.
 - **Pads**: `GUI.selectedBank`, int, is the page (page 2 is 1). There are 8 banks
   of 4 pads (reported: CasterManager). Their properties are in sections 6 and 7.3
   of OpenStentor's `values.md`. On a Pro II, `transferModeType` = 2 shows the
@@ -398,6 +428,7 @@ Take this into account when comparing dumps around a session of that app.
 |Every setting changed with oxicaster (the link only at USB 2)|no dump had another change, and after putting everything back it equaled the first|
 |Headset and Wireless: 30 values, 8 switches, Advanced, Depth, Sparkle, Punch|only the own node changed; after putting them back, 0 of 3164 entries differed|
 |Reset effects|tested with Advanced on and off|
+|P48, Instrument, gain for instruments|a dump after each write, with P48 on its own and in both orders with Instrument; after putting everything back, 0 of 3164 entries differed|
 |Live displays|tested with Felix's voice|
 
 Raw dumps and the HID packets of the recording (`rode-app.pcap`) are only in the
@@ -412,7 +443,7 @@ and conversion, and is done when a fresh dump has the written value.
 - What is the anchor in `mixLevelWithAnchor`?
 - What does the RØDECaster App do when it links unequal levels? Seen only with
   equal ones.
-- Do written values survive a loss of power?
+- Does turning Instrument off set Punch, or change P48?
 - Is the gain of Wireless in dB?
 - Do mix levels follow the dB table of the Pro II?
 - What is the HID interface of `19f7:0051` for?

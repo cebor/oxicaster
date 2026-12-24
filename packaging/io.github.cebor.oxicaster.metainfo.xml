@@ -11,7 +11,7 @@
   <description>
     <p>The Streamer X has no faders, and its maker offers an app only for Windows and macOS. oxicaster sets the same things on Linux, in one native window:</p>
     <ul>
-      <li>gain of Microphone, Headset and Wireless</li>
+      <li>gain of Microphone, Headset and Wireless, phantom power and instrument input</li>
       <li>mix levels of all seven sources, for the stream and for the headphones</li>
       <li>high-pass filter, de-esser, noise gate, compressor, equalizer, exciter and panning, with the live sound in their pictures</li>
     </ul>

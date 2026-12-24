@@ -164,6 +164,21 @@ fn sends_what_the_rodecaster_app_sends() {
         "01 01 01 01 1c 68 70 66 4f 6e 00 01 01 03"
     );
 
+    app.tap("#microphone-inputPower");
+    app.tap_when_shown("#confirm");
+    assert_eq!(
+        hex(link.next_change()),
+        "01 01 01 01 bf 69 6e 70 75 74 50 6f 77 65 72 00 01 05 01 01 00 00 00"
+    );
+
+    app.tap("#microphone-inputMicrophoneType");
+    app.tap_when_shown("#confirm");
+    assert_eq!(
+        hex(link.next_change()),
+        "01 01 01 01 bf 69 6e 70 75 74 4d 69 63 72 6f 70 68 6f 6e 65 54 79 70 65 00 \
+         01 05 01 01 00 00 00"
+    );
+
     // Processing off is the property on.
     app.tap("#microphone-channelBypassProcessing");
     assert_eq!(
@@ -225,6 +240,12 @@ fn every_setting_goes_to_its_own_node() {
         ("wireless", 193, 1),
     ] {
         choose(&app, &mut link, id);
+        app.ctl(&["wait-for", &format!("#{id}-inputMicrophoneGain")]);
+        if id != "microphone" {
+            // Only one input has the jack for microphones and instruments.
+            app.hides("inputPower");
+            app.hides("inputMicrophoneType");
+        }
         press(&app, &format!("#{id}-inputMicrophoneGain"), "right");
         let expected = property_changed(&[node], "inputMicrophoneGain", V::Int(gain));
         assert_eq!(link.next_change(), expected, "{id}");
@@ -269,14 +290,20 @@ fn every_setting_goes_to_its_own_node() {
 #[test]
 fn the_gain_stops_at_the_limits_of_its_input() {
     let (app, mut link, _scratch) = real_tree();
-    for (id, node, min, max) in [
-        ("microphone", 191, 0, 76),
-        ("headset", 192, 0, 40),
-        ("wireless", 193, -24, 12),
+    for (id, name, node, min, max) in [
+        ("microphone", "inputMicrophoneGain", 191, 0, 76),
+        ("microphone", "inputInstrumentGain", 191, 0, 76),
+        ("headset", "inputMicrophoneGain", 192, 0, 40),
+        ("wireless", "inputMicrophoneGain", 193, -24, 12),
     ] {
         app.tap(&format!("#choose-{id}"));
-        let id = format!("#{id}-inputMicrophoneGain");
-        let gain = |v| property_changed(&[node], "inputMicrophoneGain", V::Int(v));
+        if name == "inputInstrumentGain" {
+            link.send(&property_changed(&[node], name, V::Int(20)));
+            link.send(&property_changed(&[node], "inputMicrophoneType", V::Int(1)));
+            app.reads(&format!("{id}-{name}"), "20 dB");
+        }
+        let id = format!("#{id}-{name}");
+        let gain = |v| property_changed(&[node], name, V::Int(v));
         drag(&app, &id, 500.0, "4", "100");
         assert_eq!(link.changes().last(), Some(&gain(max)));
         app.ctl(&["key", "right"]);
@@ -450,6 +477,71 @@ fn asks_before_it_links_unequal_levels() {
 }
 
 #[test]
+fn phantom_power_asks_before_it_is_turned_on() {
+    let (app, mut link, _scratch) = real_tree();
+    let power = |v| property_changed(&[191], "inputPower", V::Int(v));
+    app.reads("microphone-inputPower", "P48 off");
+    app.tap("#microphone-inputPower");
+    app.shows_part("P48 puts 48 V on the input of Microphone.");
+    app.tap("#cancel");
+    app.ctl(&["wait-gone", "#cancel"]);
+    assert_eq!(link.changes(), Vec::<Vec<u8>>::new());
+
+    app.tap("#microphone-inputPower");
+    app.tap_when_shown("#confirm");
+    assert_eq!(link.changes(), [power(1)]);
+    app.reads("microphone-inputPower", "P48 on");
+    app.tap("#microphone-inputPower");
+    assert_eq!(link.changes(), [power(0)]);
+    app.reads("microphone-inputPower", "P48 off");
+}
+
+#[test]
+fn instrument_asks_and_brings_its_own_gain() {
+    let (app, mut link, _scratch) = real_tree();
+    let kind = |v| property_changed(&[191], "inputMicrophoneType", V::Int(v));
+    let gain = |v| property_changed(&[191], "inputInstrumentGain", V::Int(v));
+    let switch = "#microphone-inputMicrophoneType";
+    app.reads("microphone-inputMicrophoneType", "Instrument off");
+    app.tap(switch);
+    // While Advanced is on, the device leaves the effect values alone.
+    app.shows_part("to 20 dB and replaces Depth, Sparkle and Punch. Your own values");
+    app.tap("#cancel");
+    app.ctl(&["wait-gone", "#cancel"]);
+    assert_eq!(link.changes(), Vec::<Vec<u8>>::new());
+
+    app.tap(switch);
+    app.tap_when_shown("#confirm");
+    assert_eq!(link.changes(), [kind(1)]);
+    app.reads("microphone-inputMicrophoneType", "Instrument on");
+    link.send(&gain(20));
+    app.reads("microphone-inputInstrumentGain", "20 dB");
+    app.hides("id=microphone-inputMicrophoneGain");
+    press(&app, "#microphone-inputInstrumentGain", "right");
+    assert_eq!(link.changes(), [gain(21)]);
+
+    app.tap(switch);
+    app.shows_part("set the gain of Microphone to 25 dB");
+    app.tap_when_shown("#confirm");
+    assert_eq!(link.changes(), [kind(3)]);
+    app.reads("microphone-inputMicrophoneGain", "54 dB");
+
+    // Switched on the device. It had 0 before the RØDECaster App wrote 3.
+    link.send(&kind(1));
+    app.reads("microphone-inputInstrumentGain", "21 dB");
+    app.reads("microphone-inputMicrophoneType", "Instrument on");
+    link.send(&kind(0));
+    app.reads("microphone-inputMicrophoneGain", "54 dB");
+    app.reads("microphone-inputMicrophoneType", "Instrument off");
+
+    let advanced = property_changed(&[28], "channelAdvancedProcessing", V::Bool(false));
+    link.send(&advanced);
+    app.reads("microphone-channelAdvancedProcessing", "Advanced off");
+    app.tap(switch);
+    app.shows_part("Depth, Sparkle, Punch and the effect values they set.");
+}
+
+#[test]
 fn turning_advanced_off_asks_and_shows_what_the_device_resets() {
     let (app, mut link, _scratch) = real_tree();
     let advanced = |on| property_changed(&[28], "channelAdvancedProcessing", V::Bool(on));
@@ -568,6 +660,14 @@ fn a_setting_the_device_does_not_have_as_expected_is_locked() {
     link.send(&property_changed(&[28], "eqLowGain", V::Int(1)));
     link.send(&property_changed(&[28], "eqMidGain", V::Double(1.5)));
     link.send(&property_changed(&[191], "inputMicrophoneGain", V::Int(77)));
+    link.send(&property_changed(&[191], "inputPower", V::Int(-1)));
+    link.send(&property_changed(&[191], "inputMicrophoneType", V::Int(5)));
+    app.reads("microphone-inputPower", "P48 unavailable");
+    app.reads("microphone-inputMicrophoneType", "Instrument unavailable");
+    for id in ["inputPower", "inputMicrophoneType"] {
+        app.tap(&format!("#microphone-{id}-text"));
+    }
+    app.hides("id=confirm");
     // Another layout locks all mix levels, but not the rest.
     link.send(&child_moved(&[], 31, 32));
     for (id, value) in [

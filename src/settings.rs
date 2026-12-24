@@ -2,8 +2,8 @@
 //! tree, how their raw values read, and which of them oxicaster may change.
 //!
 //! Everything here is confirmed on Felix's Streamer X (firmware 1.2.1) by dumps
-//! and a USB recording of the RØDECaster App, both of 2026-12-23. `SPEC.md`
-//! has the evidence.
+//! and a USB recording of the RØDECaster App, of 2026-12-23 and 24. `SPEC.md` has
+//! the evidence.
 //!
 //! A `Write` can only be made here, for a setting marked as `changeable`. The
 //! device takes nothing else.
@@ -20,6 +20,10 @@ pub struct ChannelReading {
 }
 
 pub struct MicrophoneReading {
+    /// `None` for an input without the jack for microphones and instruments.
+    pub phantom: Option<Reading>,
+    pub instrument: Option<Reading>,
+    /// The gain that is in use: an instrument has its own.
     pub gain: Reading,
     /// `None` for an input the mute button leaves alone.
     pub mute: Option<Reading>,
@@ -36,6 +40,10 @@ pub struct MicrophoneReading {
 impl MicrophoneReading {
     pub fn is_muted(&self) -> bool {
         self.mute.as_ref().is_some_and(|mute| mute.is_on())
+    }
+
+    pub fn is_instrument(&self) -> bool {
+        self.instrument.as_ref().is_some_and(Reading::is_on)
     }
 }
 
@@ -155,10 +163,18 @@ pub enum Group {
     Gain,
     Effects,
     Selection,
+    /// What the input is set up for: phantom power, instrument.
+    Input,
 }
 
 impl Group {
-    pub const ALL: [Self; 4] = [Self::MixLevels, Self::Gain, Self::Effects, Self::Selection];
+    pub const ALL: [Self; 5] = [
+        Self::MixLevels,
+        Self::Gain,
+        Self::Effects,
+        Self::Selection,
+        Self::Input,
+    ];
 }
 
 /// Reads all channels, the microphones first.
@@ -202,6 +218,9 @@ struct Channel {
     /// The range of its gain in dB. `None` for a source without a preamplifier,
     /// which has no effects either.
     gain: Option<(i32, i32)>,
+    /// The same for an instrument. `None` for a source without the jack for
+    /// microphones and instruments.
+    instrument: Option<(i32, i32)>,
 }
 
 /// In the order of the `CHANNEL` nodes; `Mixes` relies on it.
@@ -210,36 +229,43 @@ static CHANNELS: [Channel; 7] = [
         source: Source::Microphone,
         input: 0,
         gain: Some((0, 76)),
+        instrument: Some((0, 76)),
     },
     Channel {
         source: Source::Headset,
         input: 1,
         gain: Some((0, 40)),
+        instrument: None,
     },
     Channel {
         source: Source::Wireless,
         input: 2,
         gain: Some((-24, 12)),
+        instrument: None,
     },
     Channel {
         source: Source::Pads,
         input: 11,
         gain: None,
+        instrument: None,
     },
     Channel {
         source: Source::Usb1,
         input: 7,
         gain: None,
+        instrument: None,
     },
     Channel {
         source: Source::Hdmi,
         input: 8,
         gain: None,
+        instrument: None,
     },
     Channel {
         source: Source::Usb2,
         input: 9,
         gain: None,
+        instrument: None,
     },
 ];
 
@@ -254,7 +280,13 @@ impl Channel {
     fn read(&'static self, nodes: &Nodes) -> ChannelReading {
         let read = |property| self.setting(property).read(nodes, None);
         let microphone = self.gain.map(|_| MicrophoneReading {
-            gain: read(&GAIN),
+            phantom: self.instrument.map(|_| read(&PHANTOM)),
+            instrument: self.instrument.map(|_| read(&INSTRUMENT)),
+            gain: read(if self.is_instrument(nodes) {
+                &INSTRUMENT_GAIN
+            } else {
+                &GAIN
+            }),
             mute: (self.source == Source::Microphone).then(|| read(&MUTE)),
             processing: read(&PROCESSING),
             advanced: read(&ADVANCED),
@@ -288,6 +320,14 @@ impl Channel {
             .all(|property| matches!(self.setting(property).value(nodes), Some(Value::Double(_))));
         (self.setting(&ADVANCED).control(nodes).is_some() && has_simple)
             .then_some(Reset { channel: self })
+    }
+
+    fn is_instrument(&'static self, nodes: &Nodes) -> bool {
+        self.instrument.is_some()
+            && matches!(
+                self.setting(&INSTRUMENT).control(nodes),
+                Some(Control::Switch(true))
+            )
     }
 
     /// Whether the single effect values are in use. While they are not, the
@@ -406,7 +446,7 @@ impl Setting {
     /// How a slider at `position` reads.
     pub fn show(self, position: f64) -> String {
         match self.property.unit {
-            Unit::Decibel => Some(format!("{position} dB")),
+            Unit::Decibel(_) => Some(format!("{position} dB")),
             Unit::LevelText => Unit::Percent.show_raw(position),
             _ => self.property.unit.show_raw(position),
         }
@@ -438,10 +478,11 @@ impl Setting {
 
     /// The ends of a slider.
     pub fn range(self) -> (f64, f64) {
-        match (&self.property.unit, self.channel.gain) {
-            (Unit::Decibel, Some((min, max))) => (f64::from(min), f64::from(max)),
-            _ => (0.0, 1.0),
+        match self.property.unit {
+            Unit::Decibel(range) => range(self.channel),
+            _ => None,
         }
+        .map_or((0.0, 1.0), |(min, max)| (f64::from(min), f64::from(max)))
     }
 
     /// Where a slider does nothing: 0 dB or the center. Its lower end where there
@@ -449,7 +490,7 @@ impl Setting {
     pub fn neutral(self) -> f64 {
         let (min, _) = self.range();
         match self.property.unit {
-            Unit::Decibel => min.max(0.0),
+            Unit::Decibel(_) => min.max(0.0),
             Unit::Pan => 0.5,
             Unit::Scaled {
                 curve: Curve::Linear,
@@ -490,7 +531,7 @@ impl Setting {
             };
             let position = self.snap(position).clamp(min, max);
             Some(match (&self.property.unit, old) {
-                (Unit::Decibel, _) => Value::Int(position as i32),
+                (Unit::Decibel(_), _) => Value::Int(position as i32),
                 (Unit::LevelText, Value::Text(old)) => {
                     let (_, anchor) = old.split_once('|')?;
                     Value::Text(format!("{position}|{anchor}"))
@@ -511,6 +552,7 @@ impl Setting {
                 // Selecting another microphone is the only way to turn it off.
                 Unit::Selected => on.then_some(Value::Int(self.channel.input)),
                 Unit::Bypass => Some(Value::Bool(!on)),
+                Unit::Coded { on: code, off } => Some(Value::Int(if on { code } else { off[0] })),
                 _ => Some(Value::Bool(on)),
             }
         })
@@ -541,6 +583,44 @@ impl Setting {
             return None;
         };
         let channel = self.channel.source.name();
+        if self.property.name == PHANTOM.name && !on {
+            return Some(Question {
+                text: format!(
+                    "P48 puts 48 V on the input of {channel}. Condenser microphones need it, but \
+                     it can damage ribbon microphones and devices that are not made for it. The \
+                     input is silent for about 3 seconds."
+                ),
+                confirm: "Turn on P48",
+            });
+        }
+        if self.property.name == INSTRUMENT.name {
+            // While Advanced is on, the three set nothing.
+            let effects = if self.channel.is_advanced(&nodes) {
+                "Depth, Sparkle and Punch"
+            } else {
+                "Depth, Sparkle, Punch and the effect values they set"
+            };
+            return Some(if on {
+                Question {
+                    text: format!(
+                        "Turning Instrument off makes the device set the gain of {channel} to \
+                         25 dB and replace {effects}. Your own values are lost. Processing stays \
+                         as it is."
+                    ),
+                    confirm: "Turn off and replace",
+                }
+            } else {
+                Question {
+                    text: format!(
+                        "Turning Instrument on makes the device load its settings for \
+                         instruments: it turns P48 and Processing of {channel} off, sets the gain \
+                         for instruments to 20 dB and replaces {effects}. Your own values are \
+                         lost; turning Instrument off does not bring them back."
+                    ),
+                    confirm: "Turn on and replace",
+                }
+            });
+        }
         if self.property.name == ADVANCED.name && on {
             return Some(Question {
                 text: format!(
@@ -598,7 +678,7 @@ impl Setting {
     /// Where a slider for this value stands. `None` when it is out of range.
     fn position(self, value: &Value) -> Option<f64> {
         let position = match (&self.property.unit, value) {
-            (Unit::Decibel, Value::Int(v)) => f64::from(*v),
+            (Unit::Decibel(_), Value::Int(v)) => f64::from(*v),
             (Unit::LevelText, Value::Text(text)) => level(text)?,
             (
                 Unit::Percent | Unit::Pan | Unit::Slope | Unit::Range | Unit::Scaled { .. },
@@ -643,6 +723,7 @@ impl Setting {
         match (&self.property.unit, self.value(nodes)?) {
             (Unit::Switch | Unit::Link, Value::Bool(on)) => Some(Control::Switch(*on)),
             (Unit::Bypass, Value::Bool(off)) => Some(Control::Switch(!off)),
+            (unit @ Unit::Coded { .. }, Value::Int(code)) => unit.is_on(*code).map(Control::Switch),
             // Only the microphones can be selected.
             (Unit::Selected, Value::Int(input)) if self.channel.gain.is_some() => {
                 Some(Control::Switch(*input == self.channel.input))
@@ -864,11 +945,16 @@ fn level(text: &str) -> Option<f64> {
     level.parse().ok()
 }
 
-/// How a raw value reads. All but the first five are doubles from 0 to 1.
+/// How a raw value reads. From `Percent` on, all are doubles from 0 to 1.
 enum Unit {
-    /// An int that is the value in dB.
-    Decibel,
+    /// An int that is the value in dB, and its range.
+    Decibel(fn(&Channel) -> Option<(i32, i32)>),
     Switch,
+    /// A switch that is an int. All of `off` mean off; the first is written.
+    Coded {
+        on: i32,
+        off: &'static [i32],
+    },
     /// A switch that is true when it is off.
     Bypass,
     /// A bool: linked or not.
@@ -1002,10 +1088,37 @@ const fn processing(label: &'static str, name: &'static str, unit: Unit) -> Prop
     changeable(label, name, unit, Place::Channel, Group::Effects)
 }
 
+/// It changes nothing else, but puts 48 V on the input.
+static PHANTOM: Property = changeable(
+    "P48",
+    "inputPower",
+    Unit::Coded { on: 1, off: &[0] },
+    Place::Input,
+    Group::Input,
+);
+/// Either way, the device loads a preset. 0 is what the first dump had; the
+/// RØDECaster App turns it off with 3.
+static INSTRUMENT: Property = changeable(
+    "Instrument",
+    "inputMicrophoneType",
+    Unit::Coded {
+        on: 1,
+        off: &[3, 0],
+    },
+    Place::Input,
+    Group::Input,
+);
 static GAIN: Property = changeable(
     "Gain",
     "inputMicrophoneGain",
-    Unit::Decibel,
+    Unit::Decibel(|channel| channel.gain),
+    Place::Input,
+    Group::Gain,
+);
+static INSTRUMENT_GAIN: Property = changeable(
+    "Gain",
+    "inputInstrumentGain",
+    Unit::Decibel(|channel| channel.instrument),
     Place::Input,
     Group::Gain,
 );
@@ -1157,10 +1270,20 @@ impl Unit {
             _ => raw,
         }
     }
+
+    /// Whether a switch with this number is on. `None` for an unexpected one.
+    fn is_on(&self, code: i32) -> Option<bool> {
+        match self {
+            Self::Coded { on, .. } if code == *on => Some(true),
+            Self::Coded { off, .. } if off.contains(&code) => Some(false),
+            _ => None,
+        }
+    }
+
     /// How many steps of a slider make up 1 of the raw value.
     fn steps_per_one(&self) -> f64 {
         match self {
-            Self::Decibel => 1.0,
+            Self::Decibel(_) => 1.0,
             Self::Slope => 3.0,
             _ => 100.0,
         }
@@ -1170,7 +1293,8 @@ impl Unit {
     fn show(&self, value: &Value) -> Option<String> {
         let switch = |on: bool| Some(if on { "on" } else { "off" }.to_owned());
         match (self, value) {
-            (Self::Decibel, Value::Int(v)) => Some(format!("{v} dB")),
+            (Self::Decibel(_), Value::Int(v)) => Some(format!("{v} dB")),
+            (Self::Coded { .. }, Value::Int(code)) => switch(self.is_on(*code)?),
             (Self::Switch, Value::Bool(on)) => switch(*on),
             (Self::Bypass, Value::Bool(off)) => switch(!off),
             (Self::Link, Value::Bool(linked)) => {
@@ -1188,8 +1312,9 @@ impl Unit {
         }
         let percent = (raw * 100.0).round();
         Some(match self {
-            Self::Decibel
+            Self::Decibel(_)
             | Self::Switch
+            | Self::Coded { .. }
             | Self::Bypass
             | Self::Link
             | Self::Selected

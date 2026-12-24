@@ -39,6 +39,7 @@ assets![
     "icons/chevron-down.svg",
     "icons/chevron-right.svg",
     "icons/copy.svg",
+    "icons/guitar.svg",
     "icons/headset.svg",
     "icons/layout-grid.svg",
     "icons/link.svg",

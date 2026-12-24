@@ -67,9 +67,9 @@ Punch set the effects for you.
 | Mix levels of all seven sources, and their link | ✅ | ✅ |
 | All effects, Depth, Sparkle and Punch | ✅ | ✅ |
 | Selected microphone | ✅ | ✅ |
+| Phantom power (P48) and instrument input of Microphone | ✅ | ✅ |
 | Mute | ✅ | – |
 | Sound pads | – | – |
-| Phantom power, instrument input | – | – |
 
 Out of scope: firmware updates and the multitrack mode.
 

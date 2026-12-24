@@ -26,6 +26,7 @@ const APPROVED: &[Group] = &[
     Group::Gain,
     Group::Effects,
     Group::Selection,
+    Group::Input,
 ];
 
 const VENDOR: &str = "000019F7";

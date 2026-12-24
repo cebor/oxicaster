@@ -151,6 +151,7 @@ impl Oxicaster {
                         .flex()
                         .justify_center()
                         .items_center()
+                        .child(self.input_switches(microphone, color, cx))
                         .child(self.fader("gain", &microphone.gain, look(None), window, cx))
                         .child(div().w(sizes.apart))
                         .child(self.fader("stream", &channel.stream, look(Some(UNITY)), window, cx))
@@ -164,6 +165,116 @@ impl Oxicaster {
                         .child(self.link(channel, color, cx)),
                 )
             }))
+    }
+
+    /// Phantom power and instrument. Empty but as wide for an input without
+    /// them, so that the faders keep their places.
+    fn input_switches(
+        &self,
+        microphone: &MicrophoneReading,
+        color: Rgba,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        div()
+            .flex()
+            .flex_col()
+            .flex_none()
+            .items_center()
+            .gap_3()
+            .w(px(60.0))
+            .mr_1()
+            .children(microphone.phantom.as_ref().map(|reading| {
+                let face = |_| {
+                    div()
+                        .text_size(SMALL)
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child(reading.label)
+                        .into_any_element()
+                };
+                self.input_switch(reading, face, "Phantom", color, cx)
+            }))
+            .children(microphone.instrument.as_ref().map(|reading| {
+                let face = |ink| icon("guitar", ink).into_any_element();
+                self.input_switch(reading, face, "Instrument", color, cx)
+            }))
+    }
+
+    /// A switch with `face` on it, filled with the color of its source while it
+    /// is on.
+    fn input_switch(
+        &self,
+        reading: &Reading,
+        face: impl FnOnce(Rgba) -> AnyElement,
+        caption: &'static str,
+        color: Rgba,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let setting = reading.setting;
+        let id = setting.id();
+        let is_on = reading.is_on();
+        let is_usable = matches!(self.usable(reading), Some(Control::Switch(_)));
+        let ink = if is_on {
+            theme::on_light()
+        } else {
+            theme::text_muted()
+        };
+        let fill = if is_usable { color } else { theme::unlit() };
+        let edge = if is_usable {
+            theme::edge()
+        } else {
+            theme::line()
+        };
+        let shape = if is_usable {
+            pressable(id.clone(), Role::Switch)
+                .aria_label(reading.title.clone())
+                .aria_toggled(toggled(is_on))
+                .on_click(cx.listener(move |this, _, window, cx| this.flip(setting, window, cx)))
+                .map(|s| {
+                    if is_on {
+                        s.hover(|s| s.opacity(0.9)).active(|s| s.opacity(0.8))
+                    } else {
+                        s.hover(|s| s.bg(theme::raised_hover()))
+                            .active(|s| s.bg(theme::raised_pressed()))
+                    }
+                })
+        } else {
+            div().id(id.clone())
+        };
+        div()
+            .flex()
+            .flex_col()
+            .items_center()
+            .gap_1()
+            .child(
+                shape
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .w(px(48.0))
+                    .h(px(32.0))
+                    .rounded_md()
+                    .border_1()
+                    .border_color(if is_on { fill } else { edge })
+                    .when(is_on, |s| s.bg(fill))
+                    .text_color(ink)
+                    .child(
+                        div()
+                            .id("face")
+                            .accessibility_id(format!("{id}-text"))
+                            .role(Role::Label)
+                            .aria_label(format!("{} {}", reading.label, reading.text))
+                            .child(face(ink)),
+                    ),
+            )
+            .child(
+                div()
+                    .text_size(SMALL)
+                    .text_color(theme::text_muted())
+                    .child(text!(
+                        id = gpui::SharedString::from(format!("{id}-caption")),
+                        caption
+                    )),
+            )
     }
 
     /// Lit like a pad of the Streamer X while its microphone is chosen.
@@ -216,7 +327,13 @@ impl Oxicaster {
             })
             .on_click(cx.listener(move |this, _, _, cx| this.choose(source, cx)))
             .child(icon(
-                if is_muted { "mic-off" } else { picture(source) },
+                if is_muted {
+                    "mic-off"
+                } else if microphone.is_instrument() {
+                    "guitar"
+                } else {
+                    picture(source)
+                },
                 ink,
             ))
             .child(

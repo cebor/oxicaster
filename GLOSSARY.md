@@ -8,6 +8,14 @@ The words for the RØDE Streamer X, its settings and how oxicaster reads them.
 The preamplification of a microphone input, in dB.
 _Avoid_: fader, volume
 
+**P48**:
+The 48 V phantom power on the input of the Microphone, which condenser microphones need.
+_Avoid_: 48V, phantom (alone)
+
+**Instrument**:
+The mode of the Microphone input for a guitar or bass, with a **Gain** of its own.
+_Avoid_: line-in, hi-Z
+
 **Fader**:
 A control in the window of oxicaster. The Streamer X itself has none.
 _Avoid_: slider (except as the accessibility role), knob
