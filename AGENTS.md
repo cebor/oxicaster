@@ -65,6 +65,7 @@ device, and never while the app is open.
 | `src/curves.rs` | what the effects do to a sound, computed |
 | `src/app/` | the app: `mod.rs` state and updates, `controls.rs` changing settings, `view.rs` the window, `mixer.rs` and `effects.rs` the mixer page, `frame.rs` shadow, edges and title bar of the window, `graph.rs` pictures of effects, `motion.rs` motor faders, `inspector.rs` the device page, `parts.rs` shared parts, `theme.rs` colors |
 | `packaging/` | icon, desktop files, udev rule and the scripts that build the packages, run by `.github/workflows/` |
+| `docs/images/take.sh` | takes the pictures of the README again, headless; run it when the mixer page looks different |
 | `tests/support/` | simulated Streamer X and message encoder |
 
 `tests/fixtures/streamer-x.reports` is a redacted dump of Felix's Streamer X

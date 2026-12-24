@@ -15,7 +15,7 @@ Gain, mix levels and effects in one native window, with your voice live in it.
 
 [Install](#install) · [Using it](#using-it) · [Is it safe?](#is-it-safe-for-my-device) · [Troubleshooting](#troubleshooting) · [Contributing](#contributing)
 
-<img src="docs/images/mixer.png" width="960" alt="The mixer of oxicaster: pads for Microphone, Headset and Wireless, glowing faders for gain and mix levels, faders for Pads, HDMI, USB 1 and USB 2, a level meter, and below them the equalizer with the live spectrum of a voice behind its curve">
+<img src="docs/images/mixer.png" width="960" alt="The mixer of oxicaster: pads for Microphone, Headset and Wireless, switches for phantom power and instrument, glowing faders for gain and mix levels, faders for Pads, HDMI, USB 1 and USB 2, a level meter, and below them the equalizer with the live spectrum of a voice behind its curve">
 
 </div>
 
