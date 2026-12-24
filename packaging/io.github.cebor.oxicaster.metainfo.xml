@@ -48,6 +48,12 @@
     <display_length compare="ge">960</display_length>
   </requires>
   <releases>
+    <release version="0.1.1" date="2026-12-24">
+      <url>https://github.com/cebor/oxicaster/releases/tag/v0.1.1</url>
+      <description>
+        <p>The Streamer X no longer freezes after the app is closed. Phantom power and the instrument input can be switched.</p>
+      </description>
+    </release>
     <release version="0.1.0" date="2026-12-24">
       <url>https://github.com/cebor/oxicaster/releases/tag/v0.1.0</url>
       <description>

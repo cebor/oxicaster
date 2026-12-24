@@ -1,7 +1,7 @@
 # oxicaster specification
 
 What oxicaster does, the protocol it speaks, and the evidence for both. As of
-2026-12-24, version 0.1.0, Streamer X with firmware 1.2.1.
+2026-12-24, version 0.1.1, Streamer X with firmware 1.2.1.
 
 |Related|Contents|
 |---|---|
