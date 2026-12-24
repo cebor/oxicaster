@@ -3,8 +3,8 @@
 //! made in `settings`.
 //!
 //! Source of the format: OpenStentor d3a26ac (`crates/protocol`) and rodey
-//! bc3e70a (`docs/PROTOCOL.md`), both from a RØDECaster Pro II. Not confirmed
-//! on a Streamer X yet.
+//! bc3e70a (`docs/PROTOCOL.md`), both from a RØDECaster Pro II. `SPEC.md` 3.3
+//! says which parts are confirmed on a Streamer X.
 
 use std::fmt;
 

@@ -47,9 +47,10 @@ const DESCRIPTOR: [u8; 46] = [
     0x03, 0x95, 0xff, 0x91, 0x02, 0x09, 0x05, 0x85, 0x04, 0x95, 0xff, 0x81, 0x02, 0xc0,
 ];
 
-/// Report 1: `N`, normal mode. The device answers with its name. Source:
-/// rodey bc3e70a and OpenStentor d3a26ac on a Pro II, CasterManager c01b150
-/// on a Streamer X; not confirmed by a dump of our own yet.
+/// Report 1: `N`, normal mode. Source: rodey bc3e70a and OpenStentor d3a26ac
+/// on a Pro II, CasterManager c01b150 on a Streamer X; confirmed by our own
+/// dumps and the recording of the RØDECaster App, both of 2026-12-23. A Pro II
+/// answers with its name, our Streamer X never did.
 const HELLO: [u8; 64] = {
     let mut report = [0; 64];
     report[0] = 0x01;

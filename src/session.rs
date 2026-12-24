@@ -1,8 +1,8 @@
 //! A session with the device: the handshake, one dump, then every change.
 //!
 //! Source of the framing and the name reply: OpenStentor d3a26ac
-//! (`crates/protocol/src/usb.rs`), from a RØDECaster Pro II. Not confirmed on a
-//! Streamer X yet.
+//! (`crates/protocol/src/usb.rs`), from a RØDECaster Pro II. Our own dumps of
+//! 2026-12-23 confirm the framing on a Streamer X; it never sent the name.
 
 use std::fmt;
 use std::fs::File;
