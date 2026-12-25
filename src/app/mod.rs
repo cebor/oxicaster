@@ -217,7 +217,7 @@ pub struct Oxicaster {
     /// What was asked for, while the app asks whether to go on.
     asking: Option<controls::Asked>,
     /// Resets effects step by step. The controls wait for it.
-    resetting: Option<Task<()>>,
+    resetting: Option<controls::Resetting>,
     expanded: HashSet<Path>,
     selected: Path,
     /// The window itself: holds the focus when no control does, so that keys work.

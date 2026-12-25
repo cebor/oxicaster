@@ -10,7 +10,6 @@ use gpui::{
 
 use super::{Listening, theme};
 use crate::curves;
-use crate::settings::Effect;
 use crate::sound::{self, BANDS, HISTORY, SILENCE};
 
 /// The levels the pictures of gate and compressor show, in dB.
@@ -51,6 +50,79 @@ pub enum Picture {
     },
     /// From -1, left, to 1.
     Panning(f64),
+    /// What high-pass filter, equalizer and exciter do together. An effect that
+    /// is off is `None`, here and in `Dynamics`.
+    Tone {
+        /// Frequency and slope.
+        cut: Option<(f64, f64)>,
+        bands: Option<[curves::Band; 3]>,
+        /// The exciter: where the lows end and the highs begin, and how much of
+        /// each.
+        glow: Option<[(f64, f64); 2]>,
+    },
+    /// What noise gate and compressor do, one after the other.
+    Dynamics {
+        /// Threshold and range.
+        gate: Option<(f64, f64)>,
+        /// Threshold, ratio and gain.
+        compressor: Option<(f64, f64, f64)>,
+    },
+}
+
+impl Picture {
+    /// The space at the right of the large picture for the marks of its height.
+    pub fn gutter(&self) -> Pixels {
+        match self {
+            Self::Exciter { .. } | Self::Panning(_) => px(0.0),
+            _ => px(44.0),
+        }
+    }
+
+    /// The scale of the large picture.
+    pub fn scale(&self) -> Vec<Mark> {
+        let pitch = || {
+            [(100.0, "100 Hz"), (1000.0, "1 kHz"), (10_000.0, "10 kHz")]
+                .map(|(at, words)| Mark::Pitch(sound::place(at), words))
+        };
+        let mut marks = Vec::new();
+        match self {
+            Self::HighPass { .. } => {
+                marks.extend(pitch());
+                for (gain, words) in [(0.0, "0 dB"), (-12.0, "-12"), (-24.0, "-24")] {
+                    marks.push(Mark::Height(share(gain, PASSED.0, PASSED.1), words));
+                }
+            }
+            Self::Equalizer { .. } => {
+                marks.extend(pitch());
+                for (gain, words) in [(12.0, "+12 dB"), (0.0, "0")] {
+                    marks.push(Mark::Height(share(gain, -GAINS, GAINS), words));
+                }
+            }
+            Self::DeEsser { .. } => {
+                marks.extend(pitch());
+                for (level, words) in [(-20.0, "-20 dB"), (-40.0, "-40"), (-60.0, "-60")] {
+                    marks.push(Mark::Height(level_share(level), words));
+                }
+            }
+            Self::NoiseGate { .. } | Self::Compressor { .. } | Self::Dynamics { .. } => {
+                for (level, words) in [(-20.0, "-20 dB"), (-40.0, "-40"), (-60.0, "-60")] {
+                    marks.push(Mark::Height(share(level, FLOOR, 0.0), words));
+                }
+            }
+            Self::Exciter { .. } => marks.extend(pitch()),
+            Self::Panning(_) => marks.push(Mark::Ends("Left", "Right")),
+            Self::Tone { .. } => {
+                let [mids, highs] = REGIONS.map(sound::place);
+                marks.push(Mark::Region(0.0, "Lows"));
+                marks.push(Mark::Region(mids, "Mids"));
+                marks.push(Mark::Region(highs, "Highs"));
+                for (gain, words) in [(6.0, "+6 dB"), (0.0, "0")] {
+                    marks.push(Mark::Height(share(gain, -TONES, TONES), words));
+                }
+            }
+        }
+        marks
+    }
 }
 
 /// The live sound for a picture.
@@ -99,19 +171,21 @@ pub fn without(level: f32, offset: f64) -> f64 {
 /// Around the large picture, inside its ground.
 pub const PAD: Pixels = px(8.0);
 
-/// The space at the right of a large picture for the marks of its height.
-pub fn gutter(effect: Effect) -> Pixels {
-    match effect {
-        Effect::Exciter | Effect::Panning => px(0.0),
-        _ => px(44.0),
-    }
-}
-
 /// The gains the picture of the equalizer goes to, in dB.
 pub const GAINS: f64 = 15.0;
 
 /// The gains the picture of the high-pass filter shows, in dB.
 const PASSED: (f64, f64) = (-36.0, 6.0);
+
+/// The gains the picture of the tone goes to, in dB. Depth adds 3 dB at most, too
+/// little to see on the scale of the equalizer.
+const TONES: f64 = 7.5;
+
+/// The frequencies with a rule in the pictures over the pitch.
+const DECADES: [f32; 3] = [100.0, 1000.0, 10_000.0];
+
+/// Where mids and highs begin: there the bands of the equalizer meet.
+const REGIONS: [f32; 2] = [200.0, 2000.0];
 
 /// The small picture of a tile, only the shape.
 pub fn draw_small(picture: Picture, color: Rgba) -> impl IntoElement {
@@ -123,17 +197,16 @@ pub fn draw_large(
     picture: Picture,
     color: Rgba,
     live: Option<Live>,
-    gutter: Pixels,
     measured: Rc<Cell<Size<Pixels>>>,
 ) -> impl IntoElement {
-    draw(picture, color, live, Some((gutter, measured)))
+    draw(picture, color, live, Some(measured))
 }
 
 fn draw(
     picture: Picture,
     color: Rgba,
     live: Option<Live>,
-    large: Option<(Pixels, Rc<Cell<Size<Pixels>>>)>,
+    large: Option<Rc<Cell<Size<Pixels>>>>,
 ) -> impl IntoElement {
     canvas(
         |_, _, _| {},
@@ -148,8 +221,8 @@ fn draw(
                 gpui::BorderStyle::default(),
             ));
             let mut area = bounds.inset(if is_small { px(3.0) } else { PAD });
-            if let Some((gutter, measured)) = &large {
-                area.size.width -= *gutter;
+            if let Some(measured) = &large {
+                area.size.width -= picture.gutter();
                 measured.set(area.size);
             }
             let ink = Ink {
@@ -173,11 +246,11 @@ impl Ink {
     fn picture(&self, picture: &Picture, live: Option<&Live>, window: &mut Window) {
         match *picture {
             Picture::HighPass { frequency, slope } => {
-                self.pitch(live, window);
+                self.pitch(&DECADES, live, window);
                 self.response(window, PASSED, |at| curves::high_pass(frequency, slope, at));
             }
             Picture::Equalizer { low, mid, high } => {
-                self.pitch(live, window);
+                self.pitch(&DECADES, live, window);
                 self.response(window, (-GAINS, GAINS), |at| {
                     curves::equalizer(low, mid, high, at)
                 });
@@ -198,7 +271,7 @@ impl Ink {
                 let top = share(threshold, f64::from(SILENCE), 0.0);
                 let area = Bounds::from_corners(self.at(from, top), self.at(1.0, 0.0));
                 window.paint_quad(fill(area, theme::faint(self.color, 0.16)));
-                self.pitch(live, window);
+                self.pitch(&DECADES, live, window);
                 if let Some(live) = live.filter(|live| live.is_heard) {
                     let above = Bounds::from_corners(self.at(from, 1.0), self.at(1.0, top));
                     self.lit_inside(window, above, &self.spectrum(live));
@@ -210,7 +283,7 @@ impl Ink {
                 );
             }
             Picture::NoiseGate { threshold, range } => {
-                self.dynamics(window, live, threshold, |level| {
+                self.dynamics(window, live, Some(threshold), |level| {
                     curves::gate(threshold, range, level)
                 });
             }
@@ -218,11 +291,11 @@ impl Ink {
                 threshold,
                 ratio,
                 gain,
-            } => self.dynamics(window, live, threshold, |level| {
+            } => self.dynamics(window, live, Some(threshold), |level| {
                 curves::compress(threshold, ratio, gain, level)
             }),
             Picture::Exciter { low, high } => {
-                self.pitch(live, window);
+                self.pitch(&DECADES, live, window);
                 for ((frequency, much), is_low) in [(low, true), (high, false)] {
                     let edge = sound::place(frequency as f32);
                     let end = if is_low { 0.0 } else { 1.0 };
@@ -237,6 +310,42 @@ impl Ink {
                 }
             }
             Picture::Panning(side) => self.panning(window, side as f32, live),
+            Picture::Tone { cut, bands, glow } => {
+                // A light and not part of the curve: an exciter adds harmonics
+                // and no gain.
+                if let Some([low, high]) = glow {
+                    self.glow(window, low, 0.0, 90.0);
+                    self.glow(window, high, 1.0, 270.0);
+                }
+                self.pitch(&REGIONS, live, window);
+                self.response(window, (-TONES, TONES), |at| {
+                    cut.map_or(0.0, |(frequency, slope)| {
+                        curves::high_pass(frequency, slope, at)
+                    }) + bands.map_or(0.0, |[low, mid, high]| {
+                        curves::equalizer(low, mid, high, at)
+                    })
+                });
+            }
+            Picture::Dynamics { gate, compressor } => {
+                let threshold = compressor.map(|(threshold, ..)| threshold);
+                self.dynamics(window, live, threshold, |level| {
+                    let level = gate.map_or(level, |(threshold, range)| {
+                        curves::gate(threshold, range, level)
+                    });
+                    compressor.map_or(level, |(threshold, ratio, gain)| {
+                        curves::compress(threshold, ratio, gain, level)
+                    })
+                });
+                if let (Some(_), Some((threshold, _))) = (live, gate) {
+                    let height = share(threshold, FLOOR, 0.0);
+                    self.line(
+                        window,
+                        &[self.at(0.0, height), self.at(1.0, height)],
+                        theme::faint(self.color, 0.5).into(),
+                        1.0,
+                    );
+                }
+            }
         }
     }
 
@@ -249,13 +358,27 @@ impl Ink {
         )
     }
 
-    /// The ground of all pictures over the pitch, with the live spectrum.
-    fn pitch(&self, live: Option<&Live>, window: &mut Window) {
+    /// A light from the `end` of the picture, 0 or 1, that is gone at a frequency.
+    /// `angle` is the way it falls.
+    fn glow(&self, window: &mut Window, (frequency, much): (f64, f64), end: f32, angle: f32) {
+        let edge = sound::place(frequency as f32);
+        let area = Bounds::from_corners(self.at(edge.min(end), 1.0), self.at(edge.max(end), 0.0));
+        let light = linear_gradient(
+            angle,
+            linear_color_stop(theme::faint(self.color, 0.45 * much as f32), 0.0),
+            linear_color_stop(theme::faint(self.color, 0.0), 1.0),
+        );
+        window.paint_quad(fill(area, light));
+    }
+
+    /// The ground of all pictures over the pitch, with rules at some frequencies
+    /// and the live spectrum.
+    fn pitch(&self, rules: &[f32], live: Option<&Live>, window: &mut Window) {
         if self.is_small {
             return;
         }
-        for frequency in [100.0, 1000.0, 10_000.0] {
-            let x = sound::place(frequency);
+        for frequency in rules {
+            let x = sound::place(*frequency);
             self.rule(window, self.at(x, 1.0), self.at(x, 0.0));
         }
         let Some(live) = live else { return };
@@ -317,7 +440,7 @@ impl Ink {
         &self,
         window: &mut Window,
         live: Option<&Live>,
-        threshold: f64,
+        threshold: Option<f64>,
         after: impl Fn(f64) -> f64,
     ) {
         let place = |level: f64| share(level, FLOOR, 0.0);
@@ -336,7 +459,6 @@ impl Ink {
             return;
         };
 
-        let height = place(threshold);
         let step = 1.0 / (HISTORY - 1) as f32;
         let past = |levels: &[f32]| -> Vec<_> {
             let missing = HISTORY - levels.len();
@@ -349,15 +471,17 @@ impl Ink {
         let before = past(&live.before);
         let color = theme::faint(self.sound_color(live), 0.34);
         self.fill(window, &before, 0.0, color.into());
-        if live.is_heard {
-            let above = Bounds::from_corners(self.at(0.0, 1.0), self.at(1.0, height));
-            self.lit_inside(window, above, &before);
+        if let Some(height) = threshold.map(place) {
+            if live.is_heard {
+                let above = Bounds::from_corners(self.at(0.0, 1.0), self.at(1.0, height));
+                self.lit_inside(window, above, &before);
+            }
+            self.stroke(
+                window,
+                &[self.at(0.0, height), self.at(1.0, height)],
+                self.color,
+            );
         }
-        self.stroke(
-            window,
-            &[self.at(0.0, height), self.at(1.0, height)],
-            self.color,
-        );
         if live.is_heard {
             self.stroke(window, &past(&live.after), self.bright());
         }
@@ -457,46 +581,12 @@ impl Ink {
 /// it says.
 pub enum Mark {
     Pitch(f32, &'static str),
+    /// Where a part of the pitch begins. At the top: the high-pass filter takes
+    /// the curve down to the lower edge.
+    Region(f32, &'static str),
     Height(f32, &'static str),
     /// At the left and at the right end.
     Ends(&'static str, &'static str),
-}
-
-/// The scale of the large picture of an effect.
-pub fn scale(effect: Effect) -> Vec<Mark> {
-    let pitch = || {
-        [(100.0, "100 Hz"), (1000.0, "1 kHz"), (10_000.0, "10 kHz")]
-            .map(|(at, words)| Mark::Pitch(sound::place(at), words))
-    };
-    let mut marks = Vec::new();
-    match effect {
-        Effect::HighPass => {
-            marks.extend(pitch());
-            for (gain, words) in [(0.0, "0 dB"), (-12.0, "-12"), (-24.0, "-24")] {
-                marks.push(Mark::Height(share(gain, PASSED.0, PASSED.1), words));
-            }
-        }
-        Effect::Equalizer => {
-            marks.extend(pitch());
-            for (gain, words) in [(12.0, "+12 dB"), (0.0, "0")] {
-                marks.push(Mark::Height(share(gain, -GAINS, GAINS), words));
-            }
-        }
-        Effect::DeEsser => {
-            marks.extend(pitch());
-            for (level, words) in [(-20.0, "-20 dB"), (-40.0, "-40"), (-60.0, "-60")] {
-                marks.push(Mark::Height(level_share(level), words));
-            }
-        }
-        Effect::NoiseGate | Effect::Compressor => {
-            for (level, words) in [(-20.0, "-20 dB"), (-40.0, "-40"), (-60.0, "-60")] {
-                marks.push(Mark::Height(share(level, FLOOR, 0.0), words));
-            }
-        }
-        Effect::Exciter => marks.extend(pitch()),
-        Effect::Panning => marks.push(Mark::Ends("Left", "Right")),
-    }
-    marks
 }
 
 /// Where `value` is between two others, from 0 to 1.

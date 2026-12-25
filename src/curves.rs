@@ -84,6 +84,11 @@ pub fn reduction(threshold: f64, ratio: f64, gain: f64, behind: f64) -> f64 {
     over * (ratio - 1.0)
 }
 
+/// The level before a compressor, estimated from the one behind it.
+pub fn before_compressor(threshold: f64, ratio: f64, gain: f64, behind: f64) -> f64 {
+    behind - gain + reduction(threshold, ratio, gain, behind)
+}
+
 /// The level behind a noise gate that has come to rest. `range` is negative.
 pub fn gate(threshold: f64, range: f64, level: f64) -> f64 {
     if level < threshold {
@@ -194,6 +199,15 @@ mod tests {
         }
         // On its way from open to closed.
         near(before_gate(-40.0, -16.0, -45.0), -40.0);
+    }
+
+    #[test]
+    fn the_level_before_gate_and_compressor_is_the_one_that_went_in() {
+        for level in [-80.0, -50.0, -30.0, -10.0] {
+            let behind = compress(-20.0, 2.0, 2.0, gate(-45.0, -16.0, level));
+            let between = before_compressor(-20.0, 2.0, 2.0, behind);
+            near(before_gate(-45.0, -16.0, between), level);
+        }
     }
 
     #[test]

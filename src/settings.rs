@@ -31,7 +31,8 @@ pub struct MicrophoneReading {
     pub advanced: Reading,
     /// Whether the single effect values are in use, and not the simple ones.
     pub is_advanced: bool,
-    pub simple: Vec<Reading>,
+    /// Depth, Sparkle and Punch.
+    pub simple: [Reading; 3],
     pub effects: Vec<EffectReading>,
     /// `None` when the effects cannot be reset.
     pub reset: Option<Reset>,
@@ -44,6 +45,10 @@ impl MicrophoneReading {
 
     pub fn is_instrument(&self) -> bool {
         self.instrument.as_ref().is_some_and(Reading::is_on)
+    }
+
+    pub fn effect(&self, effect: Effect) -> Option<&EffectReading> {
+        self.effects.iter().find(|reading| reading.effect == effect)
     }
 }
 
@@ -141,6 +146,12 @@ impl Reading {
     /// Whether this is a switch that is on.
     pub fn is_on(&self) -> bool {
         self.text == "on"
+    }
+
+    /// Whether this is a switch that is off, and not one the device does not have
+    /// as expected.
+    pub fn is_off(&self) -> bool {
+        self.text == "off"
     }
 }
 
@@ -291,7 +302,7 @@ impl Channel {
             processing: read(&PROCESSING),
             advanced: read(&ADVANCED),
             is_advanced: self.is_advanced(nodes),
-            simple: SIMPLE.iter().map(read).collect(),
+            simple: SIMPLE.each_ref().map(read),
             effects: EFFECTS
                 .iter()
                 .map(|(effect, switch, values)| EffectReading {
@@ -369,6 +380,15 @@ impl Reset {
         format!("{}-reset", self.channel.source.id())
     }
 
+    pub fn source(self) -> Source {
+        self.channel.source
+    }
+
+    /// Whether Advanced is on for the channel now.
+    pub fn is_advanced(self, tree: &Node) -> bool {
+        self.channel.is_advanced(&Nodes::new(tree))
+    }
+
     pub fn question(self) -> Question {
         Question {
             text: format!(
@@ -395,7 +415,7 @@ impl Reset {
             .iter()
             .map(|property| step(property, Target::Slider(SIMPLE_WHEN_NEW)))
             .collect();
-        if self.channel.is_advanced(&Nodes::new(tree)) {
+        if self.is_advanced(tree) {
             vec![
                 advanced(false),
                 simple,

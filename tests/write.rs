@@ -554,12 +554,13 @@ fn turning_advanced_off_asks_and_shows_what_the_device_resets() {
     app.tap("#microphone-channelAdvancedProcessing");
     app.tap_when_shown("#confirm");
     assert_eq!(link.changes(), [advanced(false)]);
-    app.tap("#effect-compressor");
+    app.ctl(&["wait-gone", "#effect-compressor"]);
     link.send(&property_changed(&[28], "compressorGain", V::Double(1.0)));
-    app.shows("Gain 9.0 dB");
     // On again without a question: that resets nothing.
     app.tap("#microphone-channelAdvancedProcessing");
     assert_eq!(link.changes(), [advanced(true)]);
+    app.tap_when_shown("#effect-compressor");
+    app.reads("microphone-compressorGain", "9.0 dB");
 }
 
 #[test]
@@ -569,12 +570,13 @@ fn without_advanced_depth_sparkle_and_punch_replace_the_effect_values() {
     app.hides("id=microphone-channelDepth");
     app.tap("#effect-compressor");
     link.send(&advanced(false));
-    app.shows("Advanced is off: Depth, Sparkle and Punch set the effects.");
-    // Its values are only shown, and a switch only says what it is.
-    app.shows("Gain 2.0 dB");
-    app.hides("id=microphone-compressorGain-text");
-    app.tap("#microphone-compressorOn");
-    assert_eq!(link.changes(), Vec::<Vec<u8>>::new());
+    for caption in ["Fuller lows", "Brighter highs", "Tighter, more even"] {
+        app.shows(caption);
+    }
+    // Nothing of the single effects is left.
+    app.ctl(&["wait-gone", "#effect-compressor"]);
+    app.hides("compressorOn");
+    app.hides("compressorGain");
     press(&app, "#microphone-channelDepth", "right");
     // As in the USB recording of the RØDECaster App.
     let message = [
@@ -588,14 +590,31 @@ fn without_advanced_depth_sparkle_and_punch_replace_the_effect_values() {
         let expected = property_changed(&[28], name, level(0.59));
         assert_eq!(link.next_change(), expected);
     }
-    // What the device computes shows up in the effects.
     link.send(&property_changed(&[28], "compressorGain", V::Double(1.0)));
-    app.shows("Gain 9.0 dB");
     app.tap("#microphone-channelBypassProcessing");
     assert_eq!(link.changes().len(), 1);
     link.send(&advanced(true));
-    app.ctl(&["wait-for", "#microphone-compressorGain-text"]);
+    // What the device computed shows up in the effects.
+    app.reads("microphone-compressorGain", "9.0 dB");
     app.hides("id=microphone-channelDepth");
+}
+
+#[test]
+fn without_advanced_a_panning_is_told() {
+    let (app, mut link, _scratch) = real_tree();
+    let set = |name, v| property_changed(&[28], name, v);
+    let told = "Panned left 30 %. Change it in Advanced.";
+    link.send(&set("channelPan", V::Double(0.35)));
+    link.send(&set("channelAdvancedProcessing", V::Bool(false)));
+    app.shows(told);
+    link.send(&set("channelPan", V::Double(0.5)));
+    app.loses(told);
+    link.send(&set("channelPan", V::Double(0.35)));
+    app.shows(told);
+    link.send(&set("channelPanOn", V::Bool(false)));
+    app.loses(told);
+    link.send(&set("channelBypassProcessing", V::Bool(true)));
+    app.shows("Processing is off: the effects do nothing.");
 }
 
 #[test]
@@ -619,6 +638,8 @@ fn the_effects_are_reset_in_steps_and_advanced_stays_as_it_was() {
     // Everything else waits.
     app.tap("#microphone-channelBypassProcessing");
     assert_eq!(link.next_change(), advanced(false));
+    // The view does not follow the steps.
+    app.hides("id=microphone-channelDepth");
     for name in simple {
         assert_eq!(link.next_change(), set(name, level(0.6)));
     }

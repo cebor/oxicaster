@@ -16,6 +16,26 @@ _Avoid_: 48V, phantom (alone)
 The mode of the Microphone input for a guitar or bass, with a **Gain** of its own.
 _Avoid_: line-in, hi-Z
 
+**Processing**:
+All effects of a microphone together, on or off.
+_Avoid_: bypass (the property on the device, which is the opposite)
+
+**Advanced**:
+The mode of a microphone in which each effect is set by itself. While it is off, **Depth**, **Sparkle** and **Punch** set the effects.
+_Avoid_: expert mode; "simple mode" (say: Advanced off)
+
+**Depth**:
+How full the lows of a voice are.
+_Avoid_: bass
+
+**Sparkle**:
+How bright the highs of a voice are.
+_Avoid_: treble
+
+**Punch**:
+How tight and even the loudness of a voice is.
+_Avoid_: compression
+
 **Fader**:
 A control in the window of oxicaster. The Streamer X itself has none.
 _Avoid_: slider (except as the accessibility role), knob

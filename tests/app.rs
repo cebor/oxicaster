@@ -312,6 +312,18 @@ fn the_live_displays_follow_the_sound() {
     app.tap("#effect-de-esser");
     app.shows("Estimate: takes nothing away");
 
+    // Without Advanced, gate and compressor are told together.
+    let advanced = |on| property_changed(&[28], "channelAdvancedProcessing", V::Bool(on));
+    link.send(&advanced(false));
+    app.shows("Estimate: takes 9 dB away");
+    link.send(&property_changed(
+        &[28],
+        "noiseGateThreshold",
+        V::Double(1.0),
+    ));
+    app.shows("Estimate: turns the pause down");
+    link.send(&advanced(true));
+
     // Nothing is said about a microphone that is not in the sound.
     link.send(&property_changed(
         &[179],
@@ -578,6 +590,7 @@ fn settings_show_that_they_are_missing() {
         "microphone-channelBypassProcessing",
         "Processing unavailable",
     );
+    app.hides("Processing is off");
     link.send(&property_changed(&[2], "inputMicrophoneGain", V::Int(12)));
     app.reads("microphone-inputMicrophoneGain", "12 dB");
 }
@@ -604,7 +617,7 @@ fn nothing_but_the_handshake_is_sent_whatever_is_pressed() {
     for id in [
         "#choose-headset",
         "#choose-microphone",
-        "#effect-compressor",
+        "#microphone-channelDepth",
         "#microphone-inputMicrophoneGain",
         "#page-device",
     ] {

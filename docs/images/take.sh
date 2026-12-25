@@ -78,7 +78,6 @@ picture compressor 13.2 "${effects[@]}"
 
 ctl tap '#choose-wireless'
 ctl tap '#wireless-channelBypassProcessing'
-ctl tap '#effect-de-esser'
 press wireless-channelDepth up 12
 picture simple 17 "${effects[@]}"
 ctl quit

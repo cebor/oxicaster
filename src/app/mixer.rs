@@ -25,6 +25,8 @@ pub struct Sizes {
     /// The columns of the mix levels of a source, and those of an effect.
     pub strip: Pixels,
     pub effect: Pixels,
+    /// The height of the tiles of the effects, with the gap below them.
+    pub tiles: Pixels,
     /// Between the gain and the mix levels of a microphone.
     apart: Pixels,
     /// Between the panels, and around them.
@@ -47,6 +49,7 @@ impl Sizes {
             effects: (free * 0.44).clamp(px(90.0), px(340.0)),
             strip: px(40.0 + 56.0 * room),
             effect: px(66.0 + 34.0 * room),
+            tiles: px(if is_low { 50.0 } else { 88.0 }),
             apart: px(20.0 + 100.0 * room),
             gap: px(if is_low { 8.0 } else { 12.0 }),
             edge: px(if is_low { 12.0 } else { 16.0 }),

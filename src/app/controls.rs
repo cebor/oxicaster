@@ -4,7 +4,7 @@ use std::sync::mpsc;
 use std::time::Duration;
 
 use async_channel::Sender;
-use gpui::{Context, Pixels, Point, Window};
+use gpui::{Context, Pixels, Point, Task, Window};
 
 use super::{Oxicaster, Status, Update};
 use crate::device::Writer;
@@ -23,6 +23,13 @@ const SETTLE: Duration = Duration::from_millis(300);
 pub enum Asked {
     Flip(Setting),
     Reset(Reset),
+}
+
+/// A reset on its way. Its steps flip Advanced; the view stays as it was.
+pub struct Resetting {
+    pub source: Source,
+    pub is_advanced: bool,
+    _steps: Task<()>,
 }
 
 /// What the pointer holds: a fader, or a point with a setting for each of its
@@ -206,7 +213,8 @@ impl Oxicaster {
     fn reset(&mut self, reset: Reset, cx: &mut Context<Self>) {
         let Some(tree) = &self.tree else { return };
         let steps = reset.steps(tree);
-        self.resetting = Some(cx.spawn(async move |this, cx| {
+        let is_advanced = reset.is_advanced(tree);
+        let steps = cx.spawn(async move |this, cx| {
             for step in steps {
                 let went_on = this.update(cx, |this, cx| {
                     let writes: Option<Vec<_>> = this
@@ -227,7 +235,12 @@ impl Oxicaster {
                 this.resetting = None;
                 cx.notify();
             });
-        }));
+        });
+        self.resetting = Some(Resetting {
+            source: reset.source(),
+            is_advanced,
+            _steps: steps,
+        });
     }
 
     pub(super) fn grab(&mut self, what: &[(Setting, Way)], from: Point<Pixels>) {
