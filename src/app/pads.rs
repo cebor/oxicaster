@@ -236,9 +236,6 @@ impl Oxicaster {
         let locked = match pad.function {
             Function::Sound => Some("Sound pads can only be looked at for now."),
             Function::Unknown => Some("oxicaster does not know this pad."),
-            _ if !settings::is_open_bank(pad.slot.bank()) => {
-                Some("Only pads on bank 3 can be changed for now.")
-            }
             _ => None,
         };
         let content = content

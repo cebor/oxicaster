@@ -40,7 +40,6 @@ machine, no browser, no account.
 - **See what you hear.** The sound runs live through the pictures of the effects:
   what the gate shuts out, what the compressor takes away.
 - **Set your pads.** Name, color and every value of effect, mixer and MIDI pads.
-  For now only on bank 3.
 - **Stay in sync.** Turn the dial on the device and the fader in the app moves.
 - **Look inside.** The Device page shows the whole state of the Streamer X and
   every change as it happens.
@@ -71,7 +70,7 @@ Punch set the effects for you.
 | Selected microphone | ✅ | ✅ |
 | Phantom power (P48) and instrument input of Microphone | ✅ | ✅ |
 | Mute | ✅ | – |
-| Effect, mixer and MIDI pads that exist | ✅ | only on bank 3 for now |
+| Effect, mixer and MIDI pads that exist | ✅ | ✅ |
 | Sound pads | name and color | – |
 | Making and clearing pads | – | – |
 

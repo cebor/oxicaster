@@ -13,7 +13,7 @@ mod pads;
 
 pub use pads::{
     Function, NAME_LENGTH, PadReading, Slot, Voice, VoiceReading, can_be_in_name, count_banks,
-    device_bank, first_voice, is_open_bank, read_pads,
+    device_bank, first_voice, read_pads,
 };
 
 use crate::state::{Change, Node, Path, Value};
@@ -191,7 +191,6 @@ pub enum Group {
     Selection,
     /// What the input is set up for: phantom power, instrument.
     Input,
-    /// Pads on the open banks.
     Pads,
 }
 

@@ -4,8 +4,6 @@
 //! Source: the USB recording of the RØDECaster App of 2026-12-27, see `SPEC.md`
 //! 4.7. A pad and its voice effects are found by `padIdx` and `effectsIdx`.
 
-use std::ops::Range;
-
 use super::{
     Control, Group, Nodes, Owner, Place, Property, Question, Reading, Setting, Spot, Unit, Write,
     changeable,
@@ -15,10 +13,6 @@ use crate::state::{Node, Value};
 /// The most banks there can be, according to the release notes of firmware 1.1.5.
 const BANKS: usize = 16;
 const PADS_PER_BANK: usize = 4;
-
-/// The banks whose pads can be changed. Opened further only on Felix's word,
-/// after a dump has shown that a test changed nothing but the tested pads.
-const OPEN_BANKS: Range<usize> = 2..3;
 
 const SOUND: i32 = 1;
 const EFFECT: i32 = 2;
@@ -31,11 +25,6 @@ const DUCKING: i32 = 4;
 
 /// The most characters a name was seen with.
 pub const NAME_LENGTH: usize = 40;
-
-/// Whether the pads of a bank can be changed.
-pub fn is_open_bank(bank: usize) -> bool {
-    OPEN_BANKS.contains(&bank)
-}
 
 /// Whether a character may be typed into a name. The recording has only those of
 /// up to two bytes.
@@ -118,8 +107,7 @@ impl Slot {
 
     /// Whether anything of the pad may be changed.
     pub(super) fn is_open(self, nodes: &Nodes) -> bool {
-        is_open_bank(self.bank())
-            && matches!(self.code("padType", nodes), Some(EFFECT | MIXER | MIDI))
+        matches!(self.code("padType", nodes), Some(EFFECT | MIXER | MIDI))
     }
 }
 

@@ -31,7 +31,7 @@ physical faders, and RØDE makes the RØDECaster App only for Windows and macOS.
 |Selected microphone|yes|yes|
 |Mute|yes|no|
 |Phantom power (P48) and instrument input of Microphone, with the gain for instruments|yes|yes|
-| Effect, mixer and MIDI pads that exist | yes | only on bank 3, until Felix opens the others |
+| Effect, mixer and MIDI pads that exist | yes | yes |
 | Sound pads | name, color | not yet; loading sounds comes last |
 | Making, clearing and changing the type of pads | – | not yet |
 
@@ -84,8 +84,8 @@ Fixed decisions:
   `bcdDevice` 0x0121
   ([ADR 0001](docs/adr/0001-write-mix-levels-by-position.md)).
 - **Only approved groups** (`APPROVED` in `src/device.rs`) reach the real device:
-  mix levels, gain, effects, selection, input, pads. Of the pads, only those on the
-  banks in `OPEN_BANKS` (`src/settings/pads.rs`), now bank 3.
+  mix levels, gain, effects, selection, input, pads. Of the pads, only effect, mixer
+  and MIDI pads that exist, on every bank since the test on bank 3.
 - **A backup first.** Each connect saves the dump to `oxicaster/` in the state
   directory of the user, readable only by the user. The last ten stay. Without a
   backup, nothing can be changed.
@@ -434,7 +434,7 @@ reached again with oxicaster.
 
 ### 4.7 Pads
 
-oxicaster changes the values of effect, mixer and MIDI pads that exist, only on bank 3.
+oxicaster changes the values of effect, mixer and MIDI pads that exist.
 The device takes them with `transferModeType` 0 (own dumps of 2026-12-27).
 Recorded on 2026-12-27: the RØDECaster App made one pad on bank 3 an effect, mixer and
 MIDI pad in turn and moved every control. Sound pads and the custom sound of censor were

@@ -390,44 +390,22 @@ fn values_stop_at_their_limits() {
     ends(&app, &mut link, "padTriggerChannel", &PAD, int(1), int(16));
 }
 
-/// Presses everything there is of an effect pad.
-fn press_everything(app: &App, pad: &str) {
-    for id in ["reverbOn", "robotOn", "voiceDisguiseOn", "pitchShiftOn"] {
-        app.tap(&format!("#{pad}-{id}"));
-    }
-    app.tap("#voice-pitch-shift");
-    let semitones = format!("#{pad}-pitchShiftSemitones");
-    press(app, &semitones, "right");
-    drag(app, &semitones, 40.0, "4", "50");
-    app.tap("#voice-reverb");
-    press(app, &format!("#{pad}-reverbMix"), "right");
-    for text in ["reverbModel", "padColourIndex", "padEffectTriggerMode"] {
-        app.tap(&format!("#{pad}-{text}-text"));
-        app.hides(&format!("id={pad}-{text}-0 "));
-    }
-    app.tap("#pad-name-text");
-    app.ctl(&["type", "x"]);
-    app.ctl(&["key", "enter"]);
-    app.hides("id=pad-name ");
-}
-
 #[test]
-fn pads_of_other_banks_can_only_be_looked_at() {
+fn pads_of_other_banks_change_their_own_nodes() {
     let (app, mut link, _scratch) = real_tree();
     app.tap("#page-pads");
     app.shows("Bank 1 is on the device");
     app.reads("pad-0-padColourIndex", "Red");
     app.tap("#pad-2");
     app.reads("pad-2-pitchShiftSemitones", "+7.0");
-    app.shows("Only pads on bank 3 can be changed for now.");
-    press_everything(&app, "pad-2");
-    // The mixer pad.
-    app.tap("#pad-1");
-    app.shows("Mixer pad");
-    app.tap("#pad-1-padMixerMode-text");
-    app.tap("#bank-2");
-    app.tap("#bank-3");
-    assert_eq!(link.changes(), NOTHING);
+    press(&app, "#pad-2-pitchShiftSemitones", "right");
+    app.tap("#pad-2-padColourIndex-3");
+    // Its place among the children is not its `padIdx`.
+    let expected = [
+        property_changed(&[219, 0], "pitchShiftSemitones", level(7.1)),
+        property_changed(&[217, 1], "padColourIndex", V::Int(3)),
+    ];
+    assert_eq!(link.changes(), expected);
 }
 
 #[test]
