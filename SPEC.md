@@ -459,7 +459,8 @@ in the `EFFECTS_PARAMETERS` of `PADEFFECTS` with the same `effectsIdx`.
 |`padColourIndex`|int|0 to 11, from red to pink|
 
 **Effect pad.** `padEffectTriggerMode` (int) is 0 momentary, 1 latching. The app always
-sets `padEffectInput` to 7 and has no control for it. The switches are bool, the values
+sets `padEffectInput` to 7 and has no control for it. With 7, pitch shift was heard on
+the Microphone; Headset and Wireless were not tried. The switches are bool, the values
 double:
 
 |Effect|Switch|Values|
@@ -553,7 +554,7 @@ and conversion, and is done when a fresh dump has the written value.
 - Do mix levels follow the dB table of the Pro II?
 - What is the HID interface of `19f7:0051` for?
 - Can pads be changed without `transferModeType` 2?
-- What does `padEffectInput` 7 mean?
+- What does `padEffectInput` 7 mean, and does an effect pad act on Headset and Wireless?
 - How do the cuts, delay and decay of reverb and echo convert between their ends?
 
 ## 7. Recording the RØDECaster App
