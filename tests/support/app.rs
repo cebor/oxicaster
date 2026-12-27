@@ -24,7 +24,11 @@ impl App {
             .stderr(Stdio::null())
             .spawn()
             .unwrap();
-        Self { host, control }
+        let app = Self { host, control };
+        // `ctl` alone waits 5 s, too short for the first start on a machine that
+        // draws without a GPU.
+        app.ctl(&["--wait", "60000", "info"]);
+        app
     }
 
     pub fn simulated(scratch: &Scratch, device: &Path) -> Self {
@@ -32,8 +36,14 @@ impl App {
     }
 
     pub fn try_ctl(&self, command: &[&str]) -> Result<String, String> {
+        // Options of `ctl` come before the socket.
+        let (options, command) = match command {
+            ["--wait", ms, command @ ..] => (vec!["--wait", *ms], command),
+            _ => (Vec::new(), command),
+        };
         let output = oxicaster()
             .arg("ctl")
+            .args(options)
             .arg(&self.control)
             .args(command)
             .output()
