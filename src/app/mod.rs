@@ -225,6 +225,9 @@ pub struct Oxicaster {
     asking: Option<controls::Asked>,
     /// Resets effects step by step. The controls wait for it.
     resetting: Option<controls::Resetting>,
+    clearing: Option<controls::Clearing>,
+    /// A pad the device did not clear.
+    kept: Option<settings::Slot>,
     /// The name of a pad, while it is typed.
     naming: Option<controls::Naming>,
     name_focus: FocusHandle,
@@ -290,6 +293,8 @@ impl Oxicaster {
             drag: None,
             asking: None,
             resetting: None,
+            clearing: None,
+            kept: None,
             naming: None,
             name_focus,
             expanded: HashSet::from([Path::new()]),
@@ -330,6 +335,8 @@ impl Oxicaster {
         self.drag = None;
         self.asking = None;
         self.resetting = None;
+        self.clearing = None;
+        self.kept = None;
         self.naming = None;
         self.sound_failed = None;
         cx.notify();
@@ -443,7 +450,15 @@ impl Oxicaster {
             Update::Event(Event::Name(name)) => self.device = Some(name),
             // Without a dump, the tree is that of an earlier session.
             Update::Event(_) if !is_connected => {}
-            Update::Event(Event::Message(Message::State(tree))) => self.replace_tree(tree),
+            Update::Event(Event::Message(Message::State(tree))) => {
+                if let Some(clearing) = self.clearing.take() {
+                    self.kept = Some(clearing.slot).filter(|slot| slot.is_taken(&tree));
+                }
+                self.replace_tree(tree);
+            }
+            // The state that is on its way contains it, and until then the paths
+            // of the device may differ from those of the app.
+            Update::Event(Event::Message(Message::Change { .. })) if self.clearing.is_some() => {}
             Update::Event(Event::Unreadable(_)) => self.lost += 1,
             Update::Event(Event::Message(Message::Change { path, change })) => {
                 self.change(path, change);
@@ -458,6 +473,7 @@ impl Oxicaster {
             self.drag = None;
             self.asking = None;
             self.resetting = None;
+            self.clearing = None;
             self.naming = None;
         }
     }

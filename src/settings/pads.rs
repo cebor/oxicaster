@@ -1,12 +1,12 @@
-//! The settings of the pads. Only pads that exist are changed; none is made,
-//! cleared or given another type.
+//! The settings of the pads, and clearing them. Only pads that exist are
+//! changed; none is made or given another type.
 //!
 //! Source: the USB recording of the RØDECaster App of 2026-12-27, see `SPEC.md`
 //! 4.7. A pad and its voice effects are found by `padIdx` and `effectsIdx`.
 
 use super::{
-    Control, Group, Nodes, Owner, Place, Property, Question, Reading, Setting, Spot, Unit, Write,
-    changeable,
+    Control, Edit, Group, Nodes, Owner, Place, Property, Question, Reading, Setting, Spot, Unit,
+    Write, changeable, encode_size, encode_start, frame,
 };
 use crate::state::{Node, Value};
 
@@ -108,6 +108,51 @@ impl Slot {
     /// Whether anything of the pad may be changed.
     pub(super) fn is_open(self, nodes: &Nodes) -> bool {
         matches!(self.code("padType", nodes), Some(EFFECT | MIXER | MIDI))
+    }
+
+    /// The write that clears the pad: its node goes away, the voice effects stay,
+    /// like in the RØDECaster App. `None` for a pad that cannot be changed, and
+    /// where the recording shows no such case: a pad that is active or plays a
+    /// sound of its own.
+    pub fn clear(self, tree: &Node) -> Option<Write> {
+        let nodes = Nodes::new(tree);
+        let (spot, node) = self.node(&Place::Pad, &nodes)?;
+        let is_off = |name| node.property(name) == Some(&Value::Bool(false));
+        if !self.is_open(&nodes) || !is_off("padActive") || !is_off("padMixerCensorCustom") {
+            return None;
+        }
+        let (path, index) = (vec![spot.index], spot.child?);
+        let mut message = encode_start(4, &path);
+        encode_size(&mut message, index);
+        Some(Write {
+            group: Group::ClearPads,
+            path,
+            edit: Edit::Remove { index },
+            report: frame(&message)?,
+        })
+    }
+
+    /// What to ask before the pad is cleared.
+    pub fn clear_question(self, tree: &Node) -> Option<Question> {
+        self.clear(tree)?;
+        let pad = read_pad(&Nodes::new(tree), self)?;
+        let name = match pad.name.text.as_str() {
+            "" => "this pad".into(),
+            name => format!("\u{201c}{name}\u{201d}"),
+        };
+        Some(Question {
+            text: format!(
+                "Clear {name} on bank {}? Its name, color and values are lost. oxicaster cannot \
+                 bring it back or make a new pad yet; that takes the RØDECaster App.",
+                self.bank() + 1
+            ),
+            confirm: "Clear pad",
+        })
+    }
+
+    /// Whether the place has a pad.
+    pub fn is_taken(self, tree: &Node) -> bool {
+        self.pads(&Nodes::new(tree)).next().is_some()
     }
 }
 

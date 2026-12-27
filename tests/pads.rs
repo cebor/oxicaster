@@ -491,6 +491,131 @@ fn looking_at_pads_leaves_the_device_alone() {
     assert_eq!(link.changes(), NOTHING);
 }
 
+/// Two pads on bank 3 of the small tree: the effect pad 9, and behind it the
+/// mixer pad 10.
+fn two_pads(first: bool) -> N {
+    let mut pads = Vec::new();
+    if first {
+        pads.push(pad(9, EFFECT));
+    }
+    pads.push(pad(10, MIXER));
+    n(
+        "ROOT",
+        vec![],
+        vec![
+            n("GUI", vec![("selectedBank", V::Int(2))], vec![]),
+            n("SOUNDPADS", vec![], pads),
+            n("PADEFFECTS", vec![], vec![voices(9)]),
+        ],
+    )
+}
+
+fn clearing() -> (App, Link, SimulatedDevice, Scratch) {
+    let (app, link, device, scratch) = connected(&two_pads(true));
+    app.tap("#page-pads");
+    app.tap("#pad-9");
+    app.shows("Effect pad");
+    (app, link, device, scratch)
+}
+
+#[test]
+fn clears_a_pad_and_reads_the_state_again() {
+    let (app, mut link, _device, _scratch) = clearing();
+    app.tap("#clear-pad");
+    app.shows_part("on bank 3? Its name, color and values are lost.");
+    app.tap("#cancel");
+    app.ctl(&["wait-gone", "#cancel"]);
+    assert_eq!(link.changes(), NOTHING);
+
+    app.tap("#clear-pad");
+    app.tap_when_shown("#confirm");
+    assert_eq!(link.next_change(), child_removed(&[1], 0));
+    link.expect_handshake();
+    app.shows("Empty pad");
+    // Until the state is here, nothing can be changed, and what the device
+    // reports meanwhile does not count.
+    app.tap("#pad-10");
+    app.reads("pad-10-padGain", "-12.0 dB");
+    app.hides("id=clear-pad ");
+    app.tap("#pad-10-padGain");
+    app.ctl(&["key", "right"]);
+    link.send(&property_changed(&[1, 1], "padGain", V::Double(-6.0)));
+    assert_eq!(link.changes(), NOTHING);
+
+    link.send(&full_sync(&two_pads(false)));
+    app.ctl(&["wait-for", "#clear-pad"]);
+    press(&app, "#pad-10-padGain", "right");
+    let trim = property_changed(&[1, 0], "padGain", level(-11.9));
+    assert_eq!(link.changes(), [trim]);
+    app.hides("did not clear");
+}
+
+/// What the RØDECaster App sent when it cleared the pad.
+#[test]
+fn clears_like_the_rodecaster_app() {
+    let (app, mut link, _scratch) = with_pad(EFFECT);
+    app.tap("#clear-pad");
+    app.tap_when_shown("#confirm");
+    assert_eq!(hex(&link.next_change()), "04 01 01 01 d9 01 08");
+}
+
+#[test]
+fn a_pad_the_device_keeps_stays() {
+    let (app, mut link, _device, _scratch) = clearing();
+    app.tap("#clear-pad");
+    app.tap_when_shown("#confirm");
+    link.next_change();
+    link.expect_handshake();
+    link.send(&full_sync(&two_pads(true)));
+    app.shows("The Streamer X did not clear the pad: Bank 3, bottom left.");
+    app.shows("Effect pad");
+    // The pads behind it are written where they are.
+    app.tap("#pad-10");
+    press(&app, "#pad-10-padGain", "right");
+    let trim = property_changed(&[1, 1], "padGain", level(-11.9));
+    assert_eq!(link.changes(), [trim]);
+}
+
+#[test]
+fn no_state_after_clearing_locks_everything() {
+    let (app, mut link, _device, _scratch) = clearing();
+    app.tap("#clear-pad");
+    app.tap_when_shown("#confirm");
+    link.next_change();
+    link.expect_handshake();
+    app.shows_part("did not send its state after a pad was cleared");
+    app.shows("Reconnect");
+    app.tap("#pad-10");
+    app.tap("#pad-10-padGain");
+    app.ctl(&["key", "right"]);
+    assert_eq!(link.changes(), NOTHING);
+}
+
+#[test]
+fn only_pads_that_are_off_and_can_be_changed_are_cleared() {
+    let (app, mut link, _scratch) = with_pad(EFFECT);
+    app.ctl(&["wait-for", "#clear-pad"]);
+    // It turns on while the app asks.
+    app.tap("#clear-pad");
+    app.ctl(&["wait-for", "#confirm"]);
+    link.send(&set("padActive", V::Bool(true)));
+    app.ctl(&["wait-gone", "#confirm"]);
+    app.ctl(&["wait-gone", "#clear-pad"]);
+    link.send(&set("padActive", V::Bool(false)));
+    link.send(&set("padMixerCensorCustom", V::Bool(true)));
+    app.ctl(&["wait-idle"]);
+    app.hides("id=clear-pad ");
+    link.send(&set("padMixerCensorCustom", V::Bool(false)));
+    app.ctl(&["wait-for", "#clear-pad"]);
+    link.send(&set("padType", V::Int(1)));
+    app.ctl(&["wait-gone", "#clear-pad"]);
+    link.send(&set("padType", V::Int(EFFECT)));
+    app.ctl(&["wait-for", "#clear-pad"]);
+    link.send(&child_added(&[217], 9, &pad(9, EFFECT)));
+    app.ctl(&["wait-gone", "#clear-pad"]);
+    assert_eq!(link.changes(), NOTHING);
+}
+
 #[test]
 fn a_pad_is_found_by_its_index_and_not_by_its_place() {
     let (app, mut link, _scratch) = with_pad(MIXER);

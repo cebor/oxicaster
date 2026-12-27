@@ -8,7 +8,7 @@
 
 use std::fmt;
 use std::fs::{self, File, OpenOptions};
-use std::io::{self, Read, Write};
+use std::io::{self, Read, Seek, Write};
 use std::os::fd::AsFd;
 use std::os::unix::fs::FileTypeExt;
 use std::os::unix::net::UnixStream;
@@ -31,6 +31,7 @@ const APPROVED: &[Group] = &[
     Group::Selection,
     Group::Input,
     Group::Pads,
+    Group::ClearPads,
 ];
 
 const VENDOR: &str = "000019F7";
@@ -225,6 +226,17 @@ impl Writer {
             Link::Hidraw(file) => send(file, change.report()),
             Link::Socket(socket) => send(socket, change.report()),
             Link::Recording(_) => Ok(()),
+        }
+    }
+
+    /// Makes the device send its whole state again, with the handshake that every
+    /// session starts with.
+    pub fn ask_for_state(&mut self) -> io::Result<()> {
+        match &mut self.link {
+            Link::Hidraw(file) => shake_hands(file),
+            Link::Socket(socket) => shake_hands(socket),
+            // The reading thread shares the position in the file.
+            Link::Recording(file) => file.rewind(),
         }
     }
 }

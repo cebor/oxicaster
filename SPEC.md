@@ -33,7 +33,8 @@ physical faders, and RØDE makes the RØDECaster App only for Windows and macOS.
 |Phantom power (P48) and instrument input of Microphone, with the gain for instruments|yes|yes|
 | Effect, mixer and MIDI pads that exist | yes | yes |
 | Sound pads | name, color | not yet; loading sounds comes last |
-| Making, clearing and changing the type of pads | – | not yet |
+| Clearing effect, mixer and MIDI pads | – | yes |
+| Making pads and changing their type | – | not yet |
 
 Out of scope: firmware updates (they can brick the device) and UNIFY/multitrack.
 
@@ -118,6 +119,10 @@ Fixed decisions:
 - A name of a pad is sent once, when the user leaves the field, with at most 40
   characters. Turning Custom of a MIDI pad off asks first, because the device then sets
   its default message ([4.7](#47-pads)).
+- "Clear pad" asks first. It is offered only for a pad that is off and plays no sound
+  of its own, because the recording shows no other case. Then oxicaster reads the
+  whole state again
+  ([ADR 0002](docs/adr/0002-read-the-state-again-after-clearing-a-pad.md)).
 - When nodes move in the state tree, a held fader is dropped.
 - A change made on the device moves the control in the app, except while the user
   holds it.
@@ -457,14 +462,15 @@ in the `EFFECTS_PARAMETERS` of `PADEFFECTS` with the same `effectsIdx`.
 **What the app does:**
 
 - It sets `SYSTEM.transferModeType` to 2 when the page of the pads opens and to 0 when
-  it closes. Changes of values do not need this. Pads and ducking could be heard
+  it closes. Changes of values and clearing do not need this. Pads and ducking could be heard
   meanwhile.
 - **New pad**: "child added" with an empty node, then one "property changed" for each
   property, `padIdx` last. The same for the effect block, if there is none.
 - **Other type**: the effect block back to its defaults, `PAD` removed, and a new one
   added. Name, color and all values are lost, so the app asks first.
-- **Clear**: `PAD` removed. The effect block stays, and is used again by the next pad
-  there. It was still in the dump afterwards.
+- **Clear**: `PAD` removed (`04 01 01 01 d9 01 08` for child 8 of node 217). The effect
+  block stays, and is used again by the next pad there. It was still in the dump
+  afterwards.
 - Choosing an effect pad or its Latching sets `padActive` to `true`.
 
 **All pads:**
@@ -558,6 +564,7 @@ Take this into account when comparing dumps around a session of that app.
 |P48, Instrument, gain for instruments|a dump after each write, with P48 on its own and in both orders with Instrument; after putting everything back, 0 of 3164 entries differed|
 |USB recording of the RØDECaster App with one pad on bank 3|no write to a pad of bank 1 or 2; the dump after it differed from the one before only in the effect block left behind and the value of [4.9](#49-what-the-rødecaster-app-writes-when-it-connects)|
 |Values of an effect, mixer and MIDI pad on bank 3, changed with oxicaster in two rounds|the dumps after them differed from the ones before in 25 and 16 values: only of these three pads, the effect block of the first, and `duckerDepth`. The second has a new name, the excluded Microphone, and the MIDI message, channel and values|
+|An effect pad cleared with oxicaster, then the color of the mixer pad behind it|the dump after it differed from the one before only in the missing `PAD` and that color|
 |Live displays|tested with Felix's voice|
 
 Raw dumps and the HID packets of the recording (`rode-app.pcap`) are only in the
@@ -576,7 +583,7 @@ and conversion, and is done when a fresh dump has the written value.
 - Is the gain of Wireless in dB?
 - Do mix levels follow the dB table of the Pro II?
 - What is the HID interface of `19f7:0051` for?
-- Can pads be made and cleared without `transferModeType` 2?
+- Can pads be made without `transferModeType` 2?
 - Does the device show another empty bank once bank 4 has a pad?
 - What does `padEffectInput` 7 mean, and does an effect pad act on Headset and Wireless?
 - How do the cuts, delay and decay of reverb and echo convert between their ends?

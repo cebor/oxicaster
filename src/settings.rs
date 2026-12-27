@@ -192,16 +192,19 @@ pub enum Group {
     /// What the input is set up for: phantom power, instrument.
     Input,
     Pads,
+    /// Taking pads away.
+    ClearPads,
 }
 
 impl Group {
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 7] = [
         Self::MixLevels,
         Self::Gain,
         Self::Effects,
         Self::Selection,
         Self::Input,
         Self::Pads,
+        Self::ClearPads,
     ];
 }
 
@@ -847,27 +850,17 @@ impl Setting {
         let (spot, node) = self.node(nodes)?;
         let path = spot.path();
         let value = new(control, node.property(self.property.name)?)?;
-        // "Property changed", in the node at this path.
-        let mut message = vec![1];
-        encode_size(&mut message, path.len());
-        for index in &path {
-            encode_size(&mut message, *index);
-        }
+        let mut message = encode_start(1, &path);
         encode_text(&mut message, self.property.name);
         encode_value(&mut message, &value)?;
-        let mut report = [0; 256];
-        report[0] = 3;
-        report[1..5].copy_from_slice(&u32::try_from(message.len()).ok()?.to_le_bytes());
-        // Longer ones need several reports; no setting has such a value.
-        report[5..]
-            .get_mut(..message.len())?
-            .copy_from_slice(&message);
         Some(Write {
             group: self.property.group?,
             path,
-            name: self.property.name,
-            value,
-            report,
+            edit: Edit::Set {
+                name: self.property.name,
+                value,
+            },
+            report: frame(&message)?,
         })
     }
 }
@@ -888,14 +881,21 @@ impl Spot {
     }
 }
 
-/// A new value for a property the device has, in the type it has there.
+/// A change of the node at a path.
 #[derive(Clone)]
 pub struct Write {
     group: Group,
     path: Path,
-    name: &'static str,
-    value: Value,
+    edit: Edit,
     report: [u8; 256],
+}
+
+#[derive(Clone)]
+enum Edit {
+    /// A new value for a property the device has, in the type it has there.
+    Set { name: &'static str, value: Value },
+    /// Takes the child with this index away.
+    Remove { index: usize },
 }
 
 impl Write {
@@ -909,24 +909,65 @@ impl Write {
     }
 
     pub fn is_same_setting(&self, other: &Self) -> bool {
-        self.path == other.path && self.name == other.name
+        match (&self.edit, &other.edit) {
+            (
+                Edit::Set { name, .. },
+                Edit::Set {
+                    name: other_name, ..
+                },
+            ) => self.path == other.path && name == other_name,
+            _ => false,
+        }
+    }
+
+    /// Whether other nodes have another path after it.
+    pub fn moves_nodes(&self) -> bool {
+        matches!(self.edit, Edit::Remove { .. })
     }
 
     /// Whether the state tree already has this value.
     pub fn is_in(&self, tree: &Node) -> bool {
-        tree.at(&self.path)
-            .and_then(|node| node.property(self.name))
-            == Some(&self.value)
+        match &self.edit {
+            Edit::Set { name, value } => {
+                tree.at(&self.path).and_then(|node| node.property(name)) == Some(value)
+            }
+            Edit::Remove { .. } => false,
+        }
     }
 
     /// The same change for the state tree of the app.
     pub fn change(&self) -> (Path, Change) {
-        let change = Change::PropertySet {
-            name: self.name.to_owned(),
-            value: self.value.clone(),
+        let change = match &self.edit {
+            Edit::Set { name, value } => Change::PropertySet {
+                name: (*name).to_owned(),
+                value: value.clone(),
+            },
+            Edit::Remove { index } => Change::ChildRemoved { index: *index },
         };
         (self.path.clone(), change)
     }
+}
+
+/// The start of a message of this kind about the node at this path.
+fn encode_start(kind: u8, path: &[usize]) -> Vec<u8> {
+    let mut message = vec![kind];
+    encode_size(&mut message, path.len());
+    for index in path {
+        encode_size(&mut message, *index);
+    }
+    message
+}
+
+/// The report with this message. `None` when it needs several; no setting has
+/// such a value.
+fn frame(message: &[u8]) -> Option<[u8; 256]> {
+    let mut report = [0; 256];
+    report[0] = 3;
+    report[1..5].copy_from_slice(&u32::try_from(message.len()).ok()?.to_le_bytes());
+    report[5..]
+        .get_mut(..message.len())?
+        .copy_from_slice(message);
+    Some(report)
 }
 
 /// JUCE's compressed int: the number of bytes, then the bytes, little-endian.

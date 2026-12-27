@@ -367,6 +367,15 @@ impl Link {
         message.to_vec()
     }
 
+    /// Waits until oxicaster asks for the whole state again.
+    pub fn expect_handshake(&mut self) {
+        let mut received = vec![0; handshake().len()];
+        self.0
+            .read_exact(&mut received)
+            .expect("no handshake arrived");
+        assert_eq!(received, handshake());
+    }
+
     /// The changes that arrive until there is none for a while.
     pub fn changes(&mut self) -> Vec<Vec<u8>> {
         let mut changes = Vec::new();

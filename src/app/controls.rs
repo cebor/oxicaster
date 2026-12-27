@@ -21,11 +21,23 @@ const PACE: Duration = Duration::from_millis(20);
 /// recording of the RØDECaster App it took up to 31 ms.
 const SETTLE: Duration = Duration::from_millis(300);
 
+/// How long the device gets to send its state again.
+const STATE: Duration = Duration::from_secs(5);
+
 /// What the app does when its question is answered with yes.
 #[derive(Clone, Copy)]
 pub enum Asked {
     Flip(Setting),
     Reset(Reset),
+    Clear(Slot),
+}
+
+/// A pad that is being cleared. Nothing can be changed until the device has sent
+/// its state again: if it kept the pad, the pads behind it are not where the app
+/// would expect them.
+pub struct Clearing {
+    pub slot: Slot,
+    _timeout: Task<()>,
 }
 
 /// A reset on its way. Its steps flip Advanced; the view stays as it was.
@@ -78,7 +90,14 @@ pub fn send_changes(mut writer: Writer, changes: &mpsc::Receiver<Write>, app: &S
             waiting.push(newer);
         }
         for change in &waiting {
-            if let Err(e) = writer.change(change) {
+            let sent = writer.change(change).and_then(|()| {
+                if change.moves_nodes() {
+                    std::thread::sleep(SETTLE);
+                    writer.ask_for_state()?;
+                }
+                Ok(())
+            });
+            if let Err(e) = sent {
                 drop(app.send_blocking(Update::WriteFailed(e.to_string())));
                 return;
             }
@@ -97,6 +116,7 @@ impl Oxicaster {
     pub(super) fn can_change(&self, group: Group) -> bool {
         matches!(self.status, Status::Connected)
             && !self.is_stuck()
+            && self.clearing.is_none()
             && self.access.groups.contains(&group)
     }
 
@@ -299,6 +319,7 @@ impl Oxicaster {
         match self.asking? {
             Asked::Flip(setting) => setting.question(self.tree.as_ref()?),
             Asked::Reset(reset) => Some(reset.question()),
+            Asked::Clear(slot) => slot.clear_question(self.tree.as_ref()?),
         }
     }
 
@@ -311,8 +332,33 @@ impl Oxicaster {
         match asked {
             Some(Asked::Flip(setting)) => self.flip_now(setting, cx),
             Some(Asked::Reset(reset)) => self.reset(reset, cx),
+            Some(Asked::Clear(slot)) => self.clear(slot, cx),
             None => {}
         }
+    }
+
+    fn clear(&mut self, slot: Slot, cx: &mut Context<Self>) {
+        let Some(write) = self.tree.as_ref().and_then(|tree| slot.clear(tree)) else {
+            return;
+        };
+        self.write(vec![write], cx);
+        let timeout = cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(STATE).await;
+            // Fails only when the app is gone.
+            let _ = this.update(cx, |this, cx| {
+                if this.clearing.take().is_some() {
+                    this.write_failed = Some(
+                        "the Streamer X did not send its state after a pad was cleared".into(),
+                    );
+                    cx.notify();
+                }
+            });
+        });
+        self.kept = None;
+        self.clearing = Some(Clearing {
+            slot,
+            _timeout: timeout,
+        });
     }
 
     fn reset(&mut self, reset: Reset, cx: &mut Context<Self>) {

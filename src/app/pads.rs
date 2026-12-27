@@ -6,11 +6,14 @@ use gpui::{
     prelude::*, px, text,
 };
 
+use super::controls::Asked;
 use super::mixer::{Look, Sizes};
-use super::parts::{SMALL, any, heading, lit, panel, pressable, said, scroll, tab, toggled};
+use super::parts::{
+    SMALL, any, button, heading, lit, panel, pressable, said, scroll, tab, toggled,
+};
 use super::{Oxicaster, theme};
 use crate::settings::{
-    self, Control, Function, PadReading, Reading, Setting, Slot, Voice, VoiceReading,
+    self, Control, Function, Group, PadReading, Reading, Setting, Slot, Voice, VoiceReading,
 };
 use crate::state::Node;
 
@@ -238,6 +241,12 @@ impl Oxicaster {
             Function::Unknown => Some("oxicaster does not know this pad."),
             _ => None,
         };
+        let slot = pad.slot;
+        let can_clear = self.can_change(Group::ClearPads)
+            && self
+                .tree
+                .as_ref()
+                .is_some_and(|tree| slot.clear(tree).is_some());
         let content = content
             .child(
                 div()
@@ -253,9 +262,9 @@ impl Oxicaster {
                     .flex()
                     .flex_none()
                     .items_center()
-                    .justify_between()
+                    .gap_4()
                     .h(px(32.0))
-                    .child(heading(title))
+                    .child(heading(title).flex_1())
                     .children(trigger.map(|trigger| {
                         div()
                             .flex()
@@ -269,7 +278,12 @@ impl Oxicaster {
                                     .child(text!("Trigger")),
                             )
                             .child(self.segments(trigger, cx))
-                    })),
+                    }))
+                    .when(can_clear, |row| {
+                        row.child(button("clear-pad", "Clear pad").on_click(cx.listener(
+                            move |this, _, window, cx| this.ask(Asked::Clear(slot), window, cx),
+                        )))
+                    }),
             )
             .children(locked.map(hint));
         match &pad.function {

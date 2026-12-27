@@ -23,7 +23,9 @@ These rules outrank every task:
   Even then Felix makes the changes, in the app: an agent never changes a
   setting of the real device unless he allows that very test.
 - **`padMixerMode` 3 is never offered**: it reset a Streamer X. Only effect, mixer
-  and MIDI pads that exist are written (`settings/pads.rs`).
+  and MIDI pads that exist are written or cleared (`settings/pads.rs`). After
+  clearing one, nothing is written until the state was read again
+  (`docs/adr/0002-read-the-state-again-after-clearing-a-pad.md`).
 - **Never touch firmware.** Report 1 sends `N` (0x4E) and nothing else: `U`
   (0x55) starts a firmware flash, `M` (0x4D) update mode. The code has a fixed
   command for it, no function that takes a byte.

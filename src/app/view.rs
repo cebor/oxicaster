@@ -136,6 +136,8 @@ impl Oxicaster {
                     "A change could not be sent: {why}. The device may have other values than shown."
                 )
             }),
+            self.kept
+                .map(|slot| format!("The Streamer X did not clear the pad: {}.", slot.name())),
             self.backup_failed.as_ref().map(|why| {
                 format!("Nothing can be changed without a backup, and it could not be saved: {why}")
             }),
