@@ -100,7 +100,9 @@ Fixed decisions:
   20 ms, the last one always. A click on the track and the mouse wheel change
   nothing. Escape during a drag brings back the exact value from before.
 - An arrow key moves by one step: 1 dB for the gain, 6 dB/oct for the slope of the
-  high-pass filter, 0.01 of the raw value for everything else.
+  high-pass filter, 0.1 for dB, seconds and semitones of a pad, 1 for the numbers of a
+  MIDI pad, one light for the megaphone, 0.01 of the raw value for everything else.
+- Dragging the pitch shift goes in whole semitones.
 - Moving a linked mix level writes both levels to the same value. Linking writes
   only the link, and asks first when the levels differ.
 - Single effect values and effect switches can be changed only while Advanced is
@@ -117,7 +119,9 @@ Fixed decisions:
   choosing an effect pad leaves it off. `padEffectInput`, `padActive`,
   `GUI.selectedBank` and `SYSTEM.transferModeType` are never written.
 - A name of a pad is sent once, when the user leaves the field, with at most 40
-  characters. Turning Custom of a MIDI pad off asks first, because the device then sets
+  characters. The numbers of a MIDI pad can be typed too: they are sent once, with Enter
+  or when the user leaves the field, and are brought into their range; Escape discards
+  them. Turning Custom of a MIDI pad off asks first, because the device then sets
   its default message ([4.7](#47-pads)).
 - "Clear pad" asks first. It is offered only for a pad that is off and plays no sound
   of its own, because the recording shows no other case. Then oxicaster reads the

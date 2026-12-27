@@ -47,8 +47,8 @@ pub struct Resetting {
     _steps: Task<()>,
 }
 
-/// The name of a pad while it is typed.
-pub struct Naming {
+/// The name of a pad or a number while it is typed.
+pub struct Typing {
     pub setting: Setting,
     pub text: String,
 }
@@ -76,6 +76,8 @@ struct Held {
 pub enum Way {
     /// Up, from one end to the other in this distance.
     Up(Pixels),
+    /// To the right, from one end to the other in this distance.
+    Right(Pixels),
     /// To the right on the scale of pitch, which is this wide.
     Pitch(Pixels),
 }
@@ -176,11 +178,19 @@ impl Oxicaster {
         self.write(writes.unwrap_or_default(), cx);
     }
 
-    /// Moves a slider by one step.
+    /// Moves a slider to a position the user chose.
+    pub(super) fn set_to(&mut self, setting: Setting, position: f64, cx: &mut Context<Self>) {
+        if self.drag.is_none() && self.resetting.is_none() {
+            self.slide(setting, position, cx);
+        }
+    }
+
+    /// Moves a slider by one step. What was typed for it is gone.
     pub(super) fn nudge(&mut self, setting: Setting, up: bool, cx: &mut Context<Self>) {
         if self.drag.is_some() || self.resetting.is_some() {
             return;
         }
+        self.typing.take_if(|typing| typing.setting == setting);
         if let Some(Control::Slider { position, .. }) =
             self.tree.as_ref().and_then(|tree| setting.now(tree))
         {
@@ -237,7 +247,7 @@ impl Oxicaster {
         if self.drag.is_some() {
             return;
         }
-        self.finish_naming(cx);
+        self.finish_typing(cx);
         self.look_at(bank, position);
         cx.notify();
     }
@@ -263,26 +273,26 @@ impl Oxicaster {
     ) {
         match event.keystroke.key.as_str() {
             "enter" => {
-                self.finish_naming(cx);
+                self.finish_typing(cx);
                 window.focus(&self.focus, cx);
             }
-            "escape" => self.naming = None,
+            "escape" => self.typing = None,
             key => {
                 let typed = typed(event);
                 if key != "backspace" && typed.is_none() {
                     return;
                 }
                 let Some(tree) = &self.tree else { return };
-                let naming = self.naming.get_or_insert_with(|| Naming {
+                let typing = self.typing.get_or_insert_with(|| Typing {
                     setting,
                     text: setting.text(tree).unwrap_or_default(),
                 });
                 if key == "backspace" {
-                    naming.text.pop();
+                    typing.text.pop();
                 } else {
-                    let room = NAME_LENGTH.saturating_sub(naming.text.chars().count());
+                    let room = NAME_LENGTH.saturating_sub(typing.text.chars().count());
                     let typed = typed.unwrap_or_default().chars();
-                    naming
+                    typing
                         .text
                         .extend(typed.filter(|c| can_be_in_name(*c)).take(room));
                 }
@@ -292,16 +302,55 @@ impl Oxicaster {
         cx.notify();
     }
 
-    /// Sends the name that was typed, once.
-    pub(super) fn finish_naming(&mut self, cx: &mut Context<Self>) {
-        let Some(naming) = self.naming.take() else {
+    /// Takes a key for a number of a MIDI pad. The first digit replaces it.
+    pub(super) fn type_number(
+        &mut self,
+        setting: Setting,
+        event: &KeyDownEvent,
+        cx: &mut Context<Self>,
+    ) {
+        /// No number has more digits.
+        const LENGTH: usize = 3;
+        match event.keystroke.key.as_str() {
+            "enter" => self.finish_typing(cx),
+            "escape" => self.typing = None,
+            "backspace" => {
+                if let Some(typing) = &mut self.typing {
+                    typing.text.pop();
+                }
+            }
+            _ => {
+                let digit = typed(event).filter(|typed| typed.chars().all(|c| c.is_ascii_digit()));
+                let Some(digit) = digit else { return };
+                let typing = self.typing.get_or_insert_with(|| Typing {
+                    setting,
+                    text: String::new(),
+                });
+                if typing.text.len() < LENGTH {
+                    typing.text.push_str(digit);
+                }
+            }
+        }
+        cx.stop_propagation();
+        cx.notify();
+    }
+
+    /// Sends the name or the number that was typed, once. No digits are no number.
+    pub(super) fn finish_typing(&mut self, cx: &mut Context<Self>) {
+        let Some(Typing { setting, text }) = self.typing.take() else {
             return;
         };
-        let write = self
-            .tree
-            .as_ref()
-            .and_then(|tree| naming.setting.rename(tree, &naming.text));
-        self.write(write.into_iter().collect(), cx);
+        if setting.is_typed() {
+            if let Ok(number) = text.parse::<u16>() {
+                self.slide(setting, f64::from(number), cx);
+            }
+        } else {
+            let write = self
+                .tree
+                .as_ref()
+                .and_then(|tree| setting.rename(tree, &text));
+            self.write(write.into_iter().collect(), cx);
+        }
         cx.notify();
     }
 
@@ -442,15 +491,18 @@ impl Oxicaster {
                 Way::Up(travel) => {
                     held.start + f64::from((drag.from.y - to.y) / travel) * (max - min)
                 }
+                Way::Right(travel) => {
+                    held.start + f64::from((to.x - drag.from.x) / travel) * (max - min)
+                }
                 Way::Pitch(width) => {
                     let place = sound::place(setting.amount(held.start) as f32);
                     let frequency = sound::frequency(place + (to.x - drag.from.x) / width);
                     setting.position_of(f64::from(frequency))
                 }
             };
-            let position = setting.snap(position).clamp(min, max);
+            let position = setting.snap_by_hand(position).clamp(min, max);
             // A click that trembles changes nothing.
-            if held.position.is_none() && position == setting.snap(held.start) {
+            if held.position.is_none() && position == setting.snap_by_hand(held.start) {
                 continue;
             }
             if held.position != Some(position) {

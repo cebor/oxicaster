@@ -22,7 +22,7 @@ pub struct Sizes {
     /// The tracks of the mixer and of the effects.
     pub mixer: Pixels,
     pub effects: Pixels,
-    /// The tracks of a pad.
+    /// The large picture of what a pad does.
     pub pads: Pixels,
     /// The columns of the mix levels of a source, and those of an effect.
     pub strip: Pixels,
@@ -49,7 +49,8 @@ impl Sizes {
         Self {
             mixer: (free * 0.56).clamp(px(115.0), px(440.0)),
             effects: (free * 0.44).clamp(px(90.0), px(340.0)),
-            pads: (size.height - px(400.0)).clamp(px(120.0), px(360.0)),
+            pads: (size.height - px(if is_low { 470.0 } else { 527.0 }))
+                .clamp(px(120.0), px(360.0)),
             strip: px(40.0 + 56.0 * room),
             effect: px(66.0 + 34.0 * room),
             tiles: px(if is_low { 50.0 } else { 88.0 }),
@@ -550,7 +551,7 @@ impl Oxicaster {
         let (min, max) = setting.range();
         let share = |position: f64| (position - min) / (max - min);
         let held = self.held_at(setting);
-        let words = held.map_or_else(|| reading.text.clone(), |held| setting.show(held));
+        let words = self.words(reading);
         let position = held.or(reading.position);
         let is_usable = matches!(self.usable(reading), Some(Control::Slider { .. }));
         let drawn = position.map(|position| {
@@ -561,53 +562,80 @@ impl Oxicaster {
         let travel = look.track - cap;
         let label = short(reading.label);
 
-        let body = focusable(
-            id.clone(),
-            if is_usable { Role::Slider } else { Role::Meter },
-        )
-        .aria_label(reading.title.clone())
-        .aria_min_numeric_value(min)
-        .aria_max_numeric_value(max)
-        .when_some(position, |s, position| s.aria_numeric_value(position))
-        .flex()
-        .flex_col()
-        .items_center()
-        .gap_2()
-        .w(look.width)
-        .rounded_md()
-        .border_1()
-        .border_color(gpui::transparent_black())
-        .child(
-            said(format!("{id}-text"), words)
-                .h(px(20.0))
-                .text_size(if look.is_big { LARGE } else { BODY })
-                .font_weight(if look.is_big {
-                    FontWeight::SEMIBOLD
-                } else {
-                    FontWeight::MEDIUM
-                })
-                .when(!is_usable, |s| s.text_color(theme::text_muted())),
-        )
-        .child(track(
-            drawn,
-            share(setting.neutral()) as f32,
-            cap,
-            is_usable,
-            &look,
-        ))
-        .child(
-            div()
-                .text_size(SMALL)
-                .line_height(relative(1.2))
-                .text_color(theme::text_muted())
-                .text_center()
-                .when(label.contains(' '), |s| s.whitespace_normal())
-                .child(label),
-        );
+        let body = self
+            .slider(reading, cx)
+            .flex()
+            .flex_col()
+            .items_center()
+            .gap_2()
+            .w(look.width)
+            .rounded_md()
+            .border_1()
+            .border_color(gpui::transparent_black())
+            .child(
+                said(format!("{id}-text"), words)
+                    .h(px(20.0))
+                    .text_size(if look.is_big { LARGE } else { BODY })
+                    .font_weight(if look.is_big {
+                        FontWeight::SEMIBOLD
+                    } else {
+                        FontWeight::MEDIUM
+                    })
+                    .when(!is_usable, |s| s.text_color(theme::text_muted())),
+            )
+            .child(track(
+                drawn,
+                share(setting.neutral()) as f32,
+                cap,
+                is_usable,
+                &look,
+            ))
+            .child(
+                div()
+                    .text_size(SMALL)
+                    .line_height(relative(1.2))
+                    .text_color(theme::text_muted())
+                    .text_center()
+                    .when(label.contains(' '), |s| s.whitespace_normal())
+                    .child(label),
+            );
+        if !is_usable {
+            return body;
+        }
+        body.cursor_ns_resize()
+            .hover(|s| s.bg(theme::raised()))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, event: &MouseDownEvent, _, _| {
+                    this.grab(&[(setting, Way::Up(travel))], event.position);
+                }),
+            )
+    }
+
+    /// The value of a slider, at once where the hand holds it.
+    pub(super) fn words(&self, reading: &Reading) -> String {
+        self.held_at(reading.setting)
+            .map_or_else(|| reading.text.clone(), |held| reading.setting.show(held))
+    }
+
+    /// What every slider has, whatever it looks like: its place in the
+    /// accessibility tree and the keys. One that cannot be moved only tells its
+    /// value.
+    pub(super) fn slider(&self, reading: &Reading, cx: &mut Context<Self>) -> Stateful<Div> {
+        let setting = reading.setting;
+        let (min, max) = setting.range();
+        let is_usable = matches!(self.usable(reading), Some(Control::Slider { .. }));
+        let role = if is_usable { Role::Slider } else { Role::Meter };
+        let body = focusable(setting.id(), role)
+            .aria_label(reading.title.clone())
+            .aria_min_numeric_value(min)
+            .aria_max_numeric_value(max)
+            .when_some(self.held_at(setting).or(reading.position), |s, position| {
+                s.aria_numeric_value(position)
+            });
         if !is_usable {
             return body.tab_stop(false);
         }
-
         let nudge = |up| {
             let this = cx.weak_entity();
             move |_: Option<&accesskit::ActionData>, _: &mut Window, cx: &mut gpui::App| {
@@ -619,14 +647,6 @@ impl Oxicaster {
             .aria_orientation(accesskit::Orientation::Vertical)
             .on_a11y_action(accesskit::Action::Increment, nudge(true))
             .on_a11y_action(accesskit::Action::Decrement, nudge(false))
-            .cursor_ns_resize()
-            .hover(|s| s.bg(theme::raised()))
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(move |this, event: &MouseDownEvent, _, _| {
-                    this.grab(&[(setting, Way::Up(travel))], event.position);
-                }),
-            )
             .on_key_down(cx.listener(move |this, event: &KeyDownEvent, _, cx| {
                 let up = match event.keystroke.key.as_str() {
                     "right" | "up" => true,

@@ -39,7 +39,8 @@ machine, no browser, no account.
   curve.
 - **See what you hear.** The sound runs live through the pictures of the effects:
   what the gate shuts out, what the compressor takes away.
-- **Set your pads.** Name, color and every value of effect, mixer and MIDI pads.
+- **Set your pads.** Name, color and every value of effect, mixer and MIDI pads. Each
+  shows a picture of what it does: drag the repeats of an echo or the end of a fade.
 - **Stay in sync.** Turn the dial on the device and the fader in the app moves.
 - **Look inside.** The Device page shows the whole state of the Streamer X and
   every change as it happens.
@@ -149,7 +150,8 @@ at once, also on a voice others are hearing right now.
 |---|---|
 | <kbd>1</kbd> <kbd>2</kbd> <kbd>3</kbd> | choose Microphone, Headset or Wireless |
 | <kbd>Tab</kbd> | go to the next control |
-| Arrow keys | move the fader by one step |
+| Arrow keys | move the fader or the number by one step |
+| Digits | type a number of a MIDI pad, <kbd>Enter</kbd> sends it |
 | <kbd>Esc</kbd> | bring back the value while you drag |
 
 Faders move only when you drag them or use the keyboard. A click or the mouse

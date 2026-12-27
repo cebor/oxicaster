@@ -4,8 +4,8 @@ use std::cell::Cell;
 use std::rc::Rc;
 
 use gpui::{
-    Background, Bounds, ContentMask, PathBuilder, Pixels, Point, Rgba, Size, Window, canvas, fill,
-    linear_color_stop, linear_gradient, point, prelude::*, px, quad, relative, size,
+    Background, Bounds, ContentMask, Corners, Hsla, PathBuilder, Pixels, Point, Rgba, Size, Window,
+    canvas, fill, linear_color_stop, linear_gradient, point, prelude::*, px, quad, relative, size,
 };
 
 use super::{Listening, theme};
@@ -67,14 +67,150 @@ pub enum Picture {
         /// Threshold, ratio and gain.
         compressor: Option<(f64, f64, f64)>,
     },
+    /// The voice and what comes back of it, over the time. All from 0 to 1.
+    Echo {
+        level: f64,
+        delay: f64,
+        decay: f64,
+    },
+    /// The voice and the room after it. `size` is one of `ROOMS`.
+    Reverb {
+        level: f64,
+        size: usize,
+    },
+    /// What is left between the cuts of reverb and echo, both from 0 to 1.
+    Cuts {
+        low: f64,
+        high: f64,
+    },
+    /// Semitones.
+    Pitch(f64),
+    /// How many of `LIGHTS` are lit.
+    Steps(usize),
+    /// The level of the mix over the time. Both fades in seconds.
+    Fade {
+        out: f64,
+        into: f64,
+        keeps_microphone: bool,
+        /// Whether a second press ends it, and not letting go.
+        is_latching: bool,
+    },
+    /// The level of the other sources while there is a voice, in dB.
+    Ducking(f64),
+    /// The tone in place of a word, in dB.
+    Censor(f64),
+}
+
+/// The ranges of the cuts in Hz, with 0 and 1 at their ends.
+pub const LOW_CUT: (f32, f32) = (20.0, 500.0);
+pub const HIGH_CUT: (f32, f32) = (1000.0, 20_000.0);
+
+/// How many lights the megaphone has.
+pub const LIGHTS: usize = 10;
+
+/// The part of the height a voice has.
+const VOICE: f32 = 0.9;
+/// Where the voice begins, and how wide it and its repeats are.
+const VOICE_AT: f32 = 0.03;
+const BAR: f32 = 0.035;
+
+/// How long the rooms sound, the smallest first.
+const ROOMS: [f32; 5] = [0.3, 0.42, 0.55, 0.7, 0.9];
+const ROOM_AT: f32 = 0.08;
+
+/// The level of the mix as it is, and when it is faded out.
+const LOUD: f32 = 0.72;
+const QUIET: f32 = 0.08;
+/// Where the two fades begin, how long the longest is, and its seconds.
+const FADES: [f32; 2] = [0.08, 0.58];
+pub const FADE: f32 = 0.34;
+const LONGEST: f64 = 3.0;
+
+/// The semitones a pitch goes up and down, and the place of its scale.
+const OCTAVE: f64 = 12.0;
+const PITCHES: (f32, f32) = (0.04, 0.96);
+/// The part of the picture all semitones take, and how far the longest ticks go.
+pub const PITCH: f32 = PITCHES.1 - PITCHES.0;
+pub const TICK: f32 = 0.14;
+const PITCH_AT: f32 = 0.45;
+
+/// The heights of a level in dB, from its lowest to 0 dB.
+const LEVELS: (f32, f32) = (0.12, 0.8);
+const DEEPEST: f64 = -12.0;
+const FAINTEST: f64 = -24.0;
+
+/// The height of what is left between the cuts, and the width of its sides.
+const CUTS: f32 = 0.85;
+const SIDE: f32 = 0.1;
+
+/// While there is a voice.
+const SPEAKING: (f32, f32) = (0.3, 0.72);
+
+/// The part of the picture a level travels, from its lowest to 0 dB.
+pub const LEVEL: f32 = LEVELS.1 - LEVELS.0;
+
+fn cut_place(range: (f32, f32), at: f64) -> f32 {
+    let (from, to) = (sound::place(range.0), sound::place(range.1));
+    from + (to - from) * at as f32
+}
+
+fn pitch_place(semitones: f64) -> f32 {
+    PITCHES.0 + PITCH * share(semitones, -OCTAVE, OCTAVE)
+}
+
+fn level_height(level: f64, lowest: f64) -> f32 {
+    LEVELS.0 + LEVEL * share(level, lowest, 0.0)
+}
+
+/// The left edge and the height of a repeat of an echo, counted from 1.
+fn repeat(level: f64, delay: f64, decay: f64, n: u8) -> (f32, f32) {
+    let apart = 0.06 + 0.24 * delay as f32;
+    let height = VOICE * level as f32 * (0.9 * decay as f32).powi(i32::from(n) - 1);
+    (VOICE_AT + f32::from(n) * apart, height)
 }
 
 impl Picture {
     /// The space at the right of the large picture for the marks of its height.
     pub fn gutter(&self) -> Pixels {
         match self {
-            Self::Exciter { .. } | Self::Panning(_) => px(0.0),
+            Self::Exciter { .. }
+            | Self::Panning(_)
+            | Self::Echo { .. }
+            | Self::Reverb { .. }
+            | Self::Cuts { .. }
+            | Self::Pitch(_)
+            | Self::Steps(_)
+            | Self::Fade { .. } => px(0.0),
             _ => px(44.0),
+        }
+    }
+
+    /// Where the values of a pad stand in its picture, as parts of the area, up is
+    /// 1. Those of the microphones are not here.
+    pub fn handles(&self) -> Vec<(f32, f32)> {
+        match *self {
+            Self::Echo {
+                level,
+                delay,
+                decay,
+            } => [1, 2]
+                .map(|n| {
+                    let (left, height) = repeat(level, delay, decay, n);
+                    (left + BAR / 2.0, height)
+                })
+                .into(),
+            Self::Reverb { level, .. } => vec![(ROOM_AT, VOICE * level as f32)],
+            Self::Cuts { low, high } => [(LOW_CUT, low), (HIGH_CUT, high)]
+                .map(|(range, at)| (cut_place(range, at), CUTS / 2.0))
+                .into(),
+            Self::Pitch(semitones) => vec![(pitch_place(semitones), PITCH_AT)],
+            Self::Fade { out, into, .. } => {
+                let end = |from, seconds| from + FADE * share(seconds, 0.0, LONGEST);
+                vec![(end(FADES[0], out), QUIET), (end(FADES[1], into), LOUD)]
+            }
+            Self::Ducking(depth) => vec![(0.53, level_height(depth, DEEPEST))],
+            Self::Censor(trim) => vec![(0.5, level_height(trim, FAINTEST))],
+            _ => Vec::new(),
         }
     }
 
@@ -120,6 +256,42 @@ impl Picture {
                     marks.push(Mark::Height(share(gain, -TONES, TONES), words));
                 }
             }
+            Self::Cuts { .. } => {
+                for ((from, to), [low, high]) in [
+                    (LOW_CUT, ["20 Hz", "500 Hz"]),
+                    (HIGH_CUT, ["1 kHz", "20 kHz"]),
+                ] {
+                    marks.push(Mark::Pitch(sound::place(from), low));
+                    marks.push(Mark::Until(sound::place(to), high));
+                }
+            }
+            Self::Pitch(_) => {
+                for (semitones, words) in [(-OCTAVE, "-12"), (0.0, "0"), (OCTAVE, "+12")] {
+                    marks.push(Mark::Below(pitch_place(semitones), words));
+                }
+            }
+            Self::Fade { is_latching, .. } => {
+                let words = if *is_latching {
+                    ["First press", "Second press"]
+                } else {
+                    ["Press", "Release"]
+                };
+                for (at, words) in FADES.into_iter().zip(words) {
+                    marks.push(Mark::Region(at, words));
+                }
+            }
+            Self::Ducking(_) => {
+                for (level, words) in [(0.0, "0 dB"), (-6.0, "-6"), (-12.0, "-12")] {
+                    marks.push(Mark::Height(level_height(level, DEEPEST), words));
+                }
+                marks.push(Mark::Region(SPEAKING.0, "Voice"));
+            }
+            Self::Censor(_) => {
+                for (level, words) in [(0.0, "0 dB"), (-12.0, "-12"), (-24.0, "-24")] {
+                    marks.push(Mark::Height(level_height(level, FAINTEST), words));
+                }
+            }
+            Self::Echo { .. } | Self::Reverb { .. } | Self::Steps(_) => {}
         }
         marks
     }
@@ -346,15 +518,160 @@ impl Ink {
                     );
                 }
             }
+            Picture::Echo {
+                level,
+                delay,
+                decay,
+            } => {
+                self.voice(window, (VOICE_AT, VOICE_AT + BAR), VOICE);
+                for n in 1..=u8::MAX {
+                    let (left, height) = repeat(level, delay, decay, n);
+                    if left + BAR > 0.97 || height < 0.01 {
+                        break;
+                    }
+                    // Fades as it gets quieter.
+                    let alpha = 0.35 + 0.65 * (0.9 * decay as f32).powi(i32::from(n) - 1);
+                    let color = theme::faint(self.color, alpha);
+                    self.block(window, (left, left + BAR), height, color);
+                }
+            }
+            Picture::Reverb { level, size } => {
+                self.voice(window, (VOICE_AT, VOICE_AT + BAR), VOICE);
+                let long = ROOMS[size.min(ROOMS.len() - 1)];
+                let points: Vec<_> = (0..POINTS)
+                    .map(|i| {
+                        let after = (1.0 - ROOM_AT) * i as f32 / (POINTS - 1) as f32;
+                        let height = VOICE * level as f32 * (-3.0 * after / long).exp();
+                        self.at(ROOM_AT + after, height)
+                    })
+                    .collect();
+                self.shape(window, &points, 0.0);
+            }
+            Picture::Cuts { low, high } => {
+                self.pitch(&[LOW_CUT.1, HIGH_CUT.0], None, window);
+                let (low, high) = (cut_place(LOW_CUT, low), cut_place(HIGH_CUT, high));
+                let half = SIDE / 2.0;
+                let points = [
+                    self.anywhere(low - half, 0.0),
+                    self.anywhere(low + half, CUTS),
+                    self.anywhere(high - half, CUTS),
+                    self.anywhere(high + half, 0.0),
+                ];
+                // A side at the end of the pitch goes on beyond it.
+                window.with_content_mask(Some(ContentMask { bounds: self.area }), |window| {
+                    self.shape(window, &points, 0.0);
+                });
+            }
+            Picture::Pitch(semitones) => self.semitones(window, semitones),
+            Picture::Steps(lit) => {
+                let step = 1.0 / LIGHTS as f32;
+                for i in 0..LIGHTS {
+                    let color = if i < lit {
+                        self.color
+                    } else {
+                        theme::raised_pressed()
+                    };
+                    let left = i as f32 * step;
+                    self.block(window, (left, left + step * 0.7), rising(i), color.into());
+                }
+            }
+            Picture::Fade {
+                keeps_microphone, ..
+            } => {
+                if keeps_microphone {
+                    let color = theme::faint(theme::text(), 0.6);
+                    let ends = [self.at(0.0, LOUD), self.at(1.0, LOUD)];
+                    self.line(window, &ends, color.into(), 1.5);
+                }
+                let mut points = vec![self.at(0.0, LOUD)];
+                for (from, (end, height)) in FADES.into_iter().zip(picture.handles()) {
+                    // The one before it is over: it begins at the other level.
+                    points.push(self.at(from, LOUD + QUIET - height));
+                    points.push(self.at(end, height));
+                }
+                points.push(self.at(1.0, LOUD));
+                self.shape(window, &points, 0.0);
+            }
+            Picture::Ducking(depth) => {
+                self.voice(window, SPEAKING, 0.08);
+                let (as_is, ducked) = (LEVELS.1, level_height(depth, DEEPEST));
+                self.shape(
+                    window,
+                    &[
+                        self.at(0.0, as_is),
+                        self.at(0.26, as_is),
+                        self.at(0.34, ducked),
+                        self.at(SPEAKING.1, ducked),
+                        self.at(0.82, as_is),
+                        self.at(1.0, as_is),
+                    ],
+                    0.0,
+                );
+            }
+            Picture::Censor(trim) => {
+                self.voice(window, (0.04, 0.33), 0.3);
+                self.voice(window, (0.67, 0.96), 0.3);
+                let height = level_height(trim, FAINTEST);
+                self.block(window, (0.35, 0.65), height, self.color.into());
+            }
         }
+    }
+
+    /// A scale of semitones, and the way from 0 to one of them.
+    fn semitones(&self, window: &mut Window, semitones: f64) {
+        self.rule(
+            window,
+            self.at(PITCHES.0, PITCH_AT),
+            self.at(PITCHES.1, PITCH_AT),
+        );
+        if !self.is_small {
+            let last = OCTAVE as i32;
+            for tick in -last..=last {
+                let x = pitch_place(f64::from(tick));
+                let half = if tick % last == 0 { TICK } else { 0.05 };
+                self.rule(
+                    window,
+                    self.at(x, PITCH_AT + half),
+                    self.at(x, PITCH_AT - half),
+                );
+            }
+        }
+        let to = self.at(pitch_place(semitones), PITCH_AT);
+        let from = self.at(pitch_place(0.0), PITCH_AT);
+        let width = if self.is_small { 3.0 } else { 6.0 };
+        self.line(window, &[from, to], self.color, width);
+        if self.is_small {
+            self.dot(window, to);
+        }
+    }
+
+    /// A surface from the ground up, between two places.
+    fn block(&self, window: &mut Window, (left, right): (f32, f32), top: f32, color: Hsla) {
+        let area = Bounds::from_corners(self.at(left, top), self.at(right, 0.0));
+        let corner = px(if self.is_small { 1.0 } else { 3.0 }).min(area.size.height / 2.0);
+        window.paint_quad(fill(area, color).corner_radii(Corners {
+            top_left: corner,
+            top_right: corner,
+            ..Default::default()
+        }));
+    }
+
+    /// The voice as it is, which has no color of its own.
+    fn voice(&self, window: &mut Window, sides: (f32, f32), top: f32) {
+        self.block(window, sides, top, theme::faint(theme::text(), 0.35));
     }
 
     /// A point of the picture; both numbers go from 0 to 1, up is 1.
     fn at(&self, x: f32, y: f32) -> Point<Pixels> {
+        self.anywhere(x.clamp(0.0, 1.0), y.clamp(0.0, 1.0))
+    }
+
+    /// Like `at`, also beyond the ends.
+    fn anywhere(&self, x: f32, y: f32) -> Point<Pixels> {
         let Bounds { origin, size } = self.area;
         point(
-            origin.x + size.width * x.clamp(0.0, 1.0),
-            origin.y + size.height * (1.0 - y.clamp(0.0, 1.0)),
+            origin.x + size.width * x,
+            origin.y + size.height * (1.0 - y),
         )
     }
 
@@ -581,12 +898,21 @@ impl Ink {
 /// it says.
 pub enum Mark {
     Pitch(f32, &'static str),
+    /// Like `Pitch`, but ends there.
+    Until(f32, &'static str),
+    /// In the middle below its place.
+    Below(f32, &'static str),
     /// Where a part of the pitch begins. At the top: the high-pass filter takes
     /// the curve down to the lower edge.
     Region(f32, &'static str),
     Height(f32, &'static str),
     /// At the left and at the right end.
     Ends(&'static str, &'static str),
+}
+
+/// The height of one of `LIGHTS`, counted from 0. The last is as high as it gets.
+pub fn rising(light: usize) -> f32 {
+    0.3 + 0.7 * light as f32 / (LIGHTS - 1) as f32
 }
 
 /// Where `value` is between two others, from 0 to 1.

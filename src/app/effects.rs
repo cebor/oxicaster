@@ -2,9 +2,12 @@
 //! them large with its faders. With Advanced off: what Depth, Sparkle and Punch
 //! do, in two pictures.
 
+use std::cell::Cell;
+use std::rc::Rc;
+
 use gpui::{
-    AnyElement, Context, Div, FontWeight, MouseButton, MouseDownEvent, Pixels, Rgba, Role,
-    SharedString, Stateful, Window, div, prelude::*, px, relative, text,
+    AnyElement, Context, CursorStyle, Div, FontWeight, MouseButton, MouseDownEvent, Pixels, Rgba,
+    Role, SharedString, Size, Stateful, Window, div, prelude::*, px, relative, text,
 };
 
 use super::controls::{Asked, Way};
@@ -13,7 +16,9 @@ use super::mixer::{Look, Sizes};
 use super::parts::{SMALL, any, button, heading, icon, knob, panel, pressable, said, tab, toggled};
 use super::{Oxicaster, theme};
 use crate::curves;
-use crate::settings::{ChannelReading, Control, Effect, EffectReading, MicrophoneReading, Reading};
+use crate::settings::{
+    ChannelReading, Control, Effect, EffectReading, MicrophoneReading, Reading, Setting,
+};
 use crate::sound::{self, SILENCE};
 
 const LIVE: &str = "Live: the stream mix, all sources together";
@@ -322,7 +327,14 @@ impl Oxicaster {
                     .flex_1()
                     .min_w_0()
                     .gap_1()
-                    .child(self.large(picture, lit, live, track + px(34.0), points))
+                    .child(self.large(
+                        picture,
+                        lit,
+                        live,
+                        track + px(34.0),
+                        self.picture.clone(),
+                        points,
+                    ))
                     .child(
                         div()
                             .flex()
@@ -393,7 +405,14 @@ impl Oxicaster {
                 .flex_1()
                 .min_w_0()
                 .child(heading(label).h(px(20.0)).mb_2())
-                .child(self.large(picture, color, live, track + px(45.0), Vec::new()))
+                .child(self.large(
+                    picture,
+                    color,
+                    live,
+                    track + px(45.0),
+                    self.picture.clone(),
+                    Vec::new(),
+                ))
                 .child(
                     div()
                         .mt_1()
@@ -455,13 +474,14 @@ impl Oxicaster {
     }
 
     /// The large picture of an effect, with its marks and what can be dragged in
-    /// it. Without a picture only its place.
-    fn large(
+    /// it. Without a picture only its place. `measured` gets its size.
+    pub(super) fn large(
         &self,
         picture: Option<Picture>,
         color: Rgba,
         live: Option<Live>,
         height: Pixels,
+        measured: Rc<Cell<Size<Pixels>>>,
         points: Vec<Stateful<Div>>,
     ) -> Div {
         div()
@@ -469,12 +489,7 @@ impl Oxicaster {
             .h(height)
             .when_some(picture, |place, picture| {
                 place
-                    .child(graph::draw_large(
-                        picture,
-                        color,
-                        live,
-                        self.picture.clone(),
-                    ))
+                    .child(graph::draw_large(picture, color, live, measured))
                     .child(
                         div().absolute().inset_0().p(graph::PAD).child(
                             div()
@@ -600,69 +615,87 @@ impl Oxicaster {
             let y = graph::share(self.drawn(gain, window)?, -graph::GAINS, graph::GAINS);
             let is_usable = self.usable(frequency).is_some() && self.usable(gain).is_some();
             let settings = (frequency.setting, gain.setting);
-            let id = SharedString::from(format!("{}-point", settings.0.id()));
-            let size = px(28.0);
-            Some(
-                div()
-                    .id(id.clone())
-                    .accessibility_id(id)
-                    .role(Role::Image)
-                    .aria_label(format!(
-                        "{} {}, {}",
-                        frequency.title, frequency.text, gain.text
-                    ))
-                    .absolute()
-                    .left(relative(x))
-                    .bottom(relative(y))
-                    .size(size)
-                    .ml(-size / 2.0)
-                    .mb(-size / 2.0)
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .rounded_full()
-                    .child(
-                        div()
-                            .size(px(12.0))
-                            .rounded_full()
-                            .bg(color)
-                            .border_2()
-                            .border_color(theme::text()),
-                    )
-                    .when(is_usable, |point| {
-                        point
-                            .cursor_move()
-                            .hover(|s| s.bg(theme::faint(color, 0.35)))
-                            .on_mouse_down(
-                                MouseButton::Left,
-                                cx.listener(move |this, event: &MouseDownEvent, _, _| {
-                                    let area = this.picture.get();
-                                    // The picture goes further than the gain.
-                                    let (low, high) = GAIN_RANGE;
-                                    let part = (high - low) / (2.0 * graph::GAINS);
-                                    this.grab(
-                                        &[
-                                            (settings.0, Way::Pitch(area.width)),
-                                            (settings.1, Way::Up(area.height * part as f32)),
-                                        ],
-                                        event.position,
-                                    );
-                                }),
-                            )
-                    }),
-            )
+            Some(self.point(
+                settings.0,
+                format!("{} {}, {}", frequency.title, frequency.text, gain.text),
+                (x, y),
+                color,
+                is_usable.then_some((CursorStyle::ClosedHand, move |this: &Self| {
+                    let area = this.picture.get();
+                    // The picture goes further than the gain.
+                    let (low, high) = GAIN_RANGE;
+                    let part = (high - low) / (2.0 * graph::GAINS);
+                    vec![
+                        (settings.0, Way::Pitch(area.width)),
+                        (settings.1, Way::Up(area.height * part as f32)),
+                    ]
+                })),
+                cx,
+            ))
         })
         .collect()
     }
 
+    /// A point in a large picture, that belongs to `setting` and maybe another.
+    /// The keyboard has the same settings elsewhere. `hand` is the cursor and what
+    /// a hand moves there; without it the point only shows where they stand.
+    pub(super) fn point(
+        &self,
+        setting: Setting,
+        words: String,
+        (x, y): (f32, f32),
+        color: Rgba,
+        hand: Option<(CursorStyle, impl Fn(&Self) -> Vec<(Setting, Way)> + 'static)>,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let id = SharedString::from(format!("{}-point", setting.id()));
+        let size = px(28.0);
+        div()
+            .id(id.clone())
+            .accessibility_id(id)
+            .role(Role::Image)
+            .aria_label(words)
+            .absolute()
+            .left(relative(x))
+            .bottom(relative(y))
+            .size(size)
+            .ml(-size / 2.0)
+            .mb(-size / 2.0)
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded_full()
+            .child(
+                div()
+                    .size(px(12.0))
+                    .rounded_full()
+                    .bg(color)
+                    .border_2()
+                    .border_color(theme::text()),
+            )
+            .when_some(hand, |point, (cursor, moves)| {
+                point
+                    .cursor(cursor)
+                    .hover(|s| s.bg(theme::faint(color, 0.35)))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, event: &MouseDownEvent, _, _| {
+                            this.grab(&moves(this), event.position);
+                        }),
+                    )
+            })
+    }
+
     /// What a setting stands for as it is drawn: curves travel like the faders
     /// they belong to.
-    fn drawn(&self, value: &Reading, window: &Window) -> Option<f64> {
+    pub(super) fn drawn(&self, value: &Reading, window: &Window) -> Option<f64> {
         let held = self.held_at(value.setting);
         let to = held.or(value.position)?;
+        let (min, max) = value.setting.range();
         let place = format!("curve-{}", value.setting.name());
+        let to = (to - min) / (max - min);
         let drawn = self.motors.drive(place, to, held.is_some(), window);
-        Some(value.setting.amount(drawn))
+        Some(value.setting.amount(min + drawn * (max - min)))
     }
 
     /// `None` when the device does not have the effect as expected.
@@ -818,6 +851,24 @@ fn scale(picture: &Picture) -> impl Iterator<Item = Div> + use<> {
     picture.scale().into_iter().flat_map(move |at| match at {
         Mark::Pitch(place, words) => {
             vec![mark(words).bottom_0().left(relative(place)).ml(px(4.0))]
+        }
+        // The part right of the place is empty.
+        Mark::Until(place, words) => vec![
+            mark(words)
+                .bottom_0()
+                .right(relative(1.0 - place))
+                .mr(px(4.0)),
+        ],
+        Mark::Below(place, words) => {
+            let width = px(40.0);
+            vec![
+                mark(words)
+                    .bottom_0()
+                    .left(relative(place))
+                    .w(width)
+                    .ml(-width / 2.0)
+                    .text_center(),
+            ]
         }
         Mark::Region(place, words) => {
             vec![mark(words).top_0().left(relative(place)).ml(px(4.0))]

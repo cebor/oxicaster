@@ -204,6 +204,8 @@ pub struct Oxicaster {
     moves_window: bool,
     /// The size of the large picture of an effect, as drawn last.
     picture: Rc<Cell<Size<Pixels>>>,
+    /// The same for the picture of the cuts, beside that of reverb or echo.
+    cuts: Rc<Cell<Size<Pixels>>>,
     /// The font feature for figures of equal width.
     figures: Arc<Vec<(String, u32)>>,
     /// Whether the live displays are turned on.
@@ -228,9 +230,11 @@ pub struct Oxicaster {
     clearing: Option<controls::Clearing>,
     /// A pad the device did not clear.
     kept: Option<settings::Slot>,
-    /// The name of a pad, while it is typed.
-    naming: Option<controls::Naming>,
+    /// The name of a pad or one of its numbers, while it is typed.
+    typing: Option<controls::Typing>,
     name_focus: FocusHandle,
+    /// Those of the numbers that can be typed: a MIDI pad has four.
+    number_focus: [FocusHandle; 4],
     expanded: HashSet<Path>,
     selected: Path,
     /// The window itself: holds the focus when no control does, so that keys work.
@@ -258,8 +262,11 @@ impl Oxicaster {
         cx.on_focus_lost(window, |this, window, cx| window.focus(&this.focus, cx))
             .detach();
         let name_focus = cx.focus_handle().tab_stop(true);
-        cx.on_blur(&name_focus, window, |this, _, cx| this.finish_naming(cx))
-            .detach();
+        let number_focus = std::array::from_fn(|_| cx.focus_handle().tab_stop(true));
+        for typed in std::iter::once(&name_focus).chain(&number_focus) {
+            cx.on_blur(typed, window, |this, _, cx| this.finish_typing(cx))
+                .detach();
+        }
         Self {
             options,
             page: Page::Mixer,
@@ -278,6 +285,7 @@ impl Oxicaster {
             },
             moves_window: false,
             picture: Rc::default(),
+            cuts: Rc::default(),
             figures: Arc::new(vec![("tnum".into(), 1)]),
             wants_live: true,
             listening: None,
@@ -295,8 +303,9 @@ impl Oxicaster {
             resetting: None,
             clearing: None,
             kept: None,
-            naming: None,
+            typing: None,
             name_focus,
+            number_focus,
             expanded: HashSet::from([Path::new()]),
             selected: Path::new(),
             focus,
@@ -337,7 +346,7 @@ impl Oxicaster {
         self.resetting = None;
         self.clearing = None;
         self.kept = None;
-        self.naming = None;
+        self.typing = None;
         self.sound_failed = None;
         cx.notify();
 
@@ -474,7 +483,7 @@ impl Oxicaster {
             self.asking = None;
             self.resetting = None;
             self.clearing = None;
-            self.naming = None;
+            self.typing = None;
         }
     }
 

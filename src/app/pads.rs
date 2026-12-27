@@ -1,19 +1,22 @@
 //! The pads: on the left the banks and the four pads of one, on the right what
 //! the chosen pad does.
 
+mod functions;
+
 use gpui::{
     AnyElement, Context, Div, FontWeight, Pixels, Rgba, Role, SharedString, Stateful, Window, div,
     prelude::*, px, text,
 };
 
+use self::functions::{Face, short_name, summary, value_words};
 use super::controls::Asked;
-use super::mixer::{Look, Sizes};
+use super::mixer::Sizes;
 use super::parts::{
-    SMALL, any, button, heading, lit, panel, pressable, said, scroll, tab, toggled,
+    SMALL, any, heading, icon, lit, panel, pressable, quiet_button, said, scroll, tab, toggled,
 };
 use super::{Oxicaster, theme};
 use crate::settings::{
-    self, Control, Function, Group, PadReading, Reading, Setting, Slot, Voice, VoiceReading,
+    self, Control, Dot, Function, Group, PadReading, Reading, Setting, Slot, VoiceReading,
 };
 use crate::state::Node;
 
@@ -28,33 +31,33 @@ impl Oxicaster {
         let banks = settings::count_banks(tree)
             .max(self.bank + 1)
             .max(device_bank.map_or(0, |bank| bank + 1));
+        let dots = settings::read_dots(tree, banks);
         div()
             .flex()
             .flex_1()
             .min_h_0()
             .gap_3()
-            .child(self.bank(&pads, banks, device_bank, cx))
-            .child(
-                panel()
-                    .flex_1()
-                    .min_w_0()
-                    .child(scroll("pad", &self.scrolls.pads, |area| {
-                        let content = area.flex().flex_col().gap_3();
-                        match &pads[self.position] {
-                            Some(pad) => self.pad(content, pad, window, cx),
-                            None => content
-                                .child(heading("Empty pad"))
-                                .child(hint("This pad is empty. oxicaster cannot make pads yet.")),
-                        }
-                    })),
-            )
+            .child(self.bank(&pads, &dots, device_bank, cx))
+            .child(panel().flex_1().min_w_0().gap_3().map(|panel| {
+                match &pads[self.position] {
+                    Some(pad) => self.pad(panel, pad, device_bank, window, cx),
+                    None => panel.child(heading("Empty pad")).child(
+                        stand_in(
+                            "layout-grid",
+                            "pad-hint",
+                            "This pad is empty. oxicaster cannot make pads yet.",
+                        )
+                        .child(note("pad-hint-app", "The RØDECaster App can.")),
+                    ),
+                }
+            }))
     }
 
     /// The banks, and the pads of the one that is shown.
     fn bank(
         &self,
         pads: &[Option<PadReading>; 4],
-        banks: usize,
+        dots: &[[Option<Dot>; 4]],
         device_bank: Option<usize>,
         cx: &mut Context<Self>,
     ) -> Div {
@@ -78,7 +81,19 @@ impl Oxicaster {
         panel()
             .flex_none()
             .w(px(300.0))
-            .child(heading("Bank"))
+            .child(
+                div()
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .justify_between()
+                    .child(heading("Bank"))
+                    .children(device_bank.map(|bank| {
+                        said("device-bank", format!("Bank {} is on the device", bank + 1))
+                            .text_size(SMALL)
+                            .text_color(theme::text_muted())
+                    })),
+            )
             .child(
                 div()
                     .id("banks")
@@ -87,19 +102,20 @@ impl Oxicaster {
                     .flex_wrap()
                     .flex_none()
                     .gap_1()
-                    .children((0..banks).map(|bank| {
+                    .children(dots.iter().enumerate().map(|(bank, dots)| {
                         let is_chosen = bank == self.bank;
                         tab(
                             format!("bank-{}", bank + 1),
                             format!("Bank {}", bank + 1),
                             is_chosen,
                         )
-                        .relative()
-                        .w(px(30.0))
-                        .h(px(36.0))
+                        .w(px(42.0))
+                        .h(px(52.0))
                         .flex()
+                        .flex_col()
+                        .items_center()
                         .justify_center()
-                        .pt(px(4.0))
+                        .gap(px(2.0))
                         .rounded_md()
                         .font_weight(FontWeight::MEDIUM)
                         .map(|tab| {
@@ -108,33 +124,29 @@ impl Oxicaster {
                             } else {
                                 tab.text_color(theme::text_muted())
                                     .hover(|s| s.bg(theme::raised()))
+                                    .active(|s| s.bg(theme::raised_pressed()))
                             }
                         })
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.show_pad(bank, this.position, cx);
                         }))
-                        .child((bank + 1).to_string())
-                        .when(device_bank == Some(bank), |tab| {
-                            tab.child(
-                                div()
-                                    .absolute()
-                                    .bottom(px(4.0))
-                                    .left(px(11.5))
-                                    .size(px(5.0))
-                                    .rounded_full()
-                                    .bg(theme::text()),
-                            )
-                        })
-                    })),
-            )
-            .child(
-                div()
-                    .h(px(18.0))
-                    .flex_none()
-                    .text_size(SMALL)
-                    .text_color(theme::text_muted())
-                    .children(device_bank.map(|bank| {
-                        said("device-bank", format!("Bank {} is on the device", bank + 1))
+                        .child(raster(dots, is_chosen))
+                        .child(
+                            div().relative().child((bank + 1).to_string()).when(
+                                device_bank == Some(bank),
+                                |number| {
+                                    number.child(
+                                        div()
+                                            .absolute()
+                                            .top(px(7.0))
+                                            .right(px(-8.0))
+                                            .size(px(5.0))
+                                            .rounded_full()
+                                            .bg(theme::text()),
+                                    )
+                                },
+                            ),
+                        )
                     })),
             )
             .child(
@@ -166,13 +178,18 @@ impl Oxicaster {
             position == self.position,
         )
         .size_full()
-        .p_3()
+        .px_2()
+        .py_3()
         .flex()
         .flex_col()
         .justify_end()
         .rounded_lg()
         .on_click(cx.listener(move |this, _, _, cx| this.show_pad(bank, position, cx)));
-        let state = |words: String| said(format!("{}-state", slot.id()), words).text_size(SMALL);
+        let state = |words: String| {
+            said(format!("{}-state", slot.id()), words)
+                .truncate()
+                .text_size(SMALL)
+        };
         let Some(pad) = pad else {
             return button
                 .border_dashed()
@@ -181,13 +198,7 @@ impl Oxicaster {
                 .hover(|s| s.bg(theme::raised()))
                 .child(state("Empty".into()));
         };
-        let kind = match pad.function {
-            Function::Sound => "Sound",
-            Function::Effect { .. } => "Effect",
-            Function::Mixer { .. } => "Mixer",
-            Function::Midi { .. } => "MIDI",
-            Function::Unknown => "Unknown",
-        };
+        let words = summary(pad);
         let color = color(pad);
         button
             .map(|button| {
@@ -201,6 +212,7 @@ impl Oxicaster {
                         .active(|s| s.bg(theme::raised_pressed()))
                 }
             })
+            .children(Face::of(pad).map(|face| div().h(px(44.0)).mb_auto().child(face.draw(color))))
             .child(
                 div()
                     .truncate()
@@ -212,23 +224,24 @@ impl Oxicaster {
             )
             .child(
                 state(if pad.is_active {
-                    format!("{kind}, on")
+                    format!("{words}, on")
                 } else {
-                    kind.into()
+                    words
                 })
                 .when(!pad.is_active, |s| s.text_color(theme::text_muted())),
             )
     }
 
-    /// The chosen pad: what all pads have, then what its type has.
+    /// The chosen pad: what all pads have, then what its function has, then
+    /// whether it can be tried out.
     fn pad(
         &self,
-        content: Stateful<Div>,
+        panel: Div,
         pad: &PadReading,
+        device_bank: Option<usize>,
         window: &Window,
         cx: &mut Context<Self>,
-    ) -> Stateful<Div> {
-        let color = color(pad);
+    ) -> Div {
         let (title, trigger) = match &pad.function {
             Function::Sound => ("Sound pad", None),
             Function::Effect { trigger, .. } => ("Effect pad", Some(trigger)),
@@ -236,18 +249,7 @@ impl Oxicaster {
             Function::Midi { trigger, .. } => ("MIDI pad", Some(trigger)),
             Function::Unknown => ("Unknown pad", None),
         };
-        let locked = match pad.function {
-            Function::Sound => Some("Sound pads can only be looked at for now."),
-            Function::Unknown => Some("oxicaster does not know this pad."),
-            _ => None,
-        };
-        let slot = pad.slot;
-        let can_clear = self.can_change(Group::ClearPads)
-            && self
-                .tree
-                .as_ref()
-                .is_some_and(|tree| slot.clear(tree).is_some());
-        let content = content
+        let panel = panel
             .child(
                 div()
                     .flex()
@@ -255,111 +257,126 @@ impl Oxicaster {
                     .items_center()
                     .gap_4()
                     .child(self.name_field(pad, window, cx))
-                    .child(self.swatches(&pad.color, cx)),
+                    .child(self.swatches(pad, cx)),
             )
             .child(
                 div()
                     .flex()
                     .flex_none()
                     .items_center()
-                    .gap_4()
+                    .gap_3()
                     .h(px(32.0))
-                    .child(heading(title).flex_1())
-                    .children(trigger.map(|trigger| {
-                        div()
-                            .flex()
-                            .flex_none()
-                            .items_center()
-                            .gap_3()
-                            .child(
-                                div()
-                                    .text_size(SMALL)
-                                    .text_color(theme::text_muted())
-                                    .child(text!("Trigger")),
-                            )
-                            .child(self.segments(trigger, cx))
-                    }))
-                    .when(can_clear, |row| {
-                        row.child(button("clear-pad", "Clear pad").on_click(cx.listener(
-                            move |this, _, window, cx| this.ask(Asked::Clear(slot), window, cx),
-                        )))
+                    .child(heading(title).flex_none())
+                    .children(trigger.map(|trigger| self.trigger(trigger, cx))),
+            );
+        let locked = match pad.function {
+            Function::Sound => Some(("audio-lines", "Sound pads can only be looked at for now.")),
+            Function::Unknown => Some(("layout-grid", "oxicaster does not know this pad.")),
+            _ => None,
+        };
+        if let Some((icon, words)) = locked {
+            return panel.child(stand_in(icon, "pad-hint", words));
+        }
+        let color = color(pad);
+        panel
+            .child(scroll("pad", &self.scrolls.pads, |area| {
+                let area = area.flex().flex_col().gap_3();
+                match &pad.function {
+                    Function::Effect { voices, .. } => {
+                        area.child(self.voices(voices, color, window, cx)).children(
+                            voices
+                                .iter()
+                                .find(|reading| reading.voice == self.voice)
+                                .and_then(|reading| self.voice(reading, color, window, cx)),
+                        )
+                    }
+                    Function::Mixer { .. } => area.children(self.mixer_pad(pad, color, window, cx)),
+                    _ => area.children(self.midi_pad(pad, color, window, cx)),
+                }
+            }))
+            .child(self.footer(pad, color, device_bank, cx))
+    }
+
+    /// What a press on the pad does over time.
+    fn trigger(&self, trigger: &Reading, cx: &mut Context<Self>) -> Div {
+        let small = || div().text_size(SMALL).text_color(theme::text_muted());
+        let words = match trigger.text.as_str() {
+            "Latching" => Some("Each press turns it on or off"),
+            "Momentary" => Some("On while it is held"),
+            _ => None,
+        };
+        div()
+            .flex()
+            .flex_1()
+            .min_w_0()
+            .items_center()
+            .gap_3()
+            .child(
+                small()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .text_right()
+                    .children(words.map(|words| said("trigger-note", words).truncate())),
+            )
+            .child(small().flex_none().child(text!("Trigger")))
+            .child(self.segments(trigger, cx))
+    }
+
+    /// Whether a press on the pad is heard now, and clearing it.
+    fn footer(
+        &self,
+        pad: &PadReading,
+        color: Rgba,
+        device_bank: Option<usize>,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let slot = pad.slot;
+        let can_clear = self.can_change(Group::ClearPads)
+            && self
+                .tree
+                .as_ref()
+                .is_some_and(|tree| slot.clear(tree).is_some());
+        let words = if pad.is_active {
+            "On now".into()
+        } else if device_bank.is_some_and(|bank| bank != slot.bank()) {
+            format!(
+                "Bank {} is not on the device. Switch there with its arrows to use this pad.",
+                slot.bank() + 1
+            )
+        } else if matches!(pad.function, Function::Midi { .. }) {
+            "Press the pad on the device to send it.".into()
+        } else {
+            "Press the pad on the device to hear it.".into()
+        };
+        div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap_2()
+            .h(px(32.0))
+            .when(pad.is_active, |footer| {
+                footer.child(div().size(px(8.0)).flex_none().rounded_full().bg(color))
+            })
+            .child(
+                said("pad-live", words)
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .text_size(px(13.0))
+                    .text_color(if pad.is_active {
+                        color
+                    } else {
+                        theme::text_muted()
                     }),
             )
-            .children(locked.map(hint));
-        match &pad.function {
-            Function::Sound | Function::Unknown => content,
-            Function::Effect { voices, .. } => {
-                content.child(self.voices(voices, color, cx)).children(
-                    voices
-                        .iter()
-                        .find(|reading| reading.voice == self.voice)
-                        .map(|reading| self.voice(reading, color, window, cx)),
-                )
-            }
-            Function::Mixer {
-                mode,
-                values,
-                exclude,
-                plays_own_sound,
-                ..
-            } => content
-                .child(self.segments(mode, cx))
-                .child(self.faders(values, color, true, window, cx))
-                .children(
-                    exclude
-                        .as_ref()
-                        .map(|exclude| div().flex().child(self.switch(exclude, color, cx))),
-                )
-                .when(values.iter().any(is_depth), |content| {
-                    content.child(note(
-                        "depth-note",
-                        "Depth is the same for all ducking pads. The other sources get quieter \
-                         while you speak.",
-                    ))
-                })
-                .when(*plays_own_sound, |content| {
-                    content.child(note(
-                        "sound-note",
-                        "This pad plays a sound of its own. oxicaster cannot change that yet.",
-                    ))
-                }),
-            Function::Midi {
-                custom,
-                message,
-                send,
-                values,
-                ..
-            } => content
-                .child(
-                    div()
-                        .flex()
-                        .flex_none()
-                        .child(self.switch(custom, color, cx)),
-                )
-                .when(custom.is_off(), |content| {
-                    content.child(note(
-                        "default-note",
-                        format!(
-                            "Sends control change {} on channel 1: 127 when pressed, 0 when \
-                             released.",
-                            pad.slot.index()
-                        ),
-                    ))
-                })
-                .when(custom.is_on(), |content| {
-                    content
-                        .child(
-                            div()
-                                .flex()
-                                .flex_none()
-                                .flex_wrap()
-                                .gap_4()
-                                .child(self.segments(message, cx))
-                                .child(self.segments(send, cx)),
-                        )
-                        .child(self.faders(values, color, true, window, cx))
-                }),
-        }
+            .when(can_clear, |footer| {
+                footer.child(quiet_button("clear-pad", "Clear pad").on_click(
+                    cx.listener(move |this, _, window, cx| {
+                        this.ask(Asked::Clear(slot), window, cx)
+                    }),
+                ))
+            })
     }
 
     fn name_field(&self, pad: &PadReading, window: &Window, cx: &mut Context<Self>) -> AnyElement {
@@ -372,10 +389,10 @@ impl Oxicaster {
                 .font_weight(FontWeight::SEMIBOLD));
         }
         let typed = self
-            .naming
+            .typing
             .as_ref()
-            .filter(|naming| naming.setting == setting)
-            .map_or(&pad.name.text, |naming| &naming.text);
+            .filter(|typing| typing.setting == setting)
+            .map_or(&pad.name.text, |typing| &typing.text);
         let is_focused = self.name_focus.is_focused(window);
         let focus = self.name_focus.clone();
         any(div()
@@ -422,9 +439,19 @@ impl Oxicaster {
     }
 
     /// The colors a pad can have.
-    fn swatches(&self, reading: &Reading, cx: &mut Context<Self>) -> AnyElement {
+    fn swatches(&self, pad: &PadReading, cx: &mut Context<Self>) -> AnyElement {
+        let reading = &pad.color;
         let Some(Control::Choice(chosen)) = self.usable(reading) else {
-            return any(locked(reading));
+            return any(div()
+                .flex()
+                .flex_none()
+                .items_center()
+                .gap_2()
+                .children(
+                    pad.color_index()
+                        .map(|index| div().size(px(16.0)).rounded(px(4.0)).bg(theme::pad(index))),
+                )
+                .child(locked(reading)));
         };
         let setting = reading.setting;
         any(
@@ -500,52 +527,69 @@ impl Oxicaster {
             .on_click(cx.listener(move |this, _, _, cx| this.pick(setting, index, cx)))
     }
 
-    /// All voice effects as tiles. The last three exclude each other.
+    /// All voice effects as tiles. The last three exclude each other, and are one
+    /// block.
     fn voices(
         &self,
         voices: &[VoiceReading],
         color: Rgba,
+        window: &Window,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
-        let mut tiles = |is_exclusive| {
+        let mut group = |is_exclusive, caption: &'static str| {
             let tiles: Vec<_> = voices
                 .iter()
                 .filter(|reading| reading.voice.is_exclusive() == is_exclusive)
-                .map(|reading| self.voice_tile(reading, color, cx))
+                .map(|reading| self.voice_tile(reading, color, window, cx))
                 .collect();
-            div().flex().gap_2().children(tiles)
+            let last = tiles.len().saturating_sub(1);
+            div()
+                .flex()
+                .flex_col()
+                .flex_1()
+                .min_w_0()
+                .gap_1()
+                .child(
+                    div()
+                        .border_b_1()
+                        .border_color(theme::line())
+                        .text_size(SMALL)
+                        .text_color(theme::text_muted())
+                        .child(text!(id = caption, caption)),
+                )
+                .child(if is_exclusive {
+                    // The ground shows between the tiles as a line.
+                    div()
+                        .flex()
+                        .gap(px(1.0))
+                        .rounded_lg()
+                        .bg(theme::background())
+                        .children(tiles.into_iter().enumerate().map(|(i, tile)| {
+                            tile.when(i == 0, |s| s.rounded_l_lg())
+                                .when(i == last, |s| s.rounded_r_lg())
+                        }))
+                } else {
+                    div()
+                        .flex()
+                        .gap_2()
+                        .children(tiles.into_iter().map(|tile| tile.rounded_lg()))
+                })
         };
         div()
             .id("voices")
             .role(Role::TabList)
             .flex()
             .flex_none()
-            .items_end()
-            .gap_2()
-            .child(tiles(false).flex_1().min_w_0())
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .flex_1()
-                    .min_w_0()
-                    .gap_1()
-                    .child(
-                        div()
-                            .border_b_1()
-                            .border_color(theme::line())
-                            .text_size(SMALL)
-                            .text_color(theme::text_muted())
-                            .child(text!("Only one of these at a time")),
-                    )
-                    .child(tiles(true)),
-            )
+            .gap_3()
+            .child(group(false, "Can be combined"))
+            .child(group(true, "Only one at a time"))
     }
 
     fn voice_tile(
         &self,
         reading: &VoiceReading,
         color: Rgba,
+        window: &Window,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
         let voice = reading.voice;
@@ -558,9 +602,7 @@ impl Oxicaster {
             .p_2()
             .flex()
             .flex_col()
-            .items_start()
             .gap_1()
-            .rounded_lg()
             .bg(if is_chosen {
                 theme::raised_hover()
             } else {
@@ -581,74 +623,33 @@ impl Oxicaster {
             }))
             .child(
                 div()
-                    .w_full()
                     .truncate()
                     .text_size(px(13.0))
                     .font_weight(FontWeight::MEDIUM)
                     .when(!is_on, |s| s.text_color(theme::text_muted()))
-                    .child(match voice {
-                        Voice::Disguise => "Disguise",
-                        Voice::PitchShift => "Pitch",
-                        _ => voice.name(),
-                    }),
+                    .child(short_name(voice)),
             )
-            .child(self.tile_switch(&reading.switch, color, cx))
-    }
-
-    /// What the chosen voice effect can be set to, also while it is off.
-    fn voice(
-        &self,
-        reading: &VoiceReading,
-        color: Rgba,
-        window: &Window,
-        cx: &mut Context<Self>,
-    ) -> Div {
-        let color = if reading.switch.is_on() {
-            color
-        } else {
-            theme::unlit()
-        };
-        let (choices, amounts): (Vec<_>, Vec<_>) = reading
-            .values
-            .iter()
-            .partition(|value| value.setting.choices().next().is_some());
-        div()
-            .flex()
-            .flex_col()
-            .flex_none()
-            .gap_3()
-            .when(reading.values.is_empty(), |body| {
-                body.child(note("voice-note", "There is nothing to set."))
+            .when(!Sizes::new(window).is_low, |tile| {
+                tile.child(
+                    div()
+                        .h(px(30.0))
+                        .children(Face::of_voice(reading).map(|face| face.draw(color))),
+                )
             })
-            .children(choices.into_iter().map(|value| self.segments(value, cx)))
-            .when(!amounts.is_empty(), |body| {
-                body.child(self.faders(amounts, color, false, window, cx))
-            })
-    }
-
-    fn faders<'a>(
-        &self,
-        values: impl IntoIterator<Item = &'a Reading>,
-        color: Rgba,
-        is_big: bool,
-        window: &Window,
-        cx: &mut Context<Self>,
-    ) -> Div {
-        let sizes = Sizes::new(window);
-        div()
-            .flex()
-            .flex_none()
-            .gap_1()
-            .children(values.into_iter().enumerate().map(|(i, value)| {
-                let look = Look {
-                    color,
-                    track: sizes.pads,
-                    width: if is_big { px(84.0) } else { sizes.effect },
-                    is_big,
-                    mark: None,
-                };
-                self.fader(&format!("pad-{i}"), value, look, window, cx)
-            }))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(self.tile_switch(&reading.switch, color, cx))
+                    .children(value_words(reading).map(|words| {
+                        said(format!("voice-{}-value", voice.id()), words)
+                            .min_w_0()
+                            .truncate()
+                            .text_size(SMALL)
+                            .text_color(theme::text_muted())
+                    })),
+            )
     }
 }
 
@@ -664,8 +665,33 @@ fn name(pad: &PadReading) -> &str {
     }
 }
 
-fn is_depth(reading: &Reading) -> bool {
-    reading.setting.name() == "duckerDepth"
+/// The pads of a bank, placed as on the device: down the first column, then the
+/// second.
+fn raster(dots: &[Option<Dot>; 4], is_chosen: bool) -> Div {
+    let dot = |dot: Option<Dot>| {
+        let square = div().size(px(9.0)).rounded(px(3.0));
+        let Some(dot) = dot else {
+            return square.border_1().border_color(if is_chosen {
+                theme::edge()
+            } else {
+                theme::line()
+            });
+        };
+        let color = dot.color.map_or(theme::unlit(), theme::pad);
+        square.bg(theme::faint(color, if dot.is_active { 1.0 } else { 0.55 }))
+    };
+    let column = |places: [usize; 2]| {
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(2.0))
+            .children(places.map(|place| dot(dots[place])))
+    };
+    div()
+        .flex()
+        .gap(px(2.0))
+        .child(column([0, 1]))
+        .child(column([2, 3]))
 }
 
 /// White around what is chosen, apart from it, so that its color stays its own.
@@ -721,7 +747,16 @@ fn note(id: &'static str, words: impl Into<SharedString>) -> Stateful<Div> {
         .text_color(theme::text_muted())
 }
 
-/// Why nothing of a pad can be changed.
-fn hint(words: &'static str) -> Stateful<Div> {
-    note("pad-hint", words)
+/// In place of what can be set, where there is nothing.
+fn stand_in(name: &str, id: &'static str, words: &'static str) -> Div {
+    div()
+        .flex()
+        .flex_col()
+        .flex_1()
+        .min_h(px(120.0))
+        .items_center()
+        .justify_center()
+        .gap_2()
+        .child(icon(name, theme::unlit()).size(px(40.0)).mb_2())
+        .child(said(id, words).flex_none())
 }

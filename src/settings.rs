@@ -12,8 +12,8 @@
 mod pads;
 
 pub use pads::{
-    Function, NAME_LENGTH, PadReading, Slot, Voice, VoiceReading, can_be_in_name, count_banks,
-    device_bank, first_voice, read_pads,
+    Dot, Function, NAME_LENGTH, PadReading, Slot, Voice, VoiceReading, can_be_in_name, count_banks,
+    device_bank, first_voice, read_dots, read_pads,
 };
 
 use crate::state::{Change, Node, Path, Value};

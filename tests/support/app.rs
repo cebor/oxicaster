@@ -199,3 +199,11 @@ pub fn drag(app: &App, id: &str, by: f32, steps: &str, ms: &str) {
     let (x, y) = (x.to_string(), y.to_string());
     app.ctl(&["drag", &x, &y, &x, &to, steps, ms]);
 }
+
+/// Drags a point to the right.
+pub fn drag_right(app: &App, id: &str, by: f32) {
+    let [x, y, w, h] = place(app, id);
+    let (x, y) = (x + w / 2.0, (y + h / 2.0).to_string());
+    let (from, to) = (x.to_string(), (x + by).to_string());
+    app.ctl(&["drag", &from, &y, &to, &y, "4", "100"]);
+}

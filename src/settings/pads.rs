@@ -242,10 +242,59 @@ pub struct VoiceReading {
     pub values: Vec<Reading>,
 }
 
+impl VoiceReading {
+    /// The value of a property by its name in the state tree.
+    pub fn value(&self, name: &str) -> Option<&Reading> {
+        self.values
+            .iter()
+            .find(|reading| reading.setting.property.name == name)
+    }
+}
+
+/// A pad as seen from afar.
+#[derive(Clone, Copy)]
+pub struct Dot {
+    /// Which of the colors it has. `None` for an unexpected one.
+    pub color: Option<usize>,
+    /// Whether the pad is on right now.
+    pub is_active: bool,
+}
+
 /// The pads of a bank by position. `None` for an empty one.
 pub fn read_pads(tree: &Node, bank: usize) -> [Option<PadReading>; PADS_PER_BANK] {
     let nodes = Nodes::new(tree);
     std::array::from_fn(|position| read_pad(&nodes, Slot::new(bank, position)))
+}
+
+/// The pads of the first `banks` by position, all in one go. `None` for an empty
+/// place.
+pub fn read_dots(tree: &Node, banks: usize) -> Vec<[Option<Dot>; PADS_PER_BANK]> {
+    let mut dots = vec![[None; PADS_PER_BANK]; banks];
+    let pads = Nodes::new(tree)
+        .named("SOUNDPADS")
+        .next()
+        .into_iter()
+        .flat_map(|(_, pads)| &pads.children)
+        .filter(|pad| pad.name == "PAD");
+    for pad in pads {
+        let Some(Value::Int(index)) = pad.property("padIdx") else {
+            continue;
+        };
+        let Ok(slot) = usize::try_from(*index).map(Slot) else {
+            continue;
+        };
+        let Some(bank) = dots.get_mut(slot.bank()) else {
+            continue;
+        };
+        // Like in `read_pad`, the first of several counts.
+        bank[slot.position()].get_or_insert(Dot {
+            color: pad
+                .property(COLOR.name)
+                .and_then(|color| COLOR.unit.chosen(color)),
+            is_active: pad.property("padActive") == Some(&Value::Bool(true)),
+        });
+    }
+    dots
 }
 
 fn read_pad(nodes: &Nodes, slot: Slot) -> Option<PadReading> {
@@ -347,6 +396,22 @@ pub fn device_bank(tree: &Node) -> Option<usize> {
 }
 
 impl Setting {
+    /// The nearest position a hand can drag it to: a pitch goes in whole
+    /// semitones, while the arrow keys take the steps between them.
+    pub fn snap_by_hand(self, position: f64) -> f64 {
+        if self.property.name == SEMITONES {
+            // The sum turns -0.0 into 0.0.
+            position.round() + 0.0
+        } else {
+            self.snap(position)
+        }
+    }
+
+    /// Whether it is a number that can be typed.
+    pub fn is_typed(self) -> bool {
+        matches!(self.property.unit, Unit::Whole { .. })
+    }
+
     /// The names it can be set to, in the order of `choose`.
     pub fn choices(self) -> impl Iterator<Item = &'static str> {
         self.property.unit.names()
@@ -542,6 +607,8 @@ static CHANNEL: Property = pad(
 static ON: Property = pad("On", "padTriggerOn", SEVEN_BITS);
 static OFF: Property = pad("Off", "padTriggerOff", SEVEN_BITS);
 
+const SEMITONES: &str = "pitchShiftSemitones";
+
 /// Each voice effect with its switch and its values. How the cuts, the delay and
 /// the decay convert between their ends is unknown.
 static VOICES: [(Voice, Property, &[Property]); 6] = [
@@ -564,8 +631,8 @@ static VOICES: [(Voice, Property, &[Property]); 6] = [
                 },
             ),
             voice("Level", "reverbMix", Unit::Percent),
-            voice("Low cut 20 to 500 Hz", "reverbLowCut", Unit::Percent),
-            voice("High cut 1 to 20 kHz", "reverbHighCut", Unit::Percent),
+            voice("Low cut", "reverbLowCut", Unit::Percent),
+            voice("High cut", "reverbHighCut", Unit::Percent),
         ],
     ),
     (
@@ -573,8 +640,8 @@ static VOICES: [(Voice, Property, &[Property]); 6] = [
         voice("Echo", "echoOn", Unit::Switch),
         &[
             voice("Level", "echoMix", Unit::Percent),
-            voice("Low cut 20 to 500 Hz", "echoLowCut", Unit::Percent),
-            voice("High cut 1 to 20 kHz", "echoHighCut", Unit::Percent),
+            voice("Low cut", "echoLowCut", Unit::Percent),
+            voice("High cut", "echoHighCut", Unit::Percent),
             voice("Delay", "echoDelay", Unit::Percent),
             voice("Decay", "echoDecay", Unit::Percent),
         ],
@@ -606,7 +673,7 @@ static VOICES: [(Voice, Property, &[Property]); 6] = [
         voice("Pitch shift", "pitchShiftOn", Unit::Switch),
         &[voice(
             "Semitones",
-            "pitchShiftSemitones",
+            SEMITONES,
             Unit::Direct {
                 min: -12.0,
                 max: 12.0,

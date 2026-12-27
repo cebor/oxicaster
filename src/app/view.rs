@@ -97,7 +97,7 @@ impl Oxicaster {
                             }
                         })
                         .on_click(cx.listener(move |this, _, _, cx| {
-                            this.finish_naming(cx);
+                            this.finish_typing(cx);
                             this.page = page;
                             cx.notify();
                         }))

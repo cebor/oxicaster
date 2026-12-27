@@ -106,7 +106,7 @@ components:
 
 ## Overview
 
-**A console whose light means sound.** The window is matte black and stays that way until a source is there. The Streamer X has no faders of its own; this window is where they are, so they are the largest thing in it and the only form a value takes.
+**A console whose light means sound.** The window is matte black and stays that way until a source is there. The Streamer X has no faders of its own; this window is where they are, so they are the largest thing in it and the form of every value of the mixer and the effects. A pad is not mixed but set up: its values take the form of what they do.
 
 The scene: a desk in a dim room, a game or a call in front, the window beside it. That forces dark, and it forces large values that read at a glance. There is no light theme.
 
@@ -127,7 +127,7 @@ Black, white and neutral greys without a tint, one color for each source, and th
 
 ## Typography
 
-One family, Barlow, bundled, always with figures of equal width, because values change in place. Weights carry hierarchy: 600 for values of the large faders and headings, 500 for other values and controls, 400 for the rest. Nothing is smaller than 12 px.
+One family, Barlow, bundled, always with figures of equal width, because values change in place. Weights carry hierarchy: 600 for values of the large faders, numbers and headings, 500 for other values and controls, 400 for the rest. Nothing is smaller than 12 px.
 
 ## Layout
 
@@ -137,9 +137,9 @@ The chosen microphone is the one selected on the device: choosing it in the app 
 
 The sources stand in the order of the RØDECaster App: Pads, HDMI, USB 1, USB 2. A closed chain in the color of the source means that its two levels move together, an open gray one that they do not.
 
-Three pages. **Mixer**: on the left the microphones with the faders of the chosen one, then the other sources, then the stream mix; below, across the width, the effects of the chosen microphone. **Pads**: on the left the banks and the four pads of one, placed as on the device; on the right what the chosen pad does. Looking at a bank leaves the device at its own; a white dot marks that one. **Device**: the state tree and what changed in it.
+Three pages. **Mixer**: on the left the microphones with the faders of the chosen one, then the other sources, then the stream mix; below, across the width, the effects of the chosen microphone. **Pads**: on the left the banks and the four pads of one, placed as on the device; on the right what the chosen pad does: name, color and trigger on top, its function in the middle, and at the bottom, always in sight, whether a press on it is heard now, and "Clear pad". Looking at a bank leaves the device at its own; a white dot marks that one. **Device**: the state tree and what changed in it.
 
-- The tracks of the faders take the height the window has left (`Sizes` in `src/app/mixer.rs`), and the columns take its width. The whole mixer fits into 960x600, where the tiles leave out their pictures; it scrolls only when notices take more room.
+- The tracks of the faders take the height the window has left (`Sizes` in `src/app/mixer.rs`), and the columns take its width. The whole mixer fits into 960x600, where the tiles leave out their pictures; it scrolls only when notices take more room. The same holds for each function of a pad, whose picture takes the height that is left.
 - All faders of the upper row have the same track, so equal levels stand at equal heights across all sources.
 - 12 px between panels, 8 px between things of a kind, 16 px between groups.
 
@@ -155,15 +155,19 @@ Tonal: `background`, `surface`, `raised`, and `groove` for what lies below the s
 
 - **Fader:** value above, track, label below. White cap with one dark line. The fill grows from where the setting does nothing: 0 dB, the center, or the lower end. A mark on mix levels shows where a source is as loud as it comes in. A click changes nothing; dragging starts from where the cap is. A fader that cannot be moved loses its white cap and its color.
 - **Source button:** chooses a microphone. Shows its gain, or that it is muted, also while another is chosen. Keys 1, 2 and 3 do the same.
-- **Pad:** a square with its name and type, edged in its color. Lit while it is active. The chosen one has a white ring 3 px around it, so that choice and light stay apart. An empty place is dashed.
+- **Pad:** a square with a small picture of what it does, its name, and the same in words ("Pitch +7"), edged in its color. Where there is nothing to draw, an icon stands in the picture. Several voice effects show the picture of the first. Lit while it is active, and the words end with "on". The chosen one has a white ring 3 px around it, so that choice and light stay apart. An empty place is dashed.
 - **Segments:** a few choices side by side, all in sight, the chosen one lighter and semibold. The colors of a pad are the same with swatches. Where the setting is locked, only the chosen word stays.
-- **Voice effect tile:** like an effect tile, without a picture. The three that exclude each other stand under one line that says so.
+- **Bank:** a raster of its four pads in their colors, placed as on the device, above its number. A color is at full strength while its pad is active, an empty place only an outline. The white dot beside the number marks the bank of the device.
+- **Voice effect tile:** like an effect tile, with its main value beside the switch. The three that can be combined stand apart; the three that exclude each other are one block with lines between them. A caption above each group says which is which.
+- **Choices:** a few forms of one thing over the whole width, each with a small picture above its name: rooms, functions of a mixer pad. The chosen one is edged in the color of the pad.
+- **Number:** a value of a pad in figures, its label above. It stands below the picture that shows the same, and is what the keyboard uses. Dragging it up and down works as on a fader, and a click changes nothing. Those of a MIDI pad have no picture; they are typed instead.
 - **Input switch:** P48 and Instrument, left of the gain, because they belong to the input and not to the effects. Filled with the color of the source while on. Headset and Wireless keep the place empty, so the faders do not move.
 - **Effect tile:** name, switch, and the picture of what the effect does with its settings. Pressing it shows that effect large; its switch works without that.
 - **Picture:** curves are computed from the settings. The live sound is behind them, in the color of the microphone, grey when nothing of it is in the stream mix. The part an effect acts on is lit fully. Gate and compressor show the last 5 seconds: the level before the effect as a surface, the level after it as a bright line, and the threshold; what is between surface and line was taken away. Without sound they show their curve instead. Few marks give the scale.
 - **Advanced off:** no tiles and no single effects, but two pictures, each beside its faders: Tone, for Depth and Sparkle, over the pitch, and Dynamics, for Punch, over the last 5 seconds. A caption below each fader says what it does. The exciter is a light in the lows and in the highs and not part of the curve, because it adds harmonics and no gain. The panel keeps its height when Advanced is flipped.
-- **Point:** each band of the equalizer is one, to be dragged to the side for its frequency and up and down for its gain. The same settings have faders, which the keyboard uses. Only what can be dragged looks like a point.
-- **Estimates** begin with the word "Estimate". The device does not say what its effects do.
+- **Point:** each band of the equalizer is one, to be dragged to the side for its frequency and up and down for its gain. The same settings have faders, which the keyboard uses. In the pictures of a pad a point stands where its value can be seen, such as the end of a fade, and follows the pointer; the keyboard has the numbers. Only what can be dragged looks like a point.
+- **Lights:** the ten steps of the megaphone, rising. The only values a click sets, because each step is a button.
+- **Estimates** begin with the word "Estimate". The device does not say what its effects do. The curves of echo, reverb, fades and ducking are drawn and not measured.
 - **Motion:** 320 ms, ease-out-quint, for faders, curves and the color together, around the color wheel. Steps of up to 3 % are not animated. Nothing moves at rest.
 
 ## Icon
@@ -172,7 +176,7 @@ The signature in one picture: the wave of a voice whose middle is a motor fader,
 
 ## Do's and Don'ts
 
-- Do show a value as a fader, and the same fader everywhere.
+- Do show a level of the mixer as a fader, and a value of a pad in the picture of what it does.
 - Do keep a value readable where its control is locked.
 - Do say in words what a color says.
 - Don't use the color of a source for a button, a heading or a frame that has nothing to do with it.

@@ -37,6 +37,8 @@ macro_rules! assets {
 
 assets![
     "icons/activity.svg",
+    "icons/audio-lines.svg",
+    "icons/bot.svg",
     "icons/chevron-down.svg",
     "icons/chevron-right.svg",
     "icons/copy.svg",
@@ -48,11 +50,13 @@ assets![
     "icons/mic-off.svg",
     "icons/minus.svg",
     "icons/monitor.svg",
+    "icons/piano.svg",
     "icons/radio.svg",
     "icons/rotate-ccw.svg",
     "icons/square.svg",
     "icons/unlink.svg",
     "icons/usb.svg",
+    "icons/venetian-mask.svg",
     "icons/x.svg",
 ];
 
@@ -91,6 +95,15 @@ pub fn button(id: impl Into<SharedString>, label: &'static str) -> Stateful<Div>
         .bg(theme::raised())
         .border_color(theme::edge())
         .hover(|s| s.bg(theme::raised_hover()))
+        .active(|s| s.bg(theme::raised_pressed()))
+}
+
+/// For what is seldom done: nothing around it until the pointer is there.
+pub fn quiet_button(id: &'static str, label: &'static str) -> Stateful<Div> {
+    plain_button(id.into(), label)
+        .border_color(gpui::transparent_black())
+        .text_color(theme::text_muted())
+        .hover(|s| s.bg(theme::raised()))
         .active(|s| s.bg(theme::raised_pressed()))
 }
 
