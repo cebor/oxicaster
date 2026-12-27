@@ -4,6 +4,12 @@ Research of 2026-12-26: how rcp2-cli and CasterManager configure the pads, wheth
 effects work too, and where the configuration lives. Only source code, RØDE's
 guide and existing dumps were read; nothing was sent to the device.
 
+> [!NOTE]
+> On 2026-12-27 the RØDECaster App was recorded with a pad of Felix's Streamer X.
+> [SPEC.md 4.7](../../SPEC.md#47-pads) has the results and takes precedence.
+> It settles the ranges, what is written for an effect pad, and that clearing a pad
+> leaves its effect block, unlike on the Pro II.
+
 Marks as in [SPEC.md](../../SPEC.md): **own dump** is Felix's Streamer X, **reported**
 is from another project, mostly about a Pro II or Duo, **assumed** is untested.
 

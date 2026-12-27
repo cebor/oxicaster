@@ -36,6 +36,34 @@ _Avoid_: treble
 How tight and even the loudness of a voice is.
 _Avoid_: compression
 
+**Pad**:
+One of the places for a function that a press starts. The Streamer X has four buttons for them, which show one **Bank** at a time.
+_Avoid_: button, SMART pad (except when quoting RØDE)
+
+**Bank**:
+Four **Pads** that the buttons show together. The arrows on the device switch between banks.
+_Avoid_: page
+
+**Sound pad**:
+A **Pad** that plays a sound stored on the device.
+_Avoid_: sample pad
+
+**Effect pad**:
+A **Pad** that turns one or more **Voice effects** on.
+_Avoid_: FX pad
+
+**Mixer pad**:
+A **Pad** that acts on the whole mix: censor, fade in/out or ducking.
+_Avoid_: action pad
+
+**MIDI pad**:
+A **Pad** that sends a MIDI message to the computer.
+_Avoid_: trigger pad
+
+**Voice effect**:
+What an **Effect pad** does to a voice: reverb, echo, megaphone, robot, pitch shift or voice disguise. Not part of **Processing**.
+_Avoid_: effect (alone; that is part of Processing), FX
+
 **Fader**:
 A control in the window of oxicaster. The Streamer X itself has none.
 _Avoid_: slider (except as the accessibility role), knob

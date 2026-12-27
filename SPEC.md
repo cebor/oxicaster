@@ -1,7 +1,7 @@
 # oxicaster specification
 
 What oxicaster does, the protocol it speaks, and the evidence for both. As of
-2026-12-24, version 0.1.1, Streamer X with firmware 1.2.1.
+2026-12-27, version 0.1.1, Streamer X with firmware 1.2.1.
 
 |Related|Contents|
 |---|---|
@@ -12,7 +12,7 @@ What oxicaster does, the protocol it speaks, and the evidence for both. As of
 
 **Evidence.** Unless marked, a statement about the device is confirmed on Felix's
 Streamer X, by a dump, by the USB recording of the RØDECaster App or by a test
-with oxicaster, all of 2026-12-23 and 24. Other statements carry a mark:
+with oxicaster, of 2026-12-23, 24 and 27. Other statements carry a mark:
 
 - **Reported**: from another project, mostly about a RØDECaster Pro II or Duo.
   The project is named; its commit is under [Sources](#sources).
@@ -162,7 +162,8 @@ A message is a little-endian `u32` length, then the content, cut into chunks of
 255 bytes. It starts with a new report, and the last report is padded.
 
 Seen from the Streamer X: kinds 1 and 2, and values of size above 0 with the types
-1 to 6 and 8. The rest of this section is reported by OpenStentor and rodey.
+1 to 6 and 8. The RØDECaster App also sends kinds 3 and 4, for pads. The rest of
+this section is reported by OpenStentor and rodey.
 
 The content starts with its kind:
 
@@ -212,7 +213,8 @@ The content starts with its kind:
 ### 3.5 State tree
 
 359 nodes, 222 of them directly below the root, with the same structure in every
-dump. The tree contains the serial number and maybe network data.
+dump until a pad was added and cleared, which left one more node
+([4.7](#47-pads)). The tree contains the serial number and maybe network data.
 
 ### 3.6 Freeze
 
@@ -419,12 +421,94 @@ Headset and Wireless come with Advanced off, Processing off and the noise gate
 off. The first reset turns the gate on, so "Advanced off, gate off" cannot be
 reached again with oxicaster.
 
-### 4.7 Known, not written
+### 4.7 Pads
 
-- **Pads**: `GUI.selectedBank`, int, is the page (page 2 is 1). There are 8 banks
-  of 4 pads (reported: CasterManager). Their properties are in sections 6 and 7.3
-  of OpenStentor's `values.md`. On a Pro II, `transferModeType` = 2 shows the
-  memory of the pads as a USB drive and 0 ends that (reported).
+Not written by oxicaster yet. Recorded on 2026-12-27: the RØDECaster App made one pad
+on bank 3 an effect, mixer and MIDI pad in turn and moved every control. Sound pads
+and the custom sound of censor were left out.
+
+**Place.** `GUI.selectedBank`, int, is the bank, from 0. There are 8 banks of 4 pads
+(reported: CasterManager). `padIdx` is bank × 4 + position, and the positions run down
+the first column, then the second: bottom left on bank 3 is 9. A press sets
+`PADBUTTON.padButtonPressed` at `PHYSICALINTERFACE` child 29 + position, whatever the
+bank, and `padActive` of the pad. An active pad stays active when the bank changes.
+
+**Nodes.** An assigned pad is a `PAD` in `SOUNDPADS`, an empty one has no node. Its
+place among the children says nothing; `padIdx` identifies it. The voice effects are
+in the `EFFECTS_PARAMETERS` of `PADEFFECTS` with the same `effectsIdx`.
+
+**What the app does:**
+
+- It sets `SYSTEM.transferModeType` to 2 when the page of the pads opens and to 0 when
+  it closes. Whether changes need this is open. Pads and ducking could be heard
+  meanwhile.
+- **New pad**: "child added" with an empty node, then one "property changed" for each
+  property, `padIdx` last. The same for the effect block, if there is none.
+- **Other type**: the effect block back to its defaults, `PAD` removed, and a new one
+  added. Name, color and all values are lost, so the app asks first.
+- **Clear**: `PAD` removed. The effect block stays, and is used again by the next pad
+  there. It was still in the dump afterwards.
+- Choosing an effect pad or its Latching sets `padActive` to `true`.
+
+**All pads:**
+
+|Property|Type|Values|
+|---|---|---|
+|`padType`|int|1 sound, 2 effect, 3 mixer, 4 MIDI; 0 only while it is made|
+|`padName`|string|empty up to 40 characters seen, also `ÄÖÜ ß é`|
+|`padColourIndex`|int|0 to 11, from red to pink|
+
+**Effect pad.** `padEffectTriggerMode` (int) is 0 momentary, 1 latching. The app always
+sets `padEffectInput` to 7 and has no control for it. The switches are bool, the values
+double:
+
+|Effect|Switch|Values|
+|---|---|---|
+|Reverb|`reverbOn`|`reverbMix` 0 to 1 (level 0 to 10), `reverbLowCut` 0 to 1 (20 to 500 Hz), `reverbHighCut` 0 to 1 (1 to 20 kHz), `reverbModel` 0 small room, 0.2 medium room, 0.4 large room, 0.6 small hall, 0.8 large hall|
+|Echo|`echoOn`|`echoMix`, `echoDelay`, `echoDecay` 0 to 1, `echoLowCut` and `echoHighCut` as for reverb|
+|Megaphone|`distortionOn`|`distortionIntensity` 0 to 1 in ninths (1 to 10)|
+|Robot|`robotOn`|`robotMix` 0, 1/3, 2/3, one for each voice; the app never moved `robotLevel`|
+|Voice disguise|`voiceDisguiseOn`|none|
+|Pitch shift|`pitchShiftOn`|`pitchShiftSemitones` -12 to 12 semitones, in steps of 0.1 or 1|
+
+Robot, voice disguise and pitch shift exclude each other: the app turns the old one off
+before it turns the new one on. The others can be combined. The app shows no numbers
+between the ends of reverb and echo, so those conversions are unknown.
+
+**Mixer pad.** `padMixerTriggerMode` (int) is 0 momentary, 1 latching.
+
+|`padMixerMode`|Function|Values|
+|---|---|---|
+|0|Censor|`padGain` ("Trim"), double, -24 to 0 dB, new -12|
+|2|Fade in/out|`padMixerFadeInSeconds`, `padMixerFadeOutSeconds`, double, 0 to 3 s; `padMixerFadeExcludeHost`, bool ("Exclude Microphone")|
+|4|Ducking|`DUCKER.duckerDepth`, double, -12 to 0 dB, was -9|
+
+- When the mode changes, the device sets values itself: latching and 3 s for both fades,
+  momentary for ducking.
+- The fades show up to 5 s in the app, but it never sends more than 3, and shows 3 when
+  the page is opened again.
+- `duckerDepth` belongs to the whole device, not to a pad.
+- Ducking lowers the other sources only while there is sound in the microphone.
+
+> [!CAUTION]
+> `padMixerMode` 3, the back channel, reset a Streamer X (reported: CasterManager).
+> The app does not offer it.
+
+**MIDI pad.** All int, except `padTriggerCustom`:
+
+|Property|Values|New|
+|---|---|---|
+|`padTriggerMode`|0 momentary, 1 latching|1|
+|`padTriggerCustom`|bool; `false` is "Default"|`false`|
+|`padTriggerType`|0 control change, 1 note|0|
+|`padTriggerControl`|0 to 127, the control or note|`padIdx`|
+|`padTriggerChannel`|1 to 16|1|
+|`padTriggerOn`, `padTriggerOff`|0 to 127|127, 0|
+|`padTriggerSend`|0 press, 1 release, 2 both|2|
+
+The messages in the recording fit these values, for a control change and for a note.
+Each change of the bank on the device also sends control 0 on channel 1 with the number
+of the bank, from 0. The default of the first pad of bank 1 uses the same control.
 
 ### 4.8 No levels
 
@@ -449,6 +533,7 @@ Take this into account when comparing dumps around a session of that app.
 |Headset and Wireless: 30 values, 8 switches, Advanced, Depth, Sparkle, Punch|only the own node changed; after putting them back, 0 of 3164 entries differed|
 |Reset effects|tested with Advanced on and off|
 |P48, Instrument, gain for instruments|a dump after each write, with P48 on its own and in both orders with Instrument; after putting everything back, 0 of 3164 entries differed|
+|USB recording of the RØDECaster App with one pad on bank 3|no write to a pad of bank 1 or 2; the dump after it differed from the one before only in the effect block left behind and the value of [4.9](#49-what-the-rødecaster-app-writes-when-it-connects)|
 |Live displays|tested with Felix's voice|
 
 Raw dumps and the HID packets of the recording (`rode-app.pcap`) are only in the
@@ -467,6 +552,9 @@ and conversion, and is done when a fresh dump has the written value.
 - Is the gain of Wireless in dB?
 - Do mix levels follow the dB table of the Pro II?
 - What is the HID interface of `19f7:0051` for?
+- Can pads be changed without `transferModeType` 2?
+- What does `padEffectInput` 7 mean?
+- How do the cuts, delay and decay of reverb and echo convert between their ends?
 
 ## 7. Recording the RØDECaster App
 
