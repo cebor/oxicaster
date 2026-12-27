@@ -15,7 +15,7 @@ Gain, mix levels and effects in one native window, with your voice live in it.
 
 [Install](#install) · [Using it](#using-it) · [Is it safe?](#is-it-safe-for-my-device) · [Troubleshooting](#troubleshooting) · [Contributing](#contributing)
 
-<img src="docs/images/mixer.png" width="960" alt="The mixer of oxicaster: pads for Microphone, Headset and Wireless, switches for phantom power and instrument, glowing faders for gain and mix levels, faders for Pads, HDMI, USB 1 and USB 2, a level meter, and below them the equalizer with the live spectrum of a voice behind its curve">
+<img src="docs/images/mixer.png" width="960" alt="The mixer of oxicaster: buttons for Microphone, Headset and Wireless, switches for phantom power and instrument, glowing faders for gain and mix levels, faders for Pads, HDMI, USB 1 and USB 2, a level meter, and below them the equalizer with the live spectrum of a voice behind its curve">
 
 </div>
 
@@ -39,6 +39,8 @@ machine, no browser, no account.
   curve.
 - **See what you hear.** The sound runs live through the pictures of the effects:
   what the gate shuts out, what the compressor takes away.
+- **Set your pads.** Name, color and every value of effect, mixer and MIDI pads.
+  For now only on bank 3.
 - **Stay in sync.** Turn the dial on the device and the fader in the app moves.
 - **Look inside.** The Device page shows the whole state of the Streamer X and
   every change as it happens.
@@ -69,7 +71,9 @@ Punch set the effects for you.
 | Selected microphone | ✅ | ✅ |
 | Phantom power (P48) and instrument input of Microphone | ✅ | ✅ |
 | Mute | ✅ | – |
-| Sound pads | – | – |
+| Effect, mixer and MIDI pads that exist | ✅ | only on bank 3 for now |
+| Sound pads | name and color | – |
+| Making and clearing pads | – | – |
 
 Out of scope: firmware updates and the multitrack mode.
 

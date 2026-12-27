@@ -53,8 +53,8 @@ fn the_keyboard_works_after_connecting() {
     let mut link = device.accept();
     link.answer(&small_tree());
     app.shows("Connected");
-    // The two pages and the three microphones come first, then the gain.
-    for _ in 0..6 {
+    // The three pages and the three microphones come first, then the gain.
+    for _ in 0..7 {
         app.ctl(&["key", "tab"]);
     }
     app.ctl(&["key", "up"]);
@@ -257,7 +257,7 @@ fn a_microphone_brings_its_own_faders_and_effects() {
     app.shows("Effects of Headset");
     app.hides("id=microphone-inputMicrophoneGain");
     app.hides("id=microphone-hpfOn");
-    // A pad shows the gain of its microphone whichever is chosen.
+    // A source button shows the gain of its microphone whichever is chosen.
     link.send(&property_changed(&[191], "inputMicrophoneGain", V::Int(40)));
     app.shows("40 dB");
 
@@ -350,7 +350,7 @@ fn the_keyboard_survives_that_a_focused_fader_goes_away() {
     app.reads("headset-inputMicrophoneGain", "15 dB");
     app.ctl(&["key", "3"]);
     app.reads("wireless-inputMicrophoneGain", "0 dB");
-    for _ in 0..6 {
+    for _ in 0..7 {
         app.ctl(&["key", "tab"]);
     }
     app.ctl(&["key", "up"]);

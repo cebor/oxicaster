@@ -168,3 +168,34 @@ pub fn connected(tree: &N) -> (App, Link, SimulatedDevice, Scratch) {
     let link = app.connect(&device, tree);
     (app, link, device, scratch)
 }
+
+/// The double the RØDECaster App sends: in single precision.
+pub fn level(v: f32) -> V {
+    V::Double(f64::from(v))
+}
+
+/// Clicks a slider, which only focuses it, and presses a key.
+pub fn press(app: &App, id: &str, key: &str) {
+    app.ctl(&["wait-for", id]);
+    app.tap(id);
+    app.ctl(&["key", key]);
+}
+
+/// The position of an element: left, top, width, height.
+pub fn place(app: &App, id: &str) -> [f32; 4] {
+    let reply = app.ctl(&["find", id]);
+    let numbers: Vec<f32> = reply
+        .split_whitespace()
+        .filter_map(|word| word.parse().ok())
+        .collect();
+    numbers.try_into().unwrap()
+}
+
+/// Drags a fader up.
+pub fn drag(app: &App, id: &str, by: f32, steps: &str, ms: &str) {
+    let [x, y, w, h] = place(app, id);
+    let (x, y) = (x + w / 2.0, y + h / 2.0);
+    let to = (y - by).to_string();
+    let (x, y) = (x.to_string(), y.to_string());
+    app.ctl(&["drag", &x, &y, &x, &to, steps, ms]);
+}

@@ -1,0 +1,590 @@
+//! The settings of the pads. Only pads that exist are changed; none is made,
+//! cleared or given another type.
+//!
+//! Source: the USB recording of the RØDECaster App of 2026-12-27, see `SPEC.md`
+//! 4.7. A pad and its voice effects are found by `padIdx` and `effectsIdx`.
+
+use std::ops::Range;
+
+use super::{
+    Control, Group, Nodes, Owner, Place, Property, Question, Reading, Setting, Spot, Unit, Write,
+    changeable,
+};
+use crate::state::{Node, Value};
+
+/// The most banks there can be, according to the release notes of firmware 1.1.5.
+const BANKS: usize = 16;
+const PADS_PER_BANK: usize = 4;
+
+/// The banks whose pads can be changed. Opened further only on Felix's word,
+/// after a dump has shown that a test changed nothing but the tested pads.
+const OPEN_BANKS: Range<usize> = 2..3;
+
+const SOUND: i32 = 1;
+const EFFECT: i32 = 2;
+const MIXER: i32 = 3;
+const MIDI: i32 = 4;
+
+const CENSOR: i32 = 0;
+const FADE: i32 = 2;
+const DUCKING: i32 = 4;
+
+/// The most characters a name was seen with.
+pub const NAME_LENGTH: usize = 40;
+
+/// Whether the pads of a bank can be changed.
+pub fn is_open_bank(bank: usize) -> bool {
+    OPEN_BANKS.contains(&bank)
+}
+
+/// Whether a character may be typed into a name. The recording has only those of
+/// up to two bytes.
+pub fn can_be_in_name(c: char) -> bool {
+    !c.is_control() && c.len_utf8() <= 2
+}
+
+/// The place of a pad, its `padIdx`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Slot(usize);
+
+impl Slot {
+    /// Both from 0. `position` runs down the first column, then down the second.
+    pub fn new(bank: usize, position: usize) -> Self {
+        Self(bank * PADS_PER_BANK + position)
+    }
+
+    pub fn bank(self) -> usize {
+        self.0 / PADS_PER_BANK
+    }
+
+    pub fn position(self) -> usize {
+        self.0 % PADS_PER_BANK
+    }
+
+    pub fn index(self) -> usize {
+        self.0
+    }
+
+    /// For the elements of the app: `pad-9`.
+    pub fn id(self) -> String {
+        format!("pad-{}", self.0)
+    }
+
+    /// Such as `Bank 3, bottom left`.
+    pub fn name(self) -> String {
+        let position = match self.position() {
+            0 => "top left",
+            1 => "bottom left",
+            2 => "top right",
+            _ => "bottom right",
+        };
+        format!("Bank {}, {position}", self.bank() + 1)
+    }
+
+    fn setting(self, property: &'static Property) -> Setting {
+        Setting {
+            owner: Owner::Pad(self),
+            property,
+        }
+    }
+
+    /// The `PAD` nodes with this `padIdx`. There should be one or none.
+    fn pads<'a>(self, nodes: &Nodes<'a>) -> impl Iterator<Item = &'a Node> + use<'a> {
+        nodes
+            .all_nested("SOUNDPADS", "PAD", "padIdx", self.0 as i32)
+            .map(|(_, node)| node)
+    }
+
+    pub(super) fn node<'a>(self, place: &Place, nodes: &Nodes<'a>) -> Option<(Spot, &'a Node)> {
+        let id = self.0 as i32;
+        match place {
+            Place::Pad => nodes.nested("SOUNDPADS", "PAD", "padIdx", id),
+            Place::Voice => nodes.nested("PADEFFECTS", "EFFECTS_PARAMETERS", "effectsIdx", id),
+            Place::Ducker => nodes
+                .named("DUCKER")
+                .next()
+                .map(|(index, node)| (Spot { index, child: None }, node)),
+            _ => None,
+        }
+    }
+
+    /// A number of the pad itself, not checked any further.
+    fn code(self, name: &str, nodes: &Nodes) -> Option<i32> {
+        match self.node(&Place::Pad, nodes)?.1.property(name)? {
+            Value::Int(code) => Some(*code),
+            _ => None,
+        }
+    }
+
+    /// Whether anything of the pad may be changed.
+    pub(super) fn is_open(self, nodes: &Nodes) -> bool {
+        is_open_bank(self.bank())
+            && matches!(self.code("padType", nodes), Some(EFFECT | MIXER | MIDI))
+    }
+}
+
+/// What an effect pad does to a voice.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Voice {
+    Reverb,
+    Echo,
+    Megaphone,
+    Robot,
+    Disguise,
+    PitchShift,
+}
+
+impl Voice {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Reverb => "Reverb",
+            Self::Echo => "Echo",
+            Self::Megaphone => "Megaphone",
+            Self::Robot => "Robot",
+            Self::Disguise => "Voice disguise",
+            Self::PitchShift => "Pitch shift",
+        }
+    }
+
+    /// For the elements of the app: `pitch-shift`.
+    pub fn id(self) -> String {
+        self.name().to_lowercase().replace(' ', "-")
+    }
+
+    /// Whether it excludes the others for which this is true too.
+    pub fn is_exclusive(self) -> bool {
+        matches!(self, Self::Robot | Self::Disguise | Self::PitchShift)
+    }
+}
+
+pub struct PadReading {
+    pub slot: Slot,
+    pub name: Reading,
+    pub color: Reading,
+    /// Whether the pad is on right now.
+    pub is_active: bool,
+    pub function: Function,
+}
+
+impl PadReading {
+    /// Which of the colors it has. `None` for an unexpected one.
+    pub fn color_index(&self) -> Option<usize> {
+        self.color
+            .setting
+            .choices()
+            .position(|name| name == self.color.text)
+    }
+}
+
+pub enum Function {
+    Sound,
+    Effect {
+        trigger: Reading,
+        voices: Vec<VoiceReading>,
+    },
+    Mixer {
+        trigger: Reading,
+        mode: Reading,
+        values: Vec<Reading>,
+        /// Only for fades.
+        exclude: Option<Reading>,
+        /// Whether it is a censor pad with another sound than the usual one.
+        plays_own_sound: bool,
+    },
+    Midi {
+        trigger: Reading,
+        custom: Reading,
+        message: Reading,
+        send: Reading,
+        /// Control or note, channel, on, off.
+        values: Vec<Reading>,
+    },
+    /// Another `padType`, or several nodes for one pad.
+    Unknown,
+}
+
+pub struct VoiceReading {
+    pub voice: Voice,
+    pub switch: Reading,
+    pub values: Vec<Reading>,
+}
+
+/// The pads of a bank by position. `None` for an empty one.
+pub fn read_pads(tree: &Node, bank: usize) -> [Option<PadReading>; PADS_PER_BANK] {
+    let nodes = Nodes::new(tree);
+    std::array::from_fn(|position| read_pad(&nodes, Slot::new(bank, position)))
+}
+
+fn read_pad(nodes: &Nodes, slot: Slot) -> Option<PadReading> {
+    let node = slot.pads(nodes).next()?;
+    let read = |property| slot.setting(property).read(nodes, None);
+    let is_true = |name| node.property(name) == Some(&Value::Bool(true));
+    let function = match slot.code("padType", nodes) {
+        Some(SOUND) => Function::Sound,
+        Some(EFFECT) => Function::Effect {
+            trigger: read(&EFFECT_TRIGGER),
+            voices: VOICES
+                .iter()
+                .map(|(voice, switch, values)| VoiceReading {
+                    voice: *voice,
+                    switch: read(switch),
+                    values: values
+                        .iter()
+                        .map(|property| slot.setting(property).read(nodes, Some(voice.name())))
+                        .collect(),
+                })
+                .collect(),
+        },
+        Some(MIXER) => {
+            let mode = slot.code(MODE.name, nodes);
+            Function::Mixer {
+                trigger: read(&MIXER_TRIGGER),
+                mode: read(&MODE),
+                values: match mode {
+                    Some(CENSOR) => vec![read(&TRIM)],
+                    Some(FADE) => vec![read(&FADE_OUT), read(&FADE_IN)],
+                    Some(DUCKING) => vec![read(&DEPTH)],
+                    _ => Vec::new(),
+                },
+                exclude: (mode == Some(FADE)).then(|| read(&EXCLUDE)),
+                plays_own_sound: mode == Some(CENSOR) && is_true("padMixerCensorCustom"),
+            }
+        }
+        Some(MIDI) => Function::Midi {
+            trigger: read(&MIDI_TRIGGER),
+            custom: read(&CUSTOM),
+            message: read(&MESSAGE),
+            send: read(&SEND),
+            values: vec![
+                read(if slot.code(MESSAGE.name, nodes) == Some(NOTE_MESSAGE) {
+                    &NOTE
+                } else {
+                    &CONTROL
+                }),
+                read(&CHANNEL),
+                read(&ON),
+                read(&OFF),
+            ],
+        },
+        _ => Function::Unknown,
+    };
+    Some(PadReading {
+        slot,
+        name: read(&NAME),
+        color: read(&COLOR),
+        is_active: is_true("padActive"),
+        function,
+    })
+}
+
+/// The first voice effect of an effect pad that is on.
+pub fn first_voice(tree: &Node, slot: Slot) -> Option<Voice> {
+    let nodes = Nodes::new(tree);
+    VOICES
+        .iter()
+        .find(|(_, switch, _)| slot.setting(switch).value(&nodes) == Some(&Value::Bool(true)))
+        .map(|(voice, ..)| *voice)
+}
+
+/// How many banks the device goes through: those with pads, and an empty one.
+pub fn count_banks(tree: &Node) -> usize {
+    let last = Nodes::new(tree)
+        .named("SOUNDPADS")
+        .flat_map(|(_, pads)| &pads.children)
+        .filter(|pad| pad.name == "PAD")
+        .filter_map(|pad| match pad.property("padIdx") {
+            Some(Value::Int(index)) => usize::try_from(*index).ok(),
+            _ => None,
+        })
+        .max();
+    last.map_or(1, |index| Slot(index).bank() + 2).min(BANKS)
+}
+
+/// The bank the buttons of the device show, from 0.
+pub fn device_bank(tree: &Node) -> Option<usize> {
+    match Nodes::new(tree)
+        .named("GUI")
+        .next()?
+        .1
+        .property("selectedBank")?
+    {
+        Value::Int(bank) => usize::try_from(*bank).ok().filter(|bank| *bank < BANKS),
+        _ => None,
+    }
+}
+
+impl Setting {
+    /// The names it can be set to, in the order of `choose`.
+    pub fn choices(self) -> impl Iterator<Item = &'static str> {
+        self.property.unit.names()
+    }
+
+    /// The write that takes one of the choices. `None` when there is no such one,
+    /// or the device does not have the setting as expected.
+    pub fn choose(self, tree: &Node, index: usize) -> Option<Write> {
+        self.write(&Nodes::new(tree), |_, _| match &self.property.unit {
+            Unit::Choice(choices) => Some(Value::Int(choices.get(index)?.1)),
+            Unit::Parts { names, per_one } => (index < names.len())
+                .then(|| Value::Double(f64::from((index as f64 / per_one) as f32))),
+            _ => None,
+        })
+    }
+
+    /// A name as the state tree has it.
+    pub fn text(self, tree: &Node) -> Option<String> {
+        match self.value(&Nodes::new(tree))? {
+            Value::Text(text) => Some(text.clone()),
+            _ => None,
+        }
+    }
+
+    /// The write that sets a name. `None` for one that is too long, or like in
+    /// `choose`.
+    pub fn rename(self, tree: &Node, name: &str) -> Option<Write> {
+        self.write(&Nodes::new(tree), |control, _| {
+            let is_fine = matches!(control, Control::Text)
+                && name.chars().count() <= NAME_LENGTH
+                && !name.contains(char::is_control);
+            is_fine.then(|| Value::Text(name.to_owned()))
+        })
+    }
+
+    /// What has to be turned off before this voice effect is turned on.
+    pub fn excluded(self, tree: &Node) -> Vec<Self> {
+        let Owner::Pad(slot) = self.owner else {
+            return Vec::new();
+        };
+        let is_exclusive = VOICES
+            .iter()
+            .any(|(voice, switch, _)| voice.is_exclusive() && switch.name == self.property.name);
+        if !is_exclusive {
+            return Vec::new();
+        }
+        let nodes = Nodes::new(tree);
+        VOICES
+            .iter()
+            .filter(|(voice, ..)| voice.is_exclusive())
+            .map(|(_, switch, _)| slot.setting(switch))
+            .filter(|setting| *setting != self)
+            .filter(|setting| setting.value(&nodes) == Some(&Value::Bool(true)))
+            .collect()
+    }
+
+    /// `question` for a switch of a pad. The loss of the values is in the dumps
+    /// around the test of 2026-12-27.
+    pub(super) fn pad_question(self, is_on: bool) -> Option<Question> {
+        (self.property.name == CUSTOM.name && is_on).then(|| Question {
+            text: "Turning Custom off makes the device set the message of this pad to its \
+                   default. Your own values are lost."
+                .into(),
+            confirm: "Turn off and reset",
+        })
+    }
+}
+
+impl Unit {
+    pub(super) fn names(&self) -> impl Iterator<Item = &'static str> + use<> {
+        let (choices, parts): (&'static [(&str, i32)], &'static [&str]) = match self {
+            Self::Choice(choices) => (choices, &[]),
+            Self::Parts { names, .. } => (&[], names),
+            _ => (&[], &[]),
+        };
+        let choices = choices.iter().map(|(name, _)| *name);
+        choices.chain(parts.iter().copied())
+    }
+
+    /// Which of the names this value stands for.
+    pub(super) fn chosen(&self, value: &Value) -> Option<usize> {
+        match (self, value) {
+            (Self::Choice(choices), Value::Int(code)) => {
+                choices.iter().position(|(_, known)| known == code)
+            }
+            (Self::Parts { names, per_one }, Value::Double(raw)) => {
+                (0..names.len()).find(|index| (raw * per_one - *index as f64).abs() < 1e-3)
+            }
+            _ => None,
+        }
+    }
+}
+
+const fn pad(label: &'static str, name: &'static str, unit: Unit) -> Property {
+    changeable(label, name, unit, Place::Pad, Group::Pads)
+}
+
+const fn voice(label: &'static str, name: &'static str, unit: Unit) -> Property {
+    changeable(label, name, unit, Place::Voice, Group::Pads)
+}
+
+const fn db(min: f64, max: f64) -> Unit {
+    Unit::Direct {
+        min,
+        max,
+        show: |amount| format!("{amount:.1} dB"),
+    }
+}
+
+/// The app of RØDE never sends more than 3 s, though it shows up to 5.
+const SECONDS: Unit = Unit::Direct {
+    min: 0.0,
+    max: 3.0,
+    show: |amount| format!("{amount:.1} s"),
+};
+
+/// What a control or a note of MIDI can be.
+const SEVEN_BITS: Unit = Unit::Whole { min: 0, max: 127 };
+
+const TRIGGER: Unit = Unit::Choice(&[("Momentary", 0), ("Latching", 1)]);
+
+static NAME: Property = pad("Name", "padName", Unit::Name);
+static COLOR: Property = pad(
+    "Color",
+    "padColourIndex",
+    Unit::Choice(&[
+        ("Red", 0),
+        ("Orange", 1),
+        ("Amber", 2),
+        ("Yellow", 3),
+        ("Lime", 4),
+        ("Green", 5),
+        ("Turquoise", 6),
+        ("Cyan", 7),
+        ("Blue", 8),
+        ("Violet", 9),
+        ("Purple", 10),
+        ("Pink", 11),
+    ]),
+);
+static EFFECT_TRIGGER: Property = pad("Trigger", "padEffectTriggerMode", TRIGGER);
+static MIXER_TRIGGER: Property = pad("Trigger", "padMixerTriggerMode", TRIGGER);
+static MIDI_TRIGGER: Property = pad("Trigger", "padTriggerMode", TRIGGER);
+
+/// Never list 1 or 3: 3, the back channel, reset a Streamer X (reported:
+/// CasterManager c01b150), and 1 is unknown.
+static MODE: Property = pad(
+    "Function",
+    "padMixerMode",
+    Unit::Choice(&[
+        ("Censor", CENSOR),
+        ("Fade in/out", FADE),
+        ("Ducking", DUCKING),
+    ]),
+);
+static TRIM: Property = pad("Trim", "padGain", db(-24.0, 0.0));
+static FADE_OUT: Property = pad("Fade out", "padMixerFadeOutSeconds", SECONDS);
+static FADE_IN: Property = pad("Fade in", "padMixerFadeInSeconds", SECONDS);
+static EXCLUDE: Property = pad(
+    "Exclude Microphone",
+    "padMixerFadeExcludeHost",
+    Unit::Switch,
+);
+/// The same for all ducking pads.
+static DEPTH: Property = changeable(
+    "Depth",
+    "duckerDepth",
+    db(-12.0, 0.0),
+    Place::Ducker,
+    Group::Pads,
+);
+
+const NOTE_MESSAGE: i32 = 1;
+
+static CUSTOM: Property = pad("Custom", "padTriggerCustom", Unit::Switch);
+static MESSAGE: Property = pad(
+    "Message",
+    "padTriggerType",
+    Unit::Choice(&[("Control change", 0), ("Note", NOTE_MESSAGE)]),
+);
+static SEND: Property = pad(
+    "Send",
+    "padTriggerSend",
+    Unit::Choice(&[("Press and release", 2), ("Press", 0), ("Release", 1)]),
+);
+static CONTROL: Property = pad("Control", "padTriggerControl", SEVEN_BITS);
+static NOTE: Property = pad("Note", "padTriggerControl", SEVEN_BITS);
+static CHANNEL: Property = pad(
+    "Channel",
+    "padTriggerChannel",
+    Unit::Whole { min: 1, max: 16 },
+);
+static ON: Property = pad("On", "padTriggerOn", SEVEN_BITS);
+static OFF: Property = pad("Off", "padTriggerOff", SEVEN_BITS);
+
+/// Each voice effect with its switch and its values. How the cuts, the delay and
+/// the decay convert between their ends is unknown.
+static VOICES: [(Voice, Property, &[Property]); 6] = [
+    (
+        Voice::Reverb,
+        voice("Reverb", "reverbOn", Unit::Switch),
+        &[
+            voice(
+                "Size",
+                "reverbModel",
+                Unit::Parts {
+                    names: &[
+                        "Small room",
+                        "Medium room",
+                        "Large room",
+                        "Small hall",
+                        "Large hall",
+                    ],
+                    per_one: 5.0,
+                },
+            ),
+            voice("Level", "reverbMix", Unit::Percent),
+            voice("Low cut 20 to 500 Hz", "reverbLowCut", Unit::Percent),
+            voice("High cut 1 to 20 kHz", "reverbHighCut", Unit::Percent),
+        ],
+    ),
+    (
+        Voice::Echo,
+        voice("Echo", "echoOn", Unit::Switch),
+        &[
+            voice("Level", "echoMix", Unit::Percent),
+            voice("Low cut 20 to 500 Hz", "echoLowCut", Unit::Percent),
+            voice("High cut 1 to 20 kHz", "echoHighCut", Unit::Percent),
+            voice("Delay", "echoDelay", Unit::Percent),
+            voice("Decay", "echoDecay", Unit::Percent),
+        ],
+    ),
+    (
+        Voice::Megaphone,
+        voice("Megaphone", "distortionOn", Unit::Switch),
+        &[voice("Intensity", "distortionIntensity", Unit::Ninths)],
+    ),
+    (
+        Voice::Robot,
+        voice("Robot", "robotOn", Unit::Switch),
+        &[voice(
+            "Voice",
+            "robotMix",
+            Unit::Parts {
+                names: &["Voice 1", "Voice 2", "Voice 3"],
+                per_one: 3.0,
+            },
+        )],
+    ),
+    (
+        Voice::Disguise,
+        voice("Voice disguise", "voiceDisguiseOn", Unit::Switch),
+        &[],
+    ),
+    (
+        Voice::PitchShift,
+        voice("Pitch shift", "pitchShiftOn", Unit::Switch),
+        &[voice(
+            "Semitones",
+            "pitchShiftSemitones",
+            Unit::Direct {
+                min: -12.0,
+                max: 12.0,
+                show: |amount| {
+                    if amount == 0.0 {
+                        "0.0".into()
+                    } else {
+                        format!("{amount:+.1}")
+                    }
+                },
+            },
+        )],
+    ),
+];

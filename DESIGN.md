@@ -55,16 +55,31 @@ spacing:
   "3": "12px"
   "4": "16px"
 components:
-  pad:
+  source-button:
     backgroundColor: "{colors.raised}"
     textColor: "{colors.text}"
     rounded: "{rounded.lg}"
     height: "56px"
-  pad-chosen:
+  source-button-chosen:
     backgroundColor: "{colors.source-microphone}"
     textColor: "{colors.on-light}"
     rounded: "{rounded.lg}"
     height: "56px"
+  pad:
+    backgroundColor: "{colors.raised}"
+    textColor: "{colors.text}"
+    rounded: "{rounded.lg}"
+    size: "126px"
+  segment:
+    backgroundColor: "{colors.raised}"
+    textColor: "{colors.text-muted}"
+    rounded: "{rounded.md}"
+    height: "32px"
+  segment-chosen:
+    backgroundColor: "{colors.raised-pressed}"
+    textColor: "{colors.text}"
+    rounded: "{rounded.md}"
+    height: "32px"
   effect-tile:
     backgroundColor: "{colors.raised}"
     textColor: "{colors.text}"
@@ -99,15 +114,16 @@ The signature is the **motor fader**: choosing another microphone moves the same
 
 ## Colors
 
-Black, white and neutral greys without a tint, and one color for each source.
+Black, white and neutral greys without a tint, one color for each source, and the twelve colors a pad can have.
 
-- **The colors of the sources** are the ones the device has for them (`inputColour`), as bright as its lit pads. They appear only on what belongs to that source: its pad, its faders, its link, its effects, its sound.
-- **`unlit`** replaces the color of whatever does nothing: an effect that is off, all effects while Processing is off, the mix faders of a muted microphone.
+- **The colors of the sources** are the ones the device has for them (`inputColour`), as bright as its lit pads. They appear only on what belongs to that source: its source button, its faders, its link, its effects, its sound.
+- **The colors of the pads** (`pad` in `src/app/theme.rs`) are the twelve of the RØDECaster App, as bright as the lit pads. They appear only on the pad and on what sets it, and in the choice of its color.
+- **`unlit`** replaces the color of whatever does nothing: an effect that is off, a voice effect that is off, all effects while Processing is off, the mix faders of a muted microphone.
 - **White** is for what belongs to no source: text, focus, primary buttons, the meter of the stream mix.
 - **`warning` and `alarm`** are for too loud, silenced and failed. They always stand with words or a place that says the same.
 - `edge` marks what can be pressed, `line` only divides.
 
-**The light rule:** nothing gets a source's color for decoration. If it is lit, it sounds or could.
+**The light rule:** nothing gets a source's color for decoration. If it is lit, it sounds or could. A pad is lit while it is active on the device, not while it is chosen.
 
 ## Typography
 
@@ -121,7 +137,7 @@ The chosen microphone is the one selected on the device: choosing it in the app 
 
 The sources stand in the order of the RØDECaster App: Pads, HDMI, USB 1, USB 2. A closed chain in the color of the source means that its two levels move together, an open gray one that they do not.
 
-Two pages. **Mixer**: on the left the microphones with the faders of the chosen one, then the other sources, then the stream mix; below, across the width, the effects of the chosen microphone. **Device**: the state tree and what changed in it.
+Three pages. **Mixer**: on the left the microphones with the faders of the chosen one, then the other sources, then the stream mix; below, across the width, the effects of the chosen microphone. **Pads**: on the left the banks and the four pads of one, placed as on the device; on the right what the chosen pad does. Looking at a bank leaves the device at its own; a white dot marks that one. **Device**: the state tree and what changed in it.
 
 - The tracks of the faders take the height the window has left (`Sizes` in `src/app/mixer.rs`), and the columns take its width. The whole mixer fits into 960x600, where the tiles leave out their pictures; it scrolls only when notices take more room.
 - All faders of the upper row have the same track, so equal levels stand at equal heights across all sources.
@@ -129,16 +145,19 @@ Two pages. **Mixer**: on the left the microphones with the faders of the chosen 
 
 ## Elevation & Depth
 
-Tonal: `background`, `surface`, `raised`, and `groove` for what lies below the surface. Shadows belong to two things. The caps of the faders have a soft one below them, because they stand above their track. The chosen pad throws its own color downward, because it is a light.
+Tonal: `background`, `surface`, `raised`, and `groove` for what lies below the surface. Shadows belong to two things. The caps of the faders have a soft one below them, because they stand above their track. The chosen source button and an active pad throw their own color downward, because they are lights.
 
 ## Shapes
 
-6 px for controls and pictures, 8 px for panels, pads and tiles, round for tracks and switches. No panel inside a panel.
+6 px for controls and pictures, 8 px for panels, source buttons, pads and tiles, round for tracks and switches. No panel inside a panel.
 
 ## Components
 
 - **Fader:** value above, track, label below. White cap with one dark line. The fill grows from where the setting does nothing: 0 dB, the center, or the lower end. A mark on mix levels shows where a source is as loud as it comes in. A click changes nothing; dragging starts from where the cap is. A fader that cannot be moved loses its white cap and its color.
-- **Pad:** chooses a microphone. Shows its gain, or that it is muted, also while another is chosen. Keys 1, 2 and 3 do the same.
+- **Source button:** chooses a microphone. Shows its gain, or that it is muted, also while another is chosen. Keys 1, 2 and 3 do the same.
+- **Pad:** a square with its name and type, edged in its color. Lit while it is active. The chosen one has a white ring 3 px around it, so that choice and light stay apart. An empty place is dashed.
+- **Segments:** a few choices side by side, all in sight, the chosen one lighter and semibold. The colors of a pad are the same with swatches. Where the setting is locked, only the chosen word stays.
+- **Voice effect tile:** like an effect tile, without a picture. The three that exclude each other stand under one line that says so.
 - **Input switch:** P48 and Instrument, left of the gain, because they belong to the input and not to the effects. Filled with the color of the source while on. Headset and Wireless keep the place empty, so the faders do not move.
 - **Effect tile:** name, switch, and the picture of what the effect does with its settings. Pressing it shows that effect large; its switch works without that.
 - **Picture:** curves are computed from the settings. The live sound is behind them, in the color of the microphone, grey when nothing of it is in the stream mix. The part an effect acts on is lit fully. Gate and compressor show the last 5 seconds: the level before the effect as a surface, the level after it as a bright line, and the threshold; what is between surface and line was taken away. Without sound they show their curve instead. Few marks give the scale.
@@ -158,4 +177,4 @@ The signature in one picture: the wave of a voice whose middle is a motor fader,
 - Do say in words what a color says.
 - Don't use the color of a source for a button, a heading or a frame that has nothing to do with it.
 - Don't show a level the device or the sound did not give; say what is missing instead.
-- Don't add glow to anything but the chosen pad.
+- Don't add glow to anything but the chosen source button and active pads.

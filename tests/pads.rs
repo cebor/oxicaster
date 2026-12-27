@@ -1,0 +1,632 @@
+//! The pads in the headless app, seen from the simulated Streamer X. Needs the
+//! feature `remote` and a wgpu adapter.
+#![cfg(feature = "remote")]
+
+mod support;
+
+use support::app::*;
+use support::*;
+
+const EFFECT: i32 = 2;
+const MIXER: i32 = 3;
+const MIDI: i32 = 4;
+
+/// Bottom left on bank 3, and its voice effects: added last, they are where they
+/// were in the USB recording of the RØDECaster App.
+const PAD: [i32; 2] = [217, 8];
+const VOICES: [i32; 2] = [219, 2];
+
+fn pad(index: i32, kind: i32) -> N {
+    let props = vec![
+        ("padColourIndex", V::Int(8)),
+        ("padActive", V::Bool(false)),
+        ("padType", V::Int(kind)),
+        ("padName", V::Text("Mine")),
+        ("padMixerMode", V::Int(0)),
+        ("padMixerTriggerMode", V::Int(0)),
+        ("padMixerCensorCustom", V::Bool(false)),
+        ("padMixerFadeInSeconds", V::Double(1.5)),
+        ("padMixerFadeOutSeconds", V::Double(1.5)),
+        ("padMixerFadeExcludeHost", V::Bool(false)),
+        ("padEffectInput", V::Int(7)),
+        ("padEffectTriggerMode", V::Int(1)),
+        ("padTriggerMode", V::Int(1)),
+        ("padTriggerSend", V::Int(2)),
+        ("padTriggerType", V::Int(0)),
+        ("padTriggerCustom", V::Bool(false)),
+        ("padTriggerControl", V::Int(index)),
+        ("padTriggerChannel", V::Int(1)),
+        ("padTriggerOn", V::Int(127)),
+        ("padTriggerOff", V::Int(0)),
+        ("padGain", V::Double(-12.0)),
+        ("padIdx", V::Int(index)),
+    ];
+    n("PAD", props, vec![])
+}
+
+fn voices(index: i32) -> N {
+    let mut props = Vec::new();
+    for name in [
+        "reverbOn",
+        "echoOn",
+        "pitchShiftOn",
+        "distortionOn",
+        "robotOn",
+        "voiceDisguiseOn",
+    ] {
+        props.push((name, V::Bool(false)));
+    }
+    for name in [
+        "reverbMix",
+        "reverbLowCut",
+        "reverbHighCut",
+        "echoMix",
+        "echoLowCut",
+        "echoHighCut",
+        "echoDelay",
+        "echoDecay",
+    ] {
+        props.push((name, V::Double(0.5)));
+    }
+    props.push(("reverbModel", V::Double(0.0)));
+    props.push(("pitchShiftSemitones", V::Double(0.0)));
+    props.push(("distortionIntensity", V::Double(1.0 / 3.0)));
+    props.push(("robotMix", V::Double(0.0)));
+    props.push(("robotLevel", V::Double(0.0)));
+    props.push(("effectsIdx", V::Int(index)));
+    n("EFFECTS_PARAMETERS", props, vec![])
+}
+
+/// The app with this pad bottom left on bank 3, and open.
+fn with_pad(kind: i32) -> (App, Link, Scratch) {
+    let (app, mut link, scratch) = real_tree();
+    link.send(&child_added(&[217], 8, &pad(9, kind)));
+    link.send(&child_added(&[219], 2, &voices(9)));
+    app.tap("#page-pads");
+    app.tap("#bank-3");
+    app.tap("#pad-9");
+    app.shows(match kind {
+        1 => "Sound pad",
+        EFFECT => "Effect pad",
+        MIXER => "Mixer pad",
+        _ => "MIDI pad",
+    });
+    (app, link, scratch)
+}
+
+fn set(name: &str, v: V) -> Vec<u8> {
+    property_changed(&PAD, name, v)
+}
+
+fn voice(name: &str, v: V) -> Vec<u8> {
+    property_changed(&VOICES, name, v)
+}
+
+const NOTHING: Vec<Vec<u8>> = Vec::new();
+
+fn hex(bytes: &[u8]) -> String {
+    let bytes: Vec<_> = bytes.iter().map(|b| format!("{b:02x}")).collect();
+    bytes.join(" ")
+}
+
+/// A message as it was recorded: the path of the node, the name of the property,
+/// then the value.
+fn recorded(path: &str, name: &str, value: &str) -> String {
+    format!("01 {path} {} 00 {value}", hex(name.as_bytes()))
+}
+
+fn recorded_pad(name: &str, value: &str) -> String {
+    recorded("01 02 01 d9 01 08", name, value)
+}
+
+fn recorded_voice(name: &str, value: &str) -> String {
+    recorded("01 02 01 db 01 02", name, value)
+}
+
+/// The messages are from the USB recording of the RØDECaster App.
+#[test]
+fn sends_what_the_rodecaster_app_sends() {
+    let (app, mut link, _scratch) = with_pad(EFFECT);
+    link.send(&voice("reverbMix", level(0.25)));
+    app.reads("pad-9-reverbMix", "25 %");
+    press(&app, "#pad-9-reverbMix", "right");
+    assert_eq!(
+        hex(&link.next_change()),
+        recorded_voice("reverbMix", "01 09 04 00 00 00 00 d7 a3 d0 3f")
+    );
+    app.tap("#pad-9-reverbModel-4");
+    assert_eq!(
+        hex(&link.next_change()),
+        recorded_voice("reverbModel", "01 09 04 00 00 00 a0 99 99 e9 3f")
+    );
+    app.reads("pad-9-reverbModel", "Large hall");
+
+    app.tap("#voice-megaphone");
+    app.reads("pad-9-distortionIntensity", "4");
+    press(&app, "#pad-9-distortionIntensity", "right");
+    assert_eq!(
+        hex(&link.next_change()),
+        recorded_voice("distortionIntensity", "01 09 04 00 00 00 20 c7 71 dc 3f")
+    );
+    app.reads("pad-9-distortionIntensity", "5");
+
+    app.tap("#voice-pitch-shift");
+    link.send(&voice("pitchShiftSemitones", V::Double(6.9)));
+    app.reads("pad-9-pitchShiftSemitones", "+6.9");
+    press(&app, "#pad-9-pitchShiftSemitones", "right");
+    assert_eq!(
+        hex(&link.next_change()),
+        recorded_voice("pitchShiftSemitones", "01 09 04 00 00 00 00 00 00 1c 40")
+    );
+
+    app.tap("#voice-robot");
+    app.tap_when_shown("#pad-9-robotMix-2");
+    assert_eq!(
+        hex(&link.next_change()),
+        recorded_voice("robotMix", "01 09 04 00 00 00 60 55 55 e5 3f")
+    );
+
+    app.tap("#pad-9-padColourIndex-3");
+    assert_eq!(
+        hex(&link.next_change()),
+        recorded_pad("padColourIndex", "01 05 01 03 00 00 00")
+    );
+    app.reads("pad-9-padColourIndex", "Yellow");
+
+    // It starts from the name there is.
+    app.tap("#pad-name");
+    for _ in "Mine".chars() {
+        app.ctl(&["key", "backspace"]);
+    }
+    app.ctl(&["type", "Testpad"]);
+    app.ctl(&["key", "enter"]);
+    assert_eq!(
+        hex(&link.next_change()),
+        recorded_pad("padName", "01 09 05 54 65 73 74 70 61 64 00")
+    );
+    app.shows("Testpad");
+    link.send(&set("padName", V::Text("")));
+    app.shows("Unnamed");
+    app.tap("#pad-name");
+    app.ctl(&["type", "ÄÖÜ ß é"]);
+    app.ctl(&["key", "enter"]);
+    assert_eq!(
+        hex(&link.next_change()),
+        recorded_pad("padName", "01 0e 05 c3 84 c3 96 c3 9c 20 c3 9f 20 c3 a9 00")
+    );
+
+    link.send(&set("padType", V::Int(MIXER)));
+    app.shows("Mixer pad");
+    link.send(&set("padGain", V::Double(-12.1)));
+    app.reads("pad-9-padGain", "-12.1 dB");
+    press(&app, "#pad-9-padGain", "right");
+    assert_eq!(
+        hex(&link.next_change()),
+        recorded_pad("padGain", "01 09 04 00 00 00 00 00 00 28 c0")
+    );
+    app.tap("#pad-9-padMixerMode-1");
+    assert_eq!(
+        hex(&link.next_change()),
+        recorded_pad("padMixerMode", "01 05 01 02 00 00 00")
+    );
+    app.reads("pad-9-padMixerMode", "Fade in/out");
+    app.tap("#pad-9-padMixerFadeExcludeHost");
+    assert_eq!(
+        hex(&link.next_change()),
+        recorded_pad("padMixerFadeExcludeHost", "01 01 02")
+    );
+
+    link.send(&set("padMixerMode", V::Int(4)));
+    let depth = property_changed(&[1], "duckerDepth", V::Double(-9.1));
+    link.send(&depth);
+    app.reads("pad-9-duckerDepth", "-9.1 dB");
+    press(&app, "#pad-9-duckerDepth", "right");
+    assert_eq!(
+        hex(&link.next_change()),
+        "01 01 01 01 01 64 75 63 6b 65 72 44 65 70 74 68 00 01 09 04 00 00 00 00 00 00 22 c0"
+    );
+
+    link.send(&set("padType", V::Int(MIDI)));
+    app.shows("Sends control change 9 on channel 1: 127 when pressed, 0 when released.");
+    link.send(&set("padTriggerChannel", V::Int(15)));
+    link.send(&set("padTriggerCustom", V::Bool(true)));
+    app.reads("pad-9-padTriggerChannel", "15");
+    press(&app, "#pad-9-padTriggerChannel", "right");
+    assert_eq!(
+        hex(&link.next_change()),
+        recorded_pad("padTriggerChannel", "01 05 01 10 00 00 00")
+    );
+    assert_eq!(link.changes(), NOTHING);
+}
+
+/// Takes these choices: property, place in the list, number in the state tree.
+fn picks(app: &App, link: &mut Link, choices: &[(&str, usize, i32)]) {
+    for (name, index, code) in choices {
+        app.tap_when_shown(&format!("#pad-9-{name}-{index}"));
+        assert_eq!(link.next_change(), set(name, V::Int(*code)), "{name}");
+    }
+}
+
+#[test]
+fn every_choice_and_value_goes_to_its_own_property() {
+    let (app, mut link, _scratch) = with_pad(EFFECT);
+    let effect = [
+        ("padEffectTriggerMode", 0, 0),
+        ("padEffectTriggerMode", 1, 1),
+    ];
+    picks(&app, &mut link, &effect);
+    link.send(&set("padType", V::Int(MIXER)));
+    app.shows("Mixer pad");
+    picks(
+        &app,
+        &mut link,
+        &[
+            ("padMixerTriggerMode", 1, 1),
+            ("padMixerMode", 2, 4),
+            ("padMixerMode", 0, 0),
+        ],
+    );
+    link.send(&set("padType", V::Int(MIDI)));
+    link.send(&set("padTriggerCustom", V::Bool(true)));
+    app.shows("MIDI pad");
+    picks(
+        &app,
+        &mut link,
+        &[
+            ("padTriggerMode", 0, 0),
+            ("padTriggerSend", 1, 0),
+            ("padTriggerSend", 2, 1),
+            ("padTriggerSend", 0, 2),
+            ("padTriggerType", 1, 1),
+        ],
+    );
+    app.shows("Note");
+    for (name, key, to) in [
+        ("padTriggerControl", "right", 10),
+        ("padTriggerOn", "left", 126),
+        ("padTriggerOff", "right", 1),
+    ] {
+        press(&app, &format!("#pad-9-{name}"), key);
+        assert_eq!(link.next_change(), set(name, V::Int(to)), "{name}");
+    }
+
+    link.send(&set("padType", V::Int(EFFECT)));
+    app.shows("Effect pad");
+    app.tap("#voice-reverb");
+    for name in ["reverbMix", "reverbLowCut", "reverbHighCut"] {
+        press(&app, &format!("#pad-9-{name}"), "right");
+        assert_eq!(link.next_change(), voice(name, level(0.51)), "{name}");
+    }
+    app.tap("#voice-echo");
+    for name in [
+        "echoMix",
+        "echoLowCut",
+        "echoHighCut",
+        "echoDelay",
+        "echoDecay",
+    ] {
+        press(&app, &format!("#pad-9-{name}"), "right");
+        assert_eq!(link.next_change(), voice(name, level(0.51)), "{name}");
+    }
+}
+
+#[test]
+fn robot_disguise_and_pitch_exclude_each_other() {
+    let (app, mut link, _scratch) = with_pad(EFFECT);
+    let on = |name| voice(name, V::Bool(true));
+    let off = |name| voice(name, V::Bool(false));
+    app.tap("#pad-9-robotOn");
+    assert_eq!(link.changes(), [on("robotOn")]);
+    app.tap("#pad-9-voiceDisguiseOn");
+    assert_eq!(link.changes(), [off("robotOn"), on("voiceDisguiseOn")]);
+    app.tap("#pad-9-pitchShiftOn");
+    assert_eq!(link.changes(), [off("voiceDisguiseOn"), on("pitchShiftOn")]);
+    // The others can be on together.
+    app.tap("#pad-9-reverbOn");
+    app.tap("#pad-9-echoOn");
+    app.tap("#pad-9-distortionOn");
+    let all = [on("reverbOn"), on("echoOn"), on("distortionOn")];
+    assert_eq!(link.changes(), all);
+    app.tap("#pad-9-pitchShiftOn");
+    assert_eq!(link.changes(), [off("pitchShiftOn")]);
+
+    app.tap("#voice-voice-disguise");
+    app.shows("There is nothing to set.");
+    // A pad opens with the first effect that is on.
+    link.send(&off("reverbOn"));
+    app.ctl(&["wait-idle"]);
+    app.tap("#pad-8");
+    app.tap("#pad-9");
+    app.reads("pad-9-echoDelay", "50 %");
+}
+
+/// Drags a fader to both ends, and tries to go on from there.
+fn ends(app: &App, link: &mut Link, name: &str, path: &[i32], min: V, max: V) {
+    let id = format!("#pad-9-{name}");
+    app.ctl(&["wait-for", &id]);
+    for (by, key, end) in [(500.0, "right", max), (-500.0, "left", min)] {
+        drag(app, &id, by, "4", "100");
+        let end = property_changed(path, name, end);
+        assert_eq!(link.changes().last(), Some(&end), "{name}");
+        app.ctl(&["key", key]);
+        assert_eq!(link.changes(), NOTHING, "{name}");
+    }
+}
+
+#[test]
+fn values_stop_at_their_limits() {
+    let (app, mut link, _scratch) = with_pad(EFFECT);
+    let (double, int) = (V::Double, V::Int);
+    app.tap("#voice-pitch-shift");
+    let semitones = "pitchShiftSemitones";
+    ends(
+        &app,
+        &mut link,
+        semitones,
+        &VOICES,
+        double(-12.0),
+        double(12.0),
+    );
+
+    link.send(&set("padType", int(MIXER)));
+    ends(&app, &mut link, "padGain", &PAD, double(-24.0), double(0.0));
+    link.send(&set("padMixerMode", int(2)));
+    for name in ["padMixerFadeOutSeconds", "padMixerFadeInSeconds"] {
+        ends(&app, &mut link, name, &PAD, double(0.0), double(3.0));
+    }
+    link.send(&set("padMixerMode", int(4)));
+    ends(
+        &app,
+        &mut link,
+        "duckerDepth",
+        &[1],
+        double(-12.0),
+        double(0.0),
+    );
+
+    link.send(&set("padType", int(MIDI)));
+    link.send(&set("padTriggerCustom", V::Bool(true)));
+    ends(&app, &mut link, "padTriggerControl", &PAD, int(0), int(127));
+    ends(&app, &mut link, "padTriggerChannel", &PAD, int(1), int(16));
+}
+
+/// Presses everything there is of an effect pad.
+fn press_everything(app: &App, pad: &str) {
+    for id in ["reverbOn", "robotOn", "voiceDisguiseOn", "pitchShiftOn"] {
+        app.tap(&format!("#{pad}-{id}"));
+    }
+    app.tap("#voice-pitch-shift");
+    let semitones = format!("#{pad}-pitchShiftSemitones");
+    press(app, &semitones, "right");
+    drag(app, &semitones, 40.0, "4", "50");
+    app.tap("#voice-reverb");
+    press(app, &format!("#{pad}-reverbMix"), "right");
+    for text in ["reverbModel", "padColourIndex", "padEffectTriggerMode"] {
+        app.tap(&format!("#{pad}-{text}-text"));
+        app.hides(&format!("id={pad}-{text}-0 "));
+    }
+    app.tap("#pad-name-text");
+    app.ctl(&["type", "x"]);
+    app.ctl(&["key", "enter"]);
+    app.hides("id=pad-name ");
+}
+
+#[test]
+fn pads_of_other_banks_can_only_be_looked_at() {
+    let (app, mut link, _scratch) = real_tree();
+    app.tap("#page-pads");
+    app.shows("Bank 1 is on the device");
+    app.reads("pad-0-padColourIndex", "Red");
+    app.tap("#pad-2");
+    app.reads("pad-2-pitchShiftSemitones", "+7.0");
+    app.shows("Only pads on bank 3 can be changed for now.");
+    press_everything(&app, "pad-2");
+    // The mixer pad.
+    app.tap("#pad-1");
+    app.shows("Mixer pad");
+    app.tap("#pad-1-padMixerMode-text");
+    app.tap("#bank-2");
+    app.tap("#bank-3");
+    assert_eq!(link.changes(), NOTHING);
+}
+
+#[test]
+fn shows_the_banks_with_pads_and_an_empty_one() {
+    let (app, mut link, _scratch) = real_tree();
+    app.tap("#page-pads");
+    app.ctl(&["wait-for", "#bank-3"]);
+    app.hides("id=bank-4 ");
+    // A pad on bank 3 brings the empty bank 4.
+    link.send(&child_added(&[217], 8, &pad(9, EFFECT)));
+    app.ctl(&["wait-for", "#bank-4"]);
+    app.hides("id=bank-5 ");
+    app.tap("#bank-4");
+    app.shows("Empty pad");
+    // The bank that is shown stays.
+    link.send(&child_removed(&[217], 8));
+    app.ctl(&["wait-idle"]);
+    app.ctl(&["wait-for", "#bank-4"]);
+    app.tap("#bank-1");
+    app.ctl(&["wait-gone", "#bank-4"]);
+    // So does the one of the device.
+    link.send(&property_changed(&[7], "selectedBank", V::Int(3)));
+    app.ctl(&["wait-for", "#bank-4"]);
+    assert_eq!(link.changes(), NOTHING);
+}
+
+#[test]
+fn sound_pads_and_empty_places_can_only_be_looked_at() {
+    let (app, mut link, _scratch) = with_pad(1);
+    app.shows("Sound pads can only be looked at for now.");
+    app.reads("pad-9-padColourIndex", "Blue");
+    app.tap("#pad-9-padColourIndex-text");
+    app.tap("#pad-name-text");
+    app.ctl(&["type", "x"]);
+    app.ctl(&["key", "enter"]);
+    app.tap("#pad-8");
+    app.shows("This pad is empty. oxicaster cannot make pads yet.");
+    app.ctl(&["type", "x"]);
+    app.ctl(&["key", "enter"]);
+    assert_eq!(link.changes(), NOTHING);
+}
+
+#[test]
+fn two_nodes_for_one_place_are_locked() {
+    let (app, mut link, _scratch) = with_pad(EFFECT);
+    // Only the voice effects are there twice: the pad itself can be changed.
+    link.send(&child_added(&[219], 3, &voices(9)));
+    app.reads("pad-9-reverbMix", "unavailable");
+    app.tap("#pad-9-reverbOn");
+    press(&app, "#pad-9-reverbMix", "right");
+    assert_eq!(link.changes(), NOTHING);
+
+    link.send(&child_added(&[217], 9, &pad(9, EFFECT)));
+    app.shows("Unknown pad");
+    app.shows("oxicaster does not know this pad.");
+    app.hides("id=pad-9-padColourIndex-0 ");
+    app.hides("id=pad-name ");
+    assert_eq!(link.changes(), NOTHING);
+}
+
+#[test]
+fn looking_at_pads_leaves_the_device_alone() {
+    let (app, mut link, _scratch) = with_pad(EFFECT);
+    app.shows("Bank 1 is on the device");
+    link.send(&property_changed(&[7], "selectedBank", V::Int(4)));
+    app.shows("Bank 5 is on the device");
+    app.shows("Effect pad");
+    for id in [
+        "#bank-1", "#pad-3", "#pad-0", "#bank-3", "#pad-10", "#pad-9",
+    ] {
+        app.tap(id);
+    }
+    app.shows("Bank 5 is on the device");
+    app.shows("Effect pad");
+    // One it does not know.
+    link.send(&property_changed(&[7], "selectedBank", V::Int(16)));
+    app.loses("Bank 5 is on the device");
+
+    link.send(&set("padActive", V::Bool(true)));
+    app.shows("Effect, on");
+    link.send(&set("padActive", V::Bool(false)));
+    app.loses("Effect, on");
+    assert_eq!(link.changes(), NOTHING);
+}
+
+#[test]
+fn a_pad_is_found_by_its_index_and_not_by_its_place() {
+    let (app, mut link, _scratch) = with_pad(MIXER);
+    link.send(&child_added(&[217], 0, &pad(8, MIXER)));
+    link.send(&property_changed(&[217, 9], "padGain", V::Double(-6.0)));
+    app.reads("pad-9-padGain", "-6.0 dB");
+    press(&app, "#pad-9-padGain", "right");
+    let expected = property_changed(&[217, 9], "padGain", level(-5.9));
+    assert_eq!(link.changes(), [expected]);
+}
+
+#[test]
+fn a_held_fader_is_dropped_when_the_pads_move() {
+    let (app, mut link, _scratch) = with_pad(MIXER);
+    app.ctl(&["wait-idle"]);
+    let [x, y, w, h] = place(&app, "#pad-9-padGain");
+    let (x, y) = ((x + w / 2.0).to_string(), y + h / 2.0);
+    app.ctl(&["move", &x, &y.to_string()]);
+    app.ctl(&["down"]);
+    app.ctl(&["move", &x, &(y - 40.0).to_string()]);
+    assert!(!link.changes().is_empty());
+    link.send(&child_removed(&[217], 0));
+    app.ctl(&["wait-idle"]);
+    app.ctl(&["move", &x, &(y - 80.0).to_string()]);
+    app.ctl(&["key", "esc"]);
+    app.ctl(&["up"]);
+    assert_eq!(link.changes(), NOTHING);
+}
+
+#[test]
+fn the_back_channel_is_never_offered() {
+    let (app, mut link, _scratch) = with_pad(MIXER);
+    app.reads("pad-9-padMixerMode", "Censor");
+    app.ctl(&["wait-for", "#pad-9-padMixerMode-2"]);
+    app.hides("id=pad-9-padMixerMode-3 ");
+    for mode in [1, 3] {
+        link.send(&set("padMixerMode", V::Int(mode)));
+        app.reads("pad-9-padMixerMode", "unavailable");
+        app.tap("#pad-9-padMixerMode-text");
+        app.hides("id=pad-9-padMixerMode-0 ");
+        link.send(&set("padMixerMode", V::Int(0)));
+        app.reads("pad-9-padMixerMode", "Censor");
+    }
+    assert_eq!(link.changes(), NOTHING);
+}
+
+#[test]
+fn what_the_device_sets_with_the_function_shows_up() {
+    let (app, mut link, _scratch) = with_pad(MIXER);
+    app.tap("#pad-9-padMixerMode-1");
+    assert_eq!(link.changes(), [set("padMixerMode", V::Int(2))]);
+    link.send(&set("padMixerTriggerMode", V::Int(1)));
+    link.send(&set("padMixerFadeInSeconds", V::Double(3.0)));
+    link.send(&set("padMixerFadeOutSeconds", V::Double(3.0)));
+    app.reads("pad-9-padMixerTriggerMode", "Latching");
+    app.reads("pad-9-padMixerFadeInSeconds", "3.0 s");
+    app.reads("pad-9-padMixerFadeOutSeconds", "3.0 s");
+    link.send(&set("padMixerMode", V::Int(0)));
+    link.send(&set("padMixerCensorCustom", V::Bool(true)));
+    app.shows_part("This pad plays a sound of its own.");
+    assert_eq!(link.changes(), NOTHING);
+}
+
+#[test]
+fn turning_custom_off_asks() {
+    let (app, mut link, _scratch) = with_pad(MIDI);
+    let custom = |on| set("padTriggerCustom", V::Bool(on));
+    app.tap("#pad-9-padTriggerCustom");
+    assert_eq!(link.changes(), [custom(true)]);
+    app.tap("#pad-9-padTriggerCustom");
+    app.shows_part("set the message of this pad to its default. Your own values are lost.");
+    app.tap("#cancel");
+    app.ctl(&["wait-gone", "#cancel"]);
+    assert_eq!(link.changes(), NOTHING);
+    app.tap("#pad-9-padTriggerCustom");
+    app.tap_when_shown("#confirm");
+    assert_eq!(link.changes(), [custom(false)]);
+    app.shows_part("Sends control change 9 on channel 1");
+}
+
+#[test]
+fn a_name_is_sent_once_and_to_the_pad_it_was_typed_for() {
+    let (app, mut link, _scratch) = with_pad(EFFECT);
+    link.send(&child_added(&[217], 9, &pad(10, EFFECT)));
+    let first = "abcdefghijklmnopqrstuvwxyz0123456789";
+    app.tap("#pad-name");
+    app.ctl(&["type", "x"]);
+    app.ctl(&["key", "esc"]);
+    app.ctl(&["key", "enter"]);
+    // Typed and taken back.
+    app.tap("#pad-name");
+    app.ctl(&["type", "x"]);
+    app.ctl(&["key", "backspace"]);
+    app.ctl(&["key", "enter"]);
+    assert_eq!(link.changes(), NOTHING);
+
+    // Nothing more fits after 40, and no other script is typed at all.
+    app.tap("#pad-name");
+    app.ctl(&["type", "€"]);
+    app.ctl(&["type", first]);
+    app.ctl(&["type", "z"]);
+    assert_eq!(link.changes(), NOTHING);
+    app.tap("#pad-10");
+    let long = set(
+        "padName",
+        V::Text("Mineabcdefghijklmnopqrstuvwxyz0123456789"),
+    );
+    assert_eq!(link.changes(), [long]);
+    app.reads("pad-10-padColourIndex", "Blue");
+
+    // Leaving the page takes the name too.
+    app.tap("#pad-name");
+    app.ctl(&["type", "2"]);
+    app.tap("#page-mixer");
+    let second = property_changed(&[217, 9], "padName", V::Text("Mine2"));
+    assert_eq!(link.changes(), [second]);
+}

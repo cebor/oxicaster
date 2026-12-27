@@ -1,5 +1,5 @@
-//! The mixer: a pad for each microphone, the faders of the chosen one, the other
-//! sources, and the stream mix.
+//! The mixer: a source button for each microphone, the faders of the chosen one,
+//! the other sources, and the stream mix.
 
 use gpui::{
     AnyElement, BoxShadow, Context, DispatchPhase, Div, FontWeight, IntoElement, KeyDownEvent,
@@ -10,7 +10,7 @@ use gpui::{
 
 use super::controls::Way;
 use super::parts::{
-    BODY, LARGE, SMALL, focusable, icon, knob, panel, pressable, said, tab, toggled,
+    BODY, LARGE, SMALL, focusable, icon, knob, lit, panel, pressable, said, tab, toggled,
 };
 use super::{Oxicaster, frame, graph, theme};
 use crate::settings::{ChannelReading, Control, MicrophoneReading, Reading, Source};
@@ -22,6 +22,8 @@ pub struct Sizes {
     /// The tracks of the mixer and of the effects.
     pub mixer: Pixels,
     pub effects: Pixels,
+    /// The tracks of a pad.
+    pub pads: Pixels,
     /// The columns of the mix levels of a source, and those of an effect.
     pub strip: Pixels,
     pub effect: Pixels,
@@ -47,6 +49,7 @@ impl Sizes {
         Self {
             mixer: (free * 0.56).clamp(px(115.0), px(440.0)),
             effects: (free * 0.44).clamp(px(90.0), px(340.0)),
+            pads: (size.height - px(400.0)).clamp(px(120.0), px(360.0)),
             strip: px(40.0 + 56.0 * room),
             effect: px(66.0 + 34.0 * room),
             tiles: px(if is_low { 50.0 } else { 88.0 }),
@@ -111,7 +114,7 @@ impl Oxicaster {
             .child(self.stream_mix(window, cx))
     }
 
-    /// The pads of the microphones and the faders of the chosen one.
+    /// The source buttons of the microphones and the faders of the chosen one.
     fn stage(&self, channels: &[ChannelReading], window: &Window, cx: &mut Context<Self>) -> Div {
         let chosen = channels
             .iter()
@@ -144,7 +147,7 @@ impl Oxicaster {
                     .flex()
                     .gap_2()
                     .children(channels.iter().filter_map(|channel| {
-                        Some(self.pad(channel, channel.microphone.as_ref()?, cx))
+                        Some(self.source_button(channel, channel.microphone.as_ref()?, cx))
                     })),
             )
             .children(chosen.and_then(|channel| {
@@ -281,7 +284,7 @@ impl Oxicaster {
     }
 
     /// Lit like a pad of the Streamer X while its microphone is chosen.
-    fn pad(
+    fn source_button(
         &self,
         channel: &ChannelReading,
         microphone: &MicrophoneReading,
@@ -306,23 +309,12 @@ impl Oxicaster {
             .items_center()
             .gap_2()
             .rounded_lg()
-            .map(|pad| {
+            .map(|button| {
                 if is_chosen {
-                    pad.text_color(theme::on_light())
-                        .bg(linear_gradient(
-                            180.0,
-                            linear_color_stop(theme::between(color, theme::text(), 0.18), 0.0),
-                            linear_color_stop(color, 1.0),
-                        ))
-                        .shadow(vec![BoxShadow {
-                            color: theme::faint(color, 0.35),
-                            offset: point(px(0.0), px(4.0)),
-                            blur_radius: px(20.0),
-                            spread_radius: px(-2.0),
-                            inset: false,
-                        }])
+                    lit(button, color)
                 } else {
-                    pad.bg(theme::raised())
+                    button
+                        .bg(theme::raised())
                         .border_color(theme::faint(color, 0.45))
                         .hover(|s| s.bg(theme::raised_hover()))
                         .active(|s| s.bg(theme::raised_pressed()))

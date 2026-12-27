@@ -22,6 +22,9 @@ These rules outrank every task:
   a setting or a group only when Felix asks to test it.
   Even then Felix makes the changes, in the app: an agent never changes a
   setting of the real device unless he allows that very test.
+- **Pads are written only on the banks in `OPEN_BANKS`** (`settings/pads.rs`):
+  bank 3, until Felix opens the others after a test. `padMixerMode` 3 reset a
+  Streamer X and is never offered.
 - **Never touch firmware.** Report 1 sends `N` (0x4E) and nothing else: `U`
   (0x55) starts a firmware flash, `M` (0x4D) update mode. The code has a fixed
   command for it, no function that takes a byte.
@@ -59,11 +62,12 @@ device, and never while the app is open.
 | `src/session.rs` | reading thread, messages from reports, the dump at the start |
 | `src/state.rs` | state tree, decoder, changes |
 | `src/settings.rs` | settings of the channels, their source and confirmation; the allowlist and the encoder for changes |
+| `src/settings/pads.rs` | settings of the pads, and `OPEN_BANKS`: the banks that can be changed |
 | `src/backup.rs` | the dump saved before anything can be changed |
 | `src/cli.rs` | arguments, `dump` |
 | `src/sound.rs` | the stream mix from PipeWire, its levels and spectrum |
 | `src/curves.rs` | what the effects do to a sound, computed |
-| `src/app/` | the app: `mod.rs` state and updates, `controls.rs` changing settings, `view.rs` the window, `mixer.rs` and `effects.rs` the mixer page, `frame.rs` shadow, edges and title bar of the window, `graph.rs` pictures of effects, `motion.rs` motor faders, `inspector.rs` the device page, `parts.rs` shared parts, `theme.rs` colors |
+| `src/app/` | the app: `mod.rs` state and updates, `controls.rs` changing settings, `view.rs` the window, `mixer.rs` and `effects.rs` the mixer page, `pads.rs` the page of the pads, `frame.rs` shadow, edges and title bar of the window, `graph.rs` pictures of effects, `motion.rs` motor faders, `inspector.rs` the device page, `parts.rs` shared parts, `theme.rs` colors |
 | `packaging/` | icon, desktop files, udev rule and the scripts that build the packages, run by `.github/workflows/` |
 | `docs/images/take.sh` | takes the pictures of the README again, headless; run it when the mixer page looks different |
 | `tests/support/` | simulated Streamer X and message encoder |

@@ -76,6 +76,7 @@ impl Oxicaster {
             .children(
                 [
                     (Page::Mixer, "page-mixer", "Mixer"),
+                    (Page::Pads, "page-pads", "Pads"),
                     (Page::Device, "page-device", "Device"),
                 ]
                 .map(|(page, id, label)| {
@@ -96,6 +97,7 @@ impl Oxicaster {
                             }
                         })
                         .on_click(cx.listener(move |this, _, _, cx| {
+                            this.finish_naming(cx);
                             this.page = page;
                             cx.notify();
                         }))
@@ -294,6 +296,7 @@ impl Render for Oxicaster {
         let page = match (&self.tree, self.page) {
             (None, _) => self.start_page(cx).into_any_element(),
             (Some(tree), Page::Mixer) => self.console(tree, window, cx).into_any_element(),
+            (Some(tree), Page::Pads) => self.pads(tree, window, cx).into_any_element(),
             (Some(_), Page::Device) => self.inspector(cx).into_any_element(),
         };
         let has_dialog = self.asking.is_some();

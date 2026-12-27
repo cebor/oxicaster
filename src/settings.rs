@@ -1,12 +1,20 @@
-//! The settings of the channels: which there are, where they are in the state
-//! tree, how their raw values read, and which of them oxicaster may change.
+//! The settings of the channels and, in `pads`, of the pads: which there are,
+//! where they are in the state tree, how their raw values read, and which of them
+//! oxicaster may change.
 //!
 //! Everything here is confirmed on Felix's Streamer X (firmware 1.2.1) by dumps
-//! and a USB recording of the RØDECaster App, of 2026-12-23 and 24. `SPEC.md` has
-//! the evidence.
+//! and USB recordings of the RØDECaster App, of 2026-12-23, 24 and 27. `SPEC.md`
+//! has the evidence.
 //!
 //! A `Write` can only be made here, for a setting marked as `changeable`. The
 //! device takes nothing else.
+
+mod pads;
+
+pub use pads::{
+    Function, NAME_LENGTH, PadReading, Slot, Voice, VoiceReading, can_be_in_name, count_banks,
+    device_bank, first_voice, is_open_bank, read_pads,
+};
 
 use crate::state::{Change, Node, Path, Value};
 
@@ -130,13 +138,13 @@ impl Effect {
 /// A setting as the state tree has it.
 pub struct Reading {
     pub setting: Setting,
-    /// The setting with channel and effect, such as `Microphone Compressor Ratio`.
+    /// The setting with its owner and effect, such as `Microphone Compressor Ratio`.
     pub title: String,
     pub label: &'static str,
     /// The value, or that the device does not have it as expected.
     pub text: String,
-    /// Where a slider for it stands. `None` for a switch and for an unexpected
-    /// value.
+    /// Where a slider for it stands. `None` for any other control and for an
+    /// unexpected value.
     pub position: Option<f64>,
     /// `None` when the setting cannot be changed.
     pub control: Option<Control>,
@@ -158,7 +166,14 @@ impl Reading {
 #[derive(Clone, Copy)]
 pub enum Control {
     Switch(bool),
-    Slider { position: f64, min: f64, max: f64 },
+    Slider {
+        position: f64,
+        min: f64,
+        max: f64,
+    },
+    /// Which of `Setting::choices` it is.
+    Choice(usize),
+    Text,
 }
 
 pub struct Question {
@@ -176,15 +191,18 @@ pub enum Group {
     Selection,
     /// What the input is set up for: phantom power, instrument.
     Input,
+    /// Pads on the open banks.
+    Pads,
 }
 
 impl Group {
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; 6] = [
         Self::MixLevels,
         Self::Gain,
         Self::Effects,
         Self::Selection,
         Self::Input,
+        Self::Pads,
     ];
 }
 
@@ -232,6 +250,12 @@ struct Channel {
     /// The same for an instrument. `None` for a source without the jack for
     /// microphones and instruments.
     instrument: Option<(i32, i32)>,
+}
+
+impl PartialEq for Channel {
+    fn eq(&self, other: &Self) -> bool {
+        self.source == other.source
+    }
 }
 
 /// In the order of the `CHANNEL` nodes; `Mixes` relies on it.
@@ -283,7 +307,7 @@ static CHANNELS: [Channel; 7] = [
 impl Channel {
     fn setting(&'static self, property: &'static Property) -> Setting {
         Setting {
-            channel: self,
+            owner: Owner::Channel(self),
             property,
         }
     }
@@ -310,7 +334,7 @@ impl Channel {
                     switch: read(switch),
                     values: values
                         .iter()
-                        .map(|property| self.setting(property).read(nodes, Some(*effect)))
+                        .map(|property| self.setting(property).read(nodes, Some(effect.name())))
                         .collect(),
                 })
                 .collect(),
@@ -429,23 +453,53 @@ impl Reset {
     }
 }
 
-/// One setting of one channel.
+/// What a setting belongs to.
+#[derive(Clone, Copy, PartialEq)]
+enum Owner {
+    Channel(&'static Channel),
+    Pad(Slot),
+}
+
+impl Owner {
+    fn id(self) -> String {
+        match self {
+            Self::Channel(channel) => channel.source.id(),
+            Self::Pad(slot) => slot.id(),
+        }
+    }
+
+    fn name(self) -> String {
+        match self {
+            Self::Channel(channel) => channel.source.name().to_owned(),
+            Self::Pad(slot) => slot.name(),
+        }
+    }
+}
+
+/// One setting of one channel or pad.
 #[derive(Clone, Copy)]
 pub struct Setting {
-    channel: &'static Channel,
+    owner: Owner,
     property: &'static Property,
 }
 
 impl PartialEq for Setting {
     fn eq(&self, other: &Self) -> bool {
-        self.channel.source == other.channel.source && self.property.name == other.property.name
+        self.owner == other.owner && self.property.name == other.property.name
     }
 }
 
 impl Setting {
     /// Unique, for the elements of the app: `usb-1-mixLink`.
     pub fn id(self) -> String {
-        format!("{}-{}", self.channel.source.id(), self.property.name)
+        format!("{}-{}", self.owner.id(), self.property.name)
+    }
+
+    fn channel(self) -> Option<&'static Channel> {
+        match self.owner {
+            Owner::Channel(channel) => Some(channel),
+            Owner::Pad(_) => None,
+        }
     }
 
     /// The name of its property in the state tree, the same for all channels.
@@ -467,6 +521,7 @@ impl Setting {
     pub fn show(self, position: f64) -> String {
         match self.property.unit {
             Unit::Decibel(_) => Some(format!("{position} dB")),
+            Unit::Whole { .. } => Some(position.to_string()),
             Unit::LevelText => Unit::Percent.show_raw(position),
             _ => self.property.unit.show_raw(position),
         }
@@ -499,7 +554,9 @@ impl Setting {
     /// The ends of a slider.
     pub fn range(self) -> (f64, f64) {
         match self.property.unit {
-            Unit::Decibel(range) => range(self.channel),
+            Unit::Decibel(range) => self.channel().and_then(range),
+            Unit::Whole { min, max } => Some((min, max)),
+            Unit::Direct { min, max, .. } => return (min, max),
             _ => None,
         }
         .map_or((0.0, 1.0), |(min, max)| (f64::from(min), f64::from(max)))
@@ -508,9 +565,10 @@ impl Setting {
     /// Where a slider does nothing: 0 dB or the center. Its lower end where there
     /// is no such place.
     pub fn neutral(self) -> f64 {
-        let (min, _) = self.range();
+        let (min, max) = self.range();
         match self.property.unit {
             Unit::Decibel(_) => min.max(0.0),
+            Unit::Direct { .. } => 0.0_f64.clamp(min, max),
             Unit::Pan => 0.5,
             Unit::Scaled {
                 curve: Curve::Linear,
@@ -525,7 +583,8 @@ impl Setting {
     /// The nearest position a slider can stop at.
     pub fn snap(self, position: f64) -> f64 {
         let steps = self.property.unit.steps_per_one();
-        (position * steps).round() / steps
+        // The sum turns -0.0 into 0.0.
+        (position * steps).round() / steps + 0.0
     }
 
     /// The next position above or below that a slider can stop at.
@@ -551,7 +610,7 @@ impl Setting {
             };
             let position = self.snap(position).clamp(min, max);
             Some(match (&self.property.unit, old) {
-                (Unit::Decibel(_), _) => Value::Int(position as i32),
+                (Unit::Decibel(_) | Unit::Whole { .. }, _) => Value::Int(position as i32),
                 (Unit::LevelText, Value::Text(old)) => {
                     let (_, anchor) = old.split_once('|')?;
                     Value::Text(format!("{position}|{anchor}"))
@@ -570,7 +629,7 @@ impl Setting {
             };
             match self.property.unit {
                 // Selecting another microphone is the only way to turn it off.
-                Unit::Selected => on.then_some(Value::Int(self.channel.input)),
+                Unit::Selected => on.then_some(Value::Int(self.channel()?.input)),
                 Unit::Bypass => Some(Value::Bool(!on)),
                 Unit::Coded { on: code, off } => Some(Value::Int(if on { code } else { off[0] })),
                 _ => Some(Value::Bool(on)),
@@ -590,9 +649,9 @@ impl Setting {
             Place::HeadphoneMix if self.property.name == HEADPHONE_MIX.name => &STREAM_MIX,
             _ => return None,
         };
-        let link = self.channel.setting(&LINK);
-        (link.value(&Nodes::new(tree)) == Some(&Value::Bool(true)))
-            .then(|| self.channel.setting(other))
+        let channel = self.channel()?;
+        let link = channel.setting(&LINK);
+        (link.value(&Nodes::new(tree)) == Some(&Value::Bool(true))).then(|| channel.setting(other))
     }
 
     /// What to ask before this switch is flipped, if that has consequences
@@ -602,7 +661,10 @@ impl Setting {
         let Control::Switch(on) = self.control(&nodes)? else {
             return None;
         };
-        let channel = self.channel.source.name();
+        let Some(owner) = self.channel() else {
+            return self.pad_question(on);
+        };
+        let channel = owner.source.name();
         if self.property.name == PHANTOM.name && !on {
             return Some(Question {
                 text: format!(
@@ -615,7 +677,7 @@ impl Setting {
         }
         if self.property.name == INSTRUMENT.name {
             // While Advanced is on, the three set nothing.
-            let effects = if self.channel.is_advanced(&nodes) {
+            let effects = if owner.is_advanced(&nodes) {
                 "Depth, Sparkle and Punch"
             } else {
                 "Depth, Sparkle, Punch and the effect values they set"
@@ -654,8 +716,7 @@ impl Setting {
             return None;
         }
         // The next movement makes the two levels equal, which may be loud.
-        let [stream, headphones] =
-            [&STREAM_MIX, &HEADPHONE_MIX].map(|level| self.channel.setting(level));
+        let [stream, headphones] = [&STREAM_MIX, &HEADPHONE_MIX].map(|level| owner.setting(level));
         let [
             Control::Slider { position: a, .. },
             Control::Slider { position: b, .. },
@@ -675,12 +736,12 @@ impl Setting {
         })
     }
 
-    fn read(self, nodes: &Nodes, effect: Option<Effect>) -> Reading {
-        let Self { channel, property } = self;
-        let channel = channel.source.name();
+    fn read(self, nodes: &Nodes, effect: Option<&'static str>) -> Reading {
+        let Self { owner, property } = self;
+        let owner = owner.name();
         let title = match effect {
-            Some(effect) => format!("{channel} {} {}", effect.name(), property.label),
-            None => format!("{channel} {}", property.label),
+            Some(effect) => format!("{owner} {effect} {}", property.label),
+            None => format!("{owner} {}", property.label),
         };
         let value = self.value(nodes);
         Reading {
@@ -698,10 +759,16 @@ impl Setting {
     /// Where a slider for this value stands. `None` when it is out of range.
     fn position(self, value: &Value) -> Option<f64> {
         let position = match (&self.property.unit, value) {
-            (Unit::Decibel(_), Value::Int(v)) => f64::from(*v),
+            (Unit::Decibel(_) | Unit::Whole { .. }, Value::Int(v)) => f64::from(*v),
             (Unit::LevelText, Value::Text(text)) => level(text)?,
             (
-                Unit::Percent | Unit::Pan | Unit::Slope | Unit::Range | Unit::Scaled { .. },
+                Unit::Percent
+                | Unit::Pan
+                | Unit::Slope
+                | Unit::Range
+                | Unit::Scaled { .. }
+                | Unit::Ninths
+                | Unit::Direct { .. },
                 Value::Double(raw),
             ) => *raw,
             _ => return None,
@@ -710,19 +777,25 @@ impl Setting {
         (min..=max).contains(&position).then_some(position)
     }
 
-    fn node<'a>(self, nodes: &Nodes<'a>) -> Option<(usize, &'a Node)> {
-        let input = self.channel.input;
-        match self.property.place {
+    fn node<'a>(self, nodes: &Nodes<'a>) -> Option<(Spot, &'a Node)> {
+        let channel = match self.owner {
+            Owner::Channel(channel) => channel,
+            Owner::Pad(slot) => return slot.node(&self.property.place, nodes),
+        };
+        let input = channel.input;
+        let (index, node) = match self.property.place {
             Place::Input => nodes.with_id("INPUTSOURCE", "inputId", input),
             Place::Mute => nodes.named("EMERGENCYMUTE").next(),
             Place::System => nodes.named("SYSTEM").next(),
             Place::StreamMix => {
-                let position = CHANNELS.iter().position(|c| c.input == input)?;
+                let position = CHANNELS.iter().position(|c| c == channel)?;
                 nodes.mixes.as_ref()?.stream.get(position).copied()
             }
             Place::HeadphoneMix => nodes.mixes.as_ref()?.headphones(input),
             Place::Channel => nodes.with_id("CHANNEL", "channelInputSource", input),
-        }
+            Place::Pad | Place::Voice | Place::Ducker => None,
+        }?;
+        Some((Spot { index, child: None }, node))
     }
 
     fn value<'a>(self, nodes: &Nodes<'a>) -> Option<&'a Value> {
@@ -733,10 +806,15 @@ impl Setting {
     /// with the value the device has.
     fn control(self, nodes: &Nodes) -> Option<Control> {
         self.property.group?;
-        let is_usable = self
-            .property
-            .advanced
-            .is_none_or(|needed| needed == self.channel.is_advanced(nodes));
+        if let Owner::Pad(slot) = self.owner
+            && !slot.is_open(nodes)
+        {
+            return None;
+        }
+        let is_usable = self.property.advanced.is_none_or(|needed| {
+            self.channel()
+                .is_some_and(|channel| channel.is_advanced(nodes) == needed)
+        });
         if !is_usable {
             return None;
         }
@@ -745,9 +823,14 @@ impl Setting {
             (Unit::Bypass, Value::Bool(off)) => Some(Control::Switch(!off)),
             (unit @ Unit::Coded { .. }, Value::Int(code)) => unit.is_on(*code).map(Control::Switch),
             // Only the microphones can be selected.
-            (Unit::Selected, Value::Int(input)) if self.channel.gain.is_some() => {
-                Some(Control::Switch(*input == self.channel.input))
+            (Unit::Selected, Value::Int(input)) => self
+                .channel()
+                .filter(|channel| channel.gain.is_some())
+                .map(|channel| Control::Switch(*input == channel.input)),
+            (unit @ (Unit::Choice(_) | Unit::Parts { .. }), value) => {
+                unit.chosen(value).map(Control::Choice)
             }
+            (Unit::Name, Value::Text(_)) => Some(Control::Text),
             (_, value) => {
                 let position = self.position(value)?;
                 let (min, max) = self.range();
@@ -762,12 +845,15 @@ impl Setting {
         new: impl FnOnce(Control, &Value) -> Option<Value>,
     ) -> Option<Write> {
         let control = self.control(nodes)?;
-        let (index, node) = self.node(nodes)?;
+        let (spot, node) = self.node(nodes)?;
+        let path = spot.path();
         let value = new(control, node.property(self.property.name)?)?;
-        // "Property changed", in a child of the root.
+        // "Property changed", in the node at this path.
         let mut message = vec![1];
-        encode_size(&mut message, 1);
-        encode_size(&mut message, index);
+        encode_size(&mut message, path.len());
+        for index in &path {
+            encode_size(&mut message, *index);
+        }
         encode_text(&mut message, self.property.name);
         encode_value(&mut message, &value)?;
         let mut report = [0; 256];
@@ -779,7 +865,7 @@ impl Setting {
             .copy_from_slice(&message);
         Some(Write {
             group: self.property.group?,
-            index,
+            path,
             name: self.property.name,
             value,
             report,
@@ -787,11 +873,27 @@ impl Setting {
     }
 }
 
+/// Where a node is: a child of the root, or a child of that.
+#[derive(Clone, Copy)]
+struct Spot {
+    index: usize,
+    child: Option<usize>,
+}
+
+impl Spot {
+    fn path(self) -> Path {
+        [Some(self.index), self.child]
+            .into_iter()
+            .flatten()
+            .collect()
+    }
+}
+
 /// A new value for a property the device has, in the type it has there.
 #[derive(Clone)]
 pub struct Write {
     group: Group,
-    index: usize,
+    path: Path,
     name: &'static str,
     value: Value,
     report: [u8; 256],
@@ -808,12 +910,12 @@ impl Write {
     }
 
     pub fn is_same_setting(&self, other: &Self) -> bool {
-        self.index == other.index && self.name == other.name
+        self.path == other.path && self.name == other.name
     }
 
     /// Whether the state tree already has this value.
     pub fn is_in(&self, tree: &Node) -> bool {
-        tree.at(&[self.index])
+        tree.at(&self.path)
             .and_then(|node| node.property(self.name))
             == Some(&self.value)
     }
@@ -824,7 +926,7 @@ impl Write {
             name: self.name.to_owned(),
             value: self.value.clone(),
         };
-        (vec![self.index], change)
+        (self.path.clone(), change)
     }
 }
 
@@ -889,6 +991,42 @@ impl<'a> Nodes<'a> {
     fn with_id(&self, name: &'static str, key: &'static str, id: i32) -> Option<(usize, &'a Node)> {
         self.named(name)
             .find(|(_, node)| node.property(key) == Some(&Value::Int(id)))
+    }
+
+    /// The children with this id of the first node with the name `parent`.
+    fn all_nested(
+        &self,
+        parent: &'static str,
+        child: &'static str,
+        key: &'static str,
+        id: i32,
+    ) -> impl Iterator<Item = (Spot, &'a Node)> + use<'a> {
+        self.named(parent)
+            .next()
+            .into_iter()
+            .flat_map(|(index, parent)| {
+                let children = parent.children.iter().enumerate();
+                children.map(move |(child, node)| {
+                    let child = Some(child);
+                    (Spot { index, child }, node)
+                })
+            })
+            .filter(move |(_, node)| {
+                node.name == child && node.property(key) == Some(&Value::Int(id))
+            })
+    }
+
+    /// The same if there is exactly one. Other devices had several nodes for one
+    /// place, and a write must not guess.
+    fn nested(
+        &self,
+        parent: &'static str,
+        child: &'static str,
+        key: &'static str,
+        id: i32,
+    ) -> Option<(Spot, &'a Node)> {
+        let mut found = self.all_nested(parent, child, key, id);
+        found.next().filter(|_| found.next().is_none())
     }
 }
 
@@ -955,6 +1093,12 @@ enum Place {
     StreamMix,
     HeadphoneMix,
     Channel,
+    /// The `PAD` of a pad.
+    Pad,
+    /// The `EFFECTS_PARAMETERS` of a pad.
+    Voice,
+    /// One for the whole device.
+    Ducker,
 }
 
 const UNAVAILABLE: &str = "unavailable";
@@ -967,6 +1111,26 @@ fn level(text: &str) -> Option<f64> {
 
 /// How a raw value reads. From `Percent` on, all are doubles from 0 to 1.
 enum Unit {
+    /// A double that is the amount itself.
+    Direct {
+        min: f64,
+        max: f64,
+        show: fn(f64) -> String,
+    },
+    /// An int that is the number itself.
+    Whole {
+        min: i32,
+        max: i32,
+    },
+    /// An int for one of several names.
+    Choice(&'static [(&'static str, i32)]),
+    /// A double for one of several names: its index divided by `per_one`.
+    Parts {
+        names: &'static [&'static str],
+        per_one: f64,
+    },
+    /// A text.
+    Name,
     /// An int that is the value in dB, and its range.
     Decibel(fn(&Channel) -> Option<(i32, i32)>),
     Switch,
@@ -984,6 +1148,8 @@ enum Unit {
     /// A text with the level from 0 to 1 and an anchor, like `0.71|-1`.
     LevelText,
     Percent,
+    /// 1 to 10.
+    Ninths,
     Pan,
     /// 6 to 24 dB per octave in steps of 6.
     Slope,
@@ -1303,8 +1469,10 @@ impl Unit {
     /// How many steps of a slider make up 1 of the raw value.
     fn steps_per_one(&self) -> f64 {
         match self {
-            Self::Decibel(_) => 1.0,
+            Self::Decibel(_) | Self::Whole { .. } => 1.0,
             Self::Slope => 3.0,
+            Self::Ninths => 9.0,
+            Self::Direct { .. } => 10.0,
             _ => 100.0,
         }
     }
@@ -1314,6 +1482,11 @@ impl Unit {
         let switch = |on: bool| Some(if on { "on" } else { "off" }.to_owned());
         match (self, value) {
             (Self::Decibel(_), Value::Int(v)) => Some(format!("{v} dB")),
+            (Self::Whole { .. }, Value::Int(v)) => Some(v.to_string()),
+            (Self::Name, Value::Text(name)) => Some(name.clone()),
+            (Self::Choice(_) | Self::Parts { .. }, value) => {
+                self.names().nth(self.chosen(value)?).map(Into::into)
+            }
             (Self::Coded { .. }, Value::Int(code)) => switch(self.is_on(*code)?),
             (Self::Switch, Value::Bool(on)) => switch(*on),
             (Self::Bypass, Value::Bool(off)) => switch(!off),
@@ -1327,6 +1500,11 @@ impl Unit {
     }
 
     fn show_raw(&self, raw: f64) -> Option<String> {
+        if let Self::Direct { show, .. } = self {
+            // The sum turns -0.0 into 0.0.
+            let shown = (raw * 10.0).round() / 10.0 + 0.0;
+            return raw.is_finite().then(|| show(shown));
+        }
         if !(0.0..=1.0).contains(&raw) {
             return None;
         }
@@ -1338,8 +1516,14 @@ impl Unit {
             | Self::Bypass
             | Self::Link
             | Self::Selected
-            | Self::LevelText => return None,
+            | Self::LevelText
+            | Self::Direct { .. }
+            | Self::Whole { .. }
+            | Self::Choice(_)
+            | Self::Parts { .. }
+            | Self::Name => return None,
             Self::Percent => format!("{percent} %"),
+            Self::Ninths => format!("{}", (raw * 9.0).round() + 1.0),
             Self::Pan if percent < 50.0 => format!("left {} %", 100.0 - 2.0 * percent),
             Self::Pan if percent > 50.0 => format!("right {} %", 2.0 * percent - 100.0),
             Self::Pan => "center".into(),

@@ -7,6 +7,7 @@ mod graph;
 mod inspector;
 mod mixer;
 mod motion;
+mod pads;
 mod parts;
 mod theme;
 mod view;
@@ -27,7 +28,7 @@ use gpui::{
 use crate::backup;
 use crate::device::{Access, Source};
 use crate::session::{Dump, Error, Event, Session};
-use crate::settings::{self, Effect, Write};
+use crate::settings::{self, Effect, Voice, Write};
 use crate::sound::{self, Feed, Frame};
 use crate::state::{Change, Message, Node, Path, Shift, Value};
 
@@ -175,6 +176,7 @@ struct Listening {
 /// How far each area is scrolled.
 struct Scrolls {
     mixer: ScrollHandle,
+    pads: ScrollHandle,
     tree: UniformListScrollHandle,
     details: ScrollHandle,
     latest: ScrollHandle,
@@ -183,6 +185,7 @@ struct Scrolls {
 #[derive(Clone, Copy, PartialEq)]
 enum Page {
     Mixer,
+    Pads,
     Device,
 }
 
@@ -191,6 +194,10 @@ pub struct Oxicaster {
     page: Page,
     chosen: motion::Chosen,
     effect: Effect,
+    /// The pad that is shown: its bank, its position there and the voice effect.
+    bank: usize,
+    position: usize,
+    voice: Voice,
     motors: motion::Motors,
     scrolls: Scrolls,
     /// Whether the title bar is pressed, so that a movement moves the window.
@@ -218,6 +225,9 @@ pub struct Oxicaster {
     asking: Option<controls::Asked>,
     /// Resets effects step by step. The controls wait for it.
     resetting: Option<controls::Resetting>,
+    /// The name of a pad, while it is typed.
+    naming: Option<controls::Naming>,
+    name_focus: FocusHandle,
     expanded: HashSet<Path>,
     selected: Path,
     /// The window itself: holds the focus when no control does, so that keys work.
@@ -244,14 +254,21 @@ impl Oxicaster {
         // The faders of another microphone or effect are others.
         cx.on_focus_lost(window, |this, window, cx| window.focus(&this.focus, cx))
             .detach();
+        let name_focus = cx.focus_handle().tab_stop(true);
+        cx.on_blur(&name_focus, window, |this, _, cx| this.finish_naming(cx))
+            .detach();
         Self {
             options,
             page: Page::Mixer,
             chosen: motion::Chosen::new(settings::Source::Microphone),
             effect: Effect::Equalizer,
+            bank: 0,
+            position: 0,
+            voice: Voice::Reverb,
             motors: motion::Motors::default(),
             scrolls: Scrolls {
                 mixer: ScrollHandle::new(),
+                pads: ScrollHandle::new(),
                 tree: UniformListScrollHandle::new(),
                 details: ScrollHandle::new(),
                 latest: ScrollHandle::new(),
@@ -273,6 +290,8 @@ impl Oxicaster {
             drag: None,
             asking: None,
             resetting: None,
+            naming: None,
+            name_focus,
             expanded: HashSet::from([Path::new()]),
             selected: Path::new(),
             focus,
@@ -311,6 +330,7 @@ impl Oxicaster {
         self.drag = None;
         self.asking = None;
         self.resetting = None;
+        self.naming = None;
         self.sound_failed = None;
         cx.notify();
 
@@ -438,6 +458,7 @@ impl Oxicaster {
             self.drag = None;
             self.asking = None;
             self.resetting = None;
+            self.naming = None;
         }
     }
 
@@ -445,11 +466,15 @@ impl Oxicaster {
         self.status = Status::Connected;
         self.lost = 0;
         self.latest.clear();
+        let bank = settings::device_bank(&tree);
         self.replace_tree(tree);
+        self.look_at(bank.unwrap_or(self.bank), 0);
     }
 
     fn replace_tree(&mut self, tree: Node) {
         self.marked.clear();
+        // What it would bring back has the paths of the old tree.
+        self.drag = None;
         self.expanded.retain(|path| tree.at(path).is_some());
         if tree.at(&self.selected).is_none() {
             self.selected.clear();
@@ -483,6 +508,8 @@ impl Oxicaster {
             return;
         }
         if let Some(shift) = shift {
+            // What it would bring back may have moved to another place.
+            self.drag = None;
             self.follow(&path, shift);
         }
         if let Some((property, old, new)) = property {
@@ -586,11 +613,7 @@ impl Oxicaster {
             self.search.pop();
         } else if key.key == "escape" {
             self.search.clear();
-        } else if let Some(text) = &key.key_char
-            && !key.modifiers.control
-            && !key.modifiers.platform
-            && !text.contains(char::is_control)
-        {
+        } else if let Some(text) = typed(event) {
             self.search.push_str(text);
         } else {
             return;
@@ -598,6 +621,15 @@ impl Oxicaster {
         cx.stop_propagation();
         cx.notify();
     }
+}
+
+/// The text a key types. `None` for a key that does something else.
+fn typed(event: &KeyDownEvent) -> Option<&str> {
+    let key = &event.keystroke;
+    let text = key.key_char.as_deref()?;
+    let is_text =
+        !key.modifiers.control && !key.modifiers.platform && !text.contains(char::is_control);
+    is_text.then_some(text)
 }
 
 /// Runs a session on its own thread, apart from the drawing, until the device

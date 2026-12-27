@@ -10,11 +10,6 @@ use std::path::Path;
 use support::app::*;
 use support::*;
 
-/// The double the RØDECaster App sends: in single precision.
-fn level(v: f32) -> V {
-    V::Double(f64::from(v))
-}
-
 fn stream(index: i32, v: f32) -> Vec<u8> {
     property_changed(&[index], "streammixmixLevel", level(v))
 }
@@ -76,13 +71,6 @@ const EFFECTS: [(&str, &[&str]); 7] = [
     ("panning", &["channelPan"]),
 ];
 
-/// Clicks a slider, which only focuses it, and presses a key.
-fn press(app: &App, id: &str, key: &str) {
-    app.ctl(&["wait-for", id]);
-    app.tap(id);
-    app.ctl(&["key", key]);
-}
-
 /// Chooses a microphone, which selects it on the device if it was not yet.
 fn choose(app: &App, link: &mut Link, id: &str) {
     app.tap(&format!("#choose-{id}"));
@@ -94,25 +82,6 @@ fn choose(app: &App, link: &mut Link, id: &str) {
     for change in link.changes() {
         assert_eq!(change, selection(input));
     }
-}
-
-/// The position of an element: left, top, width, height.
-fn place(app: &App, id: &str) -> [f32; 4] {
-    let reply = app.ctl(&["find", id]);
-    let numbers: Vec<f32> = reply
-        .split_whitespace()
-        .filter_map(|word| word.parse().ok())
-        .collect();
-    numbers.try_into().unwrap()
-}
-
-/// Drags a fader up.
-fn drag(app: &App, id: &str, by: f32, steps: &str, ms: &str) {
-    let [x, y, w, h] = place(app, id);
-    let (x, y) = (x + w / 2.0, y + h / 2.0);
-    let to = (y - by).to_string();
-    let (x, y) = (x.to_string(), y.to_string());
-    app.ctl(&["drag", &x, &y, &x, &to, steps, ms]);
 }
 
 /// How far the faders of the other sources travel in the large window.

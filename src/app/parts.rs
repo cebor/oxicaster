@@ -3,8 +3,9 @@
 use std::borrow::Cow;
 
 use gpui::{
-    AnyElement, AssetSource, Bounds, Div, FontWeight, Rgba, Role, ScrollHandle, SharedString,
-    Stateful, Svg, Toggled, canvas, div, fill as fill_quad, point, prelude::*, px, size, svg, text,
+    AnyElement, AssetSource, Bounds, BoxShadow, Div, FontWeight, Rgba, Role, ScrollHandle,
+    SharedString, Stateful, Svg, Toggled, canvas, div, fill as fill_quad, linear_color_stop,
+    linear_gradient, point, prelude::*, px, size, svg, text,
 };
 
 use super::theme;
@@ -161,12 +162,34 @@ pub fn toggled(on: bool) -> Toggled {
 }
 
 /// One of several views or things, of which one is shown.
-pub fn tab(id: impl Into<SharedString>, label: &'static str, is_chosen: bool) -> Stateful<Div> {
+pub fn tab(
+    id: impl Into<SharedString>,
+    label: impl Into<SharedString>,
+    is_chosen: bool,
+) -> Stateful<Div> {
     pressable(id, Role::Tab)
         .aria_label(label)
         .aria_selected(is_chosen)
         .border_1()
         .border_color(gpui::transparent_black())
+}
+
+/// Shines like a lit pad of the Streamer X.
+pub fn lit(element: Stateful<Div>, color: Rgba) -> Stateful<Div> {
+    element
+        .text_color(theme::on_light())
+        .bg(linear_gradient(
+            180.0,
+            linear_color_stop(theme::between(color, theme::text(), 0.18), 0.0),
+            linear_color_stop(color, 1.0),
+        ))
+        .shadow(vec![BoxShadow {
+            color: theme::faint(color, 0.35),
+            offset: point(px(0.0), px(4.0)),
+            blur_radius: px(20.0),
+            spread_radius: px(-2.0),
+            inset: false,
+        }])
 }
 
 pub fn heading(label: &'static str) -> Div {

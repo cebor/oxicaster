@@ -1,5 +1,5 @@
-//! The colors of the app: black and white, and a color for each source. Only
-//! what belongs to a source has its color.
+//! The colors of the app: black and white, and a color for each source and each
+//! pad. Only what belongs to one has its color.
 
 use gpui::{Hsla, Rgba, rgb, rgba};
 
@@ -91,6 +91,38 @@ pub fn source(source: Source) -> Rgba {
         Source::Hdmi => rgb(0x1fd65c),
         // 7000ff
         Source::Usb2 => rgb(0xa473ff),
+    }
+}
+
+/// The color of a pad by its `padColourIndex`, as bright as the lit pad is.
+pub fn pad(index: usize) -> Rgba {
+    // The base colors are sampled from the RØDECaster App.
+    match index {
+        // dd1919
+        0 => rgb(0xff4b45),
+        // ff7a00
+        1 => rgb(0xff9124),
+        // ffb800
+        2 => rgb(0xffb800),
+        // ffe600
+        3 => rgb(0xffe600),
+        // 7ecc00
+        4 => rgb(0x8fdd1f),
+        // 00b800
+        5 => rgb(0x1fd65c),
+        // 00daa6
+        6 => rgb(0x1fe0b0),
+        // 00cbf8
+        7 => rgb(0x1fd6f7),
+        // 0047ff
+        8 => rgb(0x4a80ff),
+        // 7000ff
+        9 => rgb(0x9468ff),
+        // ad00ff
+        10 => rgb(0xcb5cff),
+        // ff00e5
+        11 => rgb(0xff4fe6),
+        _ => unlit(),
     }
 }
 

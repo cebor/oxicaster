@@ -3,8 +3,8 @@
 //! do, in two pictures.
 
 use gpui::{
-    Context, Div, FontWeight, MouseButton, MouseDownEvent, Pixels, Rgba, Role, SharedString,
-    Stateful, Window, div, prelude::*, px, relative, text,
+    AnyElement, Context, Div, FontWeight, MouseButton, MouseDownEvent, Pixels, Rgba, Role,
+    SharedString, Stateful, Window, div, prelude::*, px, relative, text,
 };
 
 use super::controls::{Asked, Way};
@@ -149,7 +149,12 @@ impl Oxicaster {
     }
 
     /// A switch with its name.
-    fn switch(&self, reading: &Reading, color: Rgba, cx: &mut Context<Self>) -> Stateful<Div> {
+    pub(super) fn switch(
+        &self,
+        reading: &Reading,
+        color: Rgba,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
         let setting = reading.setting;
         let words = || {
             said(
@@ -178,22 +183,17 @@ impl Oxicaster {
             .child(words())
     }
 
-    fn tile(
+    /// The switch on a tile, which works without choosing the tile.
+    pub(super) fn tile_switch(
         &self,
-        reading: &EffectReading,
+        reading: &Reading,
         color: Rgba,
-        window: &Window,
         cx: &mut Context<Self>,
-    ) -> Stateful<Div> {
-        let effect = reading.effect;
-        let is_chosen = self.effect == effect;
-        let is_on = reading.switch.is_on();
-        let color = if is_on { color } else { theme::unlit() };
-        let picture = self.picture(reading, window);
-        let setting = reading.switch.setting;
-        let switch = match self.usable(&reading.switch) {
+    ) -> AnyElement {
+        let setting = reading.setting;
+        match self.usable(reading) {
             Some(Control::Switch(on)) => any(pressable(setting.id(), Role::Switch)
-                .aria_label(reading.switch.title.clone())
+                .aria_label(reading.title.clone())
                 .aria_toggled(toggled(on))
                 .h(px(24.0))
                 .flex()
@@ -207,10 +207,25 @@ impl Oxicaster {
                     this.flip(setting, window, cx);
                 }))
                 .child(knob(on, color))),
-            _ => any(said(setting.id(), reading.switch.text.clone())
+            _ => any(said(setting.id(), reading.text.clone())
                 .text_size(SMALL)
                 .text_color(theme::text_muted())),
-        };
+        }
+    }
+
+    fn tile(
+        &self,
+        reading: &EffectReading,
+        color: Rgba,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let effect = reading.effect;
+        let is_chosen = self.effect == effect;
+        let is_on = reading.switch.is_on();
+        let color = if is_on { color } else { theme::unlit() };
+        let picture = self.picture(reading, window);
+        let switch = self.tile_switch(&reading.switch, color, cx);
         tab(format!("effect-{}", effect.id()), effect.name(), is_chosen)
             .flex_1()
             .min_w_0()

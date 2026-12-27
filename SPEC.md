@@ -31,7 +31,9 @@ physical faders, and RØDE makes the RØDECaster App only for Windows and macOS.
 |Selected microphone|yes|yes|
 |Mute|yes|no|
 |Phantom power (P48) and instrument input of Microphone, with the gain for instruments|yes|yes|
-|Pads|only in the state tree|not yet; loading sounds comes last|
+| Effect, mixer and MIDI pads that exist | yes | only on bank 3, until Felix opens the others |
+| Sound pads | name, color | not yet; loading sounds comes last |
+| Making, clearing and changing the type of pads | – | not yet |
 
 Out of scope: firmware updates (they can brick the device) and UNIFY/multitrack.
 
@@ -76,12 +78,14 @@ Fixed decisions:
   tree, in the expected type and range. The new value has the same type and stays
   within the range. Otherwise the control is locked.
 - **Nodes are found at run time** by name plus `inputId` or
-  `channelInputSource`. The mix levels have no such id: they are found by
+  `channelInputSource`, for pads `padIdx` or `effectsIdx`. Several nodes for one pad
+  lock it. The mix levels have no such id: they are found by
   position, only when the tree has the known layout, and written only on
   `bcdDevice` 0x0121
   ([ADR 0001](docs/adr/0001-write-mix-levels-by-position.md)).
 - **Only approved groups** (`APPROVED` in `src/device.rs`) reach the real device:
-  mix levels, gain, effects, selection, input.
+  mix levels, gain, effects, selection, input, pads. Of the pads, only those on the
+  banks in `OPEN_BANKS` (`src/settings/pads.rs`), now bank 3.
 - **A backup first.** Each connect saves the dump to `oxicaster/` in the state
   directory of the user, readable only by the user. The last ten stay. Without a
   backup, nothing can be changed.
@@ -108,6 +112,13 @@ Fixed decisions:
   While Instrument is on, the gain fader shows and sets the gain for instruments.
 - Choosing a microphone in the app selects it on the device, and the app follows
   when it is selected there.
+- The page of the pads shows a bank without changing the one on the device, and
+  choosing an effect pad leaves it off. `padEffectInput`, `padActive`,
+  `GUI.selectedBank` and `SYSTEM.transferModeType` are never written.
+- A name of a pad is sent once, when the user leaves the field, with at most 40
+  characters. Turning Custom of a MIDI pad off asks first, because the device then sets
+  its default message ([4.7](#47-pads)).
+- When nodes move in the state tree, a held fader is dropped.
 - A change made on the device moves the control in the app, except while the user
   holds it.
 - Mix levels are shown in percent: the known dB table was measured on a Pro II
@@ -423,12 +434,18 @@ reached again with oxicaster.
 
 ### 4.7 Pads
 
-Not written by oxicaster yet. Recorded on 2026-12-27: the RØDECaster App made one pad
-on bank 3 an effect, mixer and MIDI pad in turn and moved every control. Sound pads
-and the custom sound of censor were left out.
+oxicaster changes the values of effect, mixer and MIDI pads that exist, only on bank 3.
+The device takes them with `transferModeType` 0 (own dumps of 2026-12-27).
+Recorded on 2026-12-27: the RØDECaster App made one pad on bank 3 an effect, mixer and
+MIDI pad in turn and moved every control. Sound pads and the custom sound of censor were
+left out.
 
-**Place.** `GUI.selectedBank`, int, is the bank, from 0. There are 8 banks of 4 pads
-(reported: CasterManager). `padIdx` is bank × 4 + position, and the positions run down
+**Place.** `GUI.selectedBank`, int, is the bank, from 0. With pads on banks 1 to 3, the
+arrows of the device go on to an empty bank 4 and then to bank 1 (seen by Felix). So
+oxicaster shows the banks with pads and one more; whether a pad on bank 4 brings a bank 5
+is unconfirmed. Firmware 1.1.5 allows up to 16 banks
+([release notes](https://update.rode.com/notes/streamer_x)); CasterManager reports 8.
+A bank has 4 pads. `padIdx` is bank × 4 + position, and the positions run down
 the first column, then the second: bottom left on bank 3 is 9. A press sets
 `PADBUTTON.padButtonPressed` at `PHYSICALINTERFACE` child 29 + position, whatever the
 bank, and `padActive` of the pad. An active pad stays active when the bank changes.
@@ -440,7 +457,7 @@ in the `EFFECTS_PARAMETERS` of `PADEFFECTS` with the same `effectsIdx`.
 **What the app does:**
 
 - It sets `SYSTEM.transferModeType` to 2 when the page of the pads opens and to 0 when
-  it closes. Whether changes need this is open. Pads and ducking could be heard
+  it closes. Changes of values do not need this. Pads and ducking could be heard
   meanwhile.
 - **New pad**: "child added" with an empty node, then one "property changed" for each
   property, `padIdx` last. The same for the effect block, if there is none.
@@ -507,6 +524,11 @@ between the ends of reverb and echo, so those conversions are unknown.
 |`padTriggerOn`, `padTriggerOff`|0 to 127|127, 0|
 |`padTriggerSend`|0 press, 1 release, 2 both|2|
 
+When `padTriggerCustom` turns false, the device sets control, channel, on and send back to
+the values in the column "New" (own dumps; off was 0 before). They stay when it is turned on
+again. `padTriggerMode` went from 0 to 1 in the same session; whether the device did that is
+unconfirmed.
+
 The messages in the recording fit these values, for a control change and for a note.
 Each change of the bank on the device also sends control 0 on channel 1 with the number
 of the bank, from 0. The default of the first pad of bank 1 uses the same control.
@@ -535,6 +557,7 @@ Take this into account when comparing dumps around a session of that app.
 |Reset effects|tested with Advanced on and off|
 |P48, Instrument, gain for instruments|a dump after each write, with P48 on its own and in both orders with Instrument; after putting everything back, 0 of 3164 entries differed|
 |USB recording of the RØDECaster App with one pad on bank 3|no write to a pad of bank 1 or 2; the dump after it differed from the one before only in the effect block left behind and the value of [4.9](#49-what-the-rødecaster-app-writes-when-it-connects)|
+|Values of an effect, mixer and MIDI pad on bank 3, changed with oxicaster in two rounds|the dumps after them differed from the ones before in 25 and 16 values: only of these three pads, the effect block of the first, and `duckerDepth`. The second has a new name, the excluded Microphone, and the MIDI message, channel and values|
 |Live displays|tested with Felix's voice|
 
 Raw dumps and the HID packets of the recording (`rode-app.pcap`) are only in the
@@ -553,7 +576,8 @@ and conversion, and is done when a fresh dump has the written value.
 - Is the gain of Wireless in dB?
 - Do mix levels follow the dB table of the Pro II?
 - What is the HID interface of `19f7:0051` for?
-- Can pads be changed without `transferModeType` 2?
+- Can pads be made and cleared without `transferModeType` 2?
+- Does the device show another empty bank once bank 4 has a pad?
 - What does `padEffectInput` 7 mean, and does an effect pad act on Headset and Wireless?
 - How do the cuts, delay and decay of reverb and echo convert between their ends?
 

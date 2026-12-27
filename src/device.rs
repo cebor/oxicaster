@@ -30,6 +30,7 @@ const APPROVED: &[Group] = &[
     Group::Effects,
     Group::Selection,
     Group::Input,
+    Group::Pads,
 ];
 
 const VENDOR: &str = "000019F7";

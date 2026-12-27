@@ -4,11 +4,14 @@ use std::sync::mpsc;
 use std::time::Duration;
 
 use async_channel::Sender;
-use gpui::{Context, Pixels, Point, Task, Window};
+use gpui::{Context, KeyDownEvent, Pixels, Point, Task, Window};
 
-use super::{Oxicaster, Status, Update};
+use super::{Oxicaster, Status, Update, typed};
 use crate::device::Writer;
-use crate::settings::{self, Control, Group, Question, Reset, Setting, Source, Write};
+use crate::settings::{
+    self, Control, Group, NAME_LENGTH, Question, Reset, Setting, Slot, Source, Voice, Write,
+    can_be_in_name,
+};
 use crate::sound;
 
 /// Shortest time between two values of a setting, as in the RØDECaster App.
@@ -30,6 +33,12 @@ pub struct Resetting {
     pub source: Source,
     pub is_advanced: bool,
     _steps: Task<()>,
+}
+
+/// The name of a pad while it is typed.
+pub struct Naming {
+    pub setting: Setting,
+    pub text: String,
 }
 
 /// What the pointer holds: a fader, or a point with a setting for each of its
@@ -175,9 +184,105 @@ impl Oxicaster {
     fn flip_now(&mut self, setting: Setting, cx: &mut Context<Self>) {
         let Some(tree) = &self.tree else { return };
         if let Some(Control::Switch(on)) = setting.now(tree) {
-            let write = setting.switch(tree, !on);
-            self.write(write.into_iter().collect(), cx);
+            // Off before on, like the RØDECaster App.
+            let excluded = if on {
+                Vec::new()
+            } else {
+                setting.excluded(tree)
+            };
+            let writes: Option<Vec<_>> = excluded
+                .into_iter()
+                .map(|other| other.switch(tree, false))
+                .chain([setting.switch(tree, !on)])
+                .collect();
+            self.write(writes.unwrap_or_default(), cx);
         }
+    }
+
+    /// Takes one of the choices of a setting.
+    pub(super) fn pick(&mut self, setting: Setting, index: usize, cx: &mut Context<Self>) {
+        if self.drag.is_some() || self.resetting.is_some() {
+            return;
+        }
+        let write = self
+            .tree
+            .as_ref()
+            .and_then(|tree| setting.choose(tree, index));
+        self.write(write.into_iter().collect(), cx);
+    }
+
+    /// Shows a pad. The device stays at its own bank, and an effect pad stays off.
+    pub(super) fn show_pad(&mut self, bank: usize, position: usize, cx: &mut Context<Self>) {
+        // A held fader belongs to the pad it was grabbed at.
+        if self.drag.is_some() {
+            return;
+        }
+        self.finish_naming(cx);
+        self.look_at(bank, position);
+        cx.notify();
+    }
+
+    /// Turns to a pad, and to its first voice effect that is on.
+    pub(super) fn look_at(&mut self, bank: usize, position: usize) {
+        self.bank = bank;
+        self.position = position;
+        let on = self
+            .tree
+            .as_ref()
+            .and_then(|tree| settings::first_voice(tree, Slot::new(bank, position)));
+        self.voice = on.unwrap_or(Voice::Reverb);
+    }
+
+    /// Takes a key for the name of a pad.
+    pub(super) fn type_name(
+        &mut self,
+        setting: Setting,
+        event: &KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match event.keystroke.key.as_str() {
+            "enter" => {
+                self.finish_naming(cx);
+                window.focus(&self.focus, cx);
+            }
+            "escape" => self.naming = None,
+            key => {
+                let typed = typed(event);
+                if key != "backspace" && typed.is_none() {
+                    return;
+                }
+                let Some(tree) = &self.tree else { return };
+                let naming = self.naming.get_or_insert_with(|| Naming {
+                    setting,
+                    text: setting.text(tree).unwrap_or_default(),
+                });
+                if key == "backspace" {
+                    naming.text.pop();
+                } else {
+                    let room = NAME_LENGTH.saturating_sub(naming.text.chars().count());
+                    let typed = typed.unwrap_or_default().chars();
+                    naming
+                        .text
+                        .extend(typed.filter(|c| can_be_in_name(*c)).take(room));
+                }
+            }
+        }
+        cx.stop_propagation();
+        cx.notify();
+    }
+
+    /// Sends the name that was typed, once.
+    pub(super) fn finish_naming(&mut self, cx: &mut Context<Self>) {
+        let Some(naming) = self.naming.take() else {
+            return;
+        };
+        let write = self
+            .tree
+            .as_ref()
+            .and_then(|tree| naming.setting.rename(tree, &naming.text));
+        self.write(write.into_iter().collect(), cx);
+        cx.notify();
     }
 
     pub(super) fn ask(&mut self, what: Asked, window: &mut Window, cx: &mut Context<Self>) {
