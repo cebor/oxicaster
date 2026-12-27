@@ -24,9 +24,8 @@ pub struct Sizes {
     pub effects: Pixels,
     /// The large picture of what a pad does.
     pub pads: Pixels,
-    /// The columns of the mix levels of a source, and those of an effect.
+    /// The columns of the mix levels of a source.
     pub strip: Pixels,
-    pub effect: Pixels,
     /// The height of the tiles of the effects, with the gap below them.
     pub tiles: Pixels,
     /// Between the gain and the mix levels of a microphone.
@@ -46,13 +45,14 @@ impl Sizes {
         let free = size.height - px(if is_low { 396.0 } else { 454.0 });
         // 0 at the smallest width of the window, 1 at a wide one.
         let room = ((size.width - px(960.0)) / px(960.0)).clamp(0.0, 1.0);
+        // The pictures of the effects need more where there is room for them.
+        let (mixer, effects) = if is_low { (0.56, 0.44) } else { (0.5, 0.5) };
         Self {
-            mixer: (free * 0.56).clamp(px(115.0), px(440.0)),
-            effects: (free * 0.44).clamp(px(90.0), px(340.0)),
+            mixer: (free * mixer).clamp(px(115.0), px(440.0)),
+            effects: (free * effects).clamp(px(90.0), px(340.0)),
             pads: (size.height - px(if is_low { 470.0 } else { 527.0 }))
                 .clamp(px(120.0), px(360.0)),
             strip: px(40.0 + 56.0 * room),
-            effect: px(66.0 + 34.0 * room),
             tiles: px(if is_low { 50.0 } else { 88.0 }),
             apart: px(20.0 + 100.0 * room),
             gap: px(if is_low { 8.0 } else { 12.0 }),
@@ -536,6 +536,10 @@ impl Oxicaster {
         reading.control.filter(|_| self.can_change(group))
     }
 
+    pub(super) fn is_movable(&self, reading: &Reading) -> bool {
+        matches!(self.usable(reading), Some(Control::Slider { .. }))
+    }
+
     /// Moves with the pointer from where it is; a click on it changes nothing.
     /// `place` names where it stands: it travels there when its setting changes.
     pub(super) fn fader(
@@ -553,7 +557,7 @@ impl Oxicaster {
         let held = self.held_at(setting);
         let words = self.words(reading);
         let position = held.or(reading.position);
-        let is_usable = matches!(self.usable(reading), Some(Control::Slider { .. }));
+        let is_usable = self.is_movable(reading);
         let drawn = position.map(|position| {
             self.motors
                 .drive(place.to_owned(), share(position), held.is_some(), window) as f32
@@ -624,7 +628,7 @@ impl Oxicaster {
     pub(super) fn slider(&self, reading: &Reading, cx: &mut Context<Self>) -> Stateful<Div> {
         let setting = reading.setting;
         let (min, max) = setting.range();
-        let is_usable = matches!(self.usable(reading), Some(Control::Slider { .. }));
+        let is_usable = self.is_movable(reading);
         let role = if is_usable { Role::Slider } else { Role::Meter };
         let body = focusable(setting.id(), role)
             .aria_label(reading.title.clone())
@@ -649,13 +653,17 @@ impl Oxicaster {
             .on_a11y_action(accesskit::Action::Decrement, nudge(false))
             .on_key_down(cx.listener(move |this, event: &KeyDownEvent, _, cx| {
                 let up = match event.keystroke.key.as_str() {
-                    "right" | "up" => true,
-                    "left" | "down" => false,
+                    "right" | "up" => Some(true),
+                    "left" | "down" => Some(false),
+                    "delete" if setting.has_default() => None,
                     _ => return,
                 };
                 if !event.keystroke.modifiers.modified() {
                     cx.stop_propagation();
-                    this.nudge(setting, up, cx);
+                    match up {
+                        Some(up) => this.nudge(setting, up, cx),
+                        None => this.restore(&[setting], cx),
+                    }
                 }
             }))
     }

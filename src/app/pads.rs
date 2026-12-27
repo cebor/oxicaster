@@ -708,7 +708,7 @@ fn ring(is_chosen: bool, element: Stateful<Div>) -> Div {
         .child(element)
 }
 
-fn radio_group(reading: &Reading) -> Stateful<Div> {
+pub(super) fn radio_group(reading: &Reading) -> Stateful<Div> {
     let id = reading.setting.id();
     div()
         .id(id.clone())

@@ -13,7 +13,34 @@ use crate::curves;
 use crate::sound::{self, BANDS, HISTORY, SILENCE};
 
 /// The levels the pictures of gate and compressor show, in dB.
-const FLOOR: f64 = -72.0;
+pub const FLOOR: f64 = -72.0;
+
+/// How far the gate closes below its threshold with 100 % hysteresis, in dB. The
+/// device tells no dB. In RØDE's help for the RØDECaster Pro II (help.rode.com,
+/// article 17366175928207) the line is 4.4 dB lower at 20 %; between the two, it
+/// is assumed to be linear.
+pub const HYSTERESIS: f64 = 22.0;
+
+/// The highest level behind a compressor in the picture of how much it takes.
+pub const LOUDEST: f64 = 9.0;
+
+/// The heights of a pause in dB, from the lowest level to 0 dB.
+const PAUSE: (f32, f32) = (0.2, 0.78);
+const LOWEST: f64 = -100.0;
+/// The part of the picture a pause travels.
+pub const PAUSES: f32 = PAUSE.1 - PAUSE.0;
+
+/// The levels in the picture of the times.
+const OPEN: f32 = 0.64;
+const SHUT: f32 = 0.18;
+/// The parts of the picture attack, hold and release of a gate travel, and attack
+/// and release of a compressor.
+pub const GATE_TIMES: [f32; 3] = [0.22, 0.20, 0.26];
+pub const TIMES: [f32; 2] = [0.32, 0.28];
+
+/// The height of 100 % harmonics, and how far from the edge they are reached.
+pub const HARMONICS: f32 = 0.85;
+pub const RAMP: f32 = 0.3;
 
 const POINTS: usize = 96;
 
@@ -36,11 +63,29 @@ pub enum Picture {
     NoiseGate {
         threshold: f64,
         range: f64,
+        /// From 0 to 1.
+        hysteresis: f64,
     },
     Compressor {
         threshold: f64,
         ratio: f64,
         gain: f64,
+    },
+    /// How much a compressor or a de-esser takes: the level behind it for each
+    /// level before it.
+    Even {
+        threshold: f64,
+        ratio: f64,
+        gain: f64,
+    },
+    /// The level of a pause behind the gate, in dB.
+    Pause(f64),
+    /// How fast a gate opens and closes, or a compressor takes hold and lets go:
+    /// the positions of the settings from 0 to 1. Only a gate has a hold.
+    Times {
+        attack: f64,
+        hold: Option<f64>,
+        release: f64,
     },
     Exciter {
         /// Where the lows end, and how much of them there is.
@@ -158,6 +203,40 @@ fn pitch_place(semitones: f64) -> f32 {
     PITCHES.0 + PITCH * share(semitones, -OCTAVE, OCTAVE)
 }
 
+/// The point of a band of the equalizer.
+fn band_point((frequency, gain): curves::Band) -> (f32, f32) {
+    (sound::place(frequency as f32), share(gain, -GAINS, GAINS))
+}
+
+fn pause_height(range: f64) -> f32 {
+    PAUSE.0 + PAUSES * share(range, LOWEST, 0.0)
+}
+
+/// Where the parts of the picture of the times end: attack, hold and release. A
+/// compressor holds for a fixed time.
+fn times(attack: f64, hold: Option<f64>, release: f64) -> [(f32, f32); 3] {
+    let after = |from: f32, least: f32, travel: f32, at: f64| from + least + travel * at as f32;
+    if let Some(hold) = hold {
+        let [a, h, r] = GATE_TIMES;
+        let attack = after(0.06, 0.04, a, attack);
+        let hold = after(attack, 0.09, h, hold);
+        let release = after(hold, 0.08, r, release);
+        [(attack, OPEN), (hold, OPEN), (release, SHUT)]
+    } else {
+        let [a, r] = TIMES;
+        let attack = after(0.08, 0.05, a, attack);
+        let hold = attack + 0.12;
+        let release = after(hold, 0.08, r, release);
+        [(attack, SHUT), (hold, SHUT), (release, OPEN)]
+    }
+}
+
+/// The plateau of the harmonics on one side of the exciter.
+fn harmonics((frequency, much): (f64, f64), end: f32) -> (f32, f32) {
+    let edge = sound::place(frequency as f32);
+    (edge + (end - edge) * RAMP, HARMONICS * much as f32)
+}
+
 fn level_height(level: f64, lowest: f64) -> f32 {
     LEVELS.0 + LEVEL * share(level, lowest, 0.0)
 }
@@ -173,7 +252,10 @@ impl Picture {
     /// The space at the right of the large picture for the marks of its height.
     pub fn gutter(&self) -> Pixels {
         match self {
-            Self::Exciter { .. }
+            Self::Even { .. }
+            | Self::Pause(_)
+            | Self::Times { .. }
+            | Self::Exciter { .. }
             | Self::Panning(_)
             | Self::Echo { .. }
             | Self::Reverb { .. }
@@ -185,10 +267,66 @@ impl Picture {
         }
     }
 
-    /// Where the values of a pad stand in its picture, as parts of the area, up is
-    /// 1. Those of the microphones are not here.
+    /// Where the values that are set in the picture stand, as parts of the area, up
+    /// is 1.
     pub fn handles(&self) -> Vec<(f32, f32)> {
+        let mut points = self.places();
+        for (_, y) in &mut points {
+            *y = y.clamp(0.0, 1.0);
+        }
+        points
+    }
+
+    fn places(&self) -> Vec<(f32, f32)> {
         match *self {
+            // The frequency of a filter is where it takes 3 dB.
+            Self::HighPass { frequency, .. } => vec![(
+                sound::place(frequency as f32),
+                share(-3.0, PASSED.0, PASSED.1),
+            )],
+            Self::Equalizer { low, mid, high } => [low, mid, high].map(band_point).into(),
+            Self::DeEsser {
+                frequency,
+                threshold,
+            } => vec![(
+                sound::place(frequency as f32),
+                level_share(threshold as f32),
+            )],
+            Self::NoiseGate {
+                threshold,
+                hysteresis,
+                ..
+            } => vec![
+                (0.88, share(threshold, FLOOR, 0.0)),
+                (0.5, share(threshold - hysteresis * HYSTERESIS, FLOOR, 0.0)),
+            ],
+            Self::Compressor { threshold, .. } => vec![(0.88, share(threshold, FLOOR, 0.0))],
+            // The gain where nothing is taken away, the ratio where most is.
+            Self::Even {
+                threshold,
+                ratio,
+                gain,
+            } => [f64::midpoint(FLOOR, threshold), FLOOR * 0.05]
+                .map(|level| {
+                    let behind = curves::compress(threshold, ratio, gain, level);
+                    (share(level, FLOOR, 0.0), share(behind, FLOOR, LOUDEST))
+                })
+                .into(),
+            Self::Pause(range) => vec![(0.79, pause_height(range))],
+            Self::Times {
+                attack,
+                hold,
+                release,
+            } => {
+                let [first, second, last] = times(attack, hold, release);
+                if hold.is_some() {
+                    vec![first, second, last]
+                } else {
+                    vec![first, last]
+                }
+            }
+            Self::Exciter { low, high } => vec![harmonics(low, 0.0), harmonics(high, 1.0)],
+            Self::Panning(side) => vec![(0.5 + side as f32 / 2.0, 0.5)],
             Self::Echo {
                 level,
                 delay,
@@ -245,6 +383,11 @@ impl Picture {
                     marks.push(Mark::Height(share(level, FLOOR, 0.0), words));
                 }
             }
+            Self::Pause(_) => {
+                marks.push(Mark::Below(0.21, "Open"));
+                marks.push(Mark::Below(0.79, "Pause"));
+            }
+            Self::Times { .. } => marks.push(Mark::Until(1.0, "Not to scale")),
             Self::Exciter { .. } => marks.extend(pitch()),
             Self::Panning(_) => marks.push(Mark::Ends("Left", "Right")),
             Self::Tone { .. } => {
@@ -291,7 +434,7 @@ impl Picture {
                     marks.push(Mark::Height(level_height(level, FAINTEST), words));
                 }
             }
-            Self::Echo { .. } | Self::Reverb { .. } | Self::Steps(_) => {}
+            Self::Even { .. } | Self::Echo { .. } | Self::Reverb { .. } | Self::Steps(_) => {}
         }
         marks
     }
@@ -428,9 +571,7 @@ impl Ink {
                 });
                 if !self.is_small {
                     // The curve is all bands together; a point is one of them.
-                    for (frequency, gain) in [low, mid, high] {
-                        let x = sound::place(frequency as f32);
-                        let y = share(gain, -GAINS, GAINS);
+                    for (x, y) in picture.handles() {
                         self.line(window, &[self.at(x, 0.5), self.at(x, y)], self.color, 1.0);
                     }
                 }
@@ -454,7 +595,21 @@ impl Ink {
                     self.color,
                 );
             }
-            Picture::NoiseGate { threshold, range } => {
+            Picture::NoiseGate {
+                threshold,
+                range,
+                hysteresis,
+            } => {
+                if !self.is_small {
+                    // An open gate stays open down to here.
+                    let height = |level| share(level, FLOOR, 0.0);
+                    let closes = height(threshold - hysteresis * HYSTERESIS);
+                    let (from, to) = (self.at(0.0, height(threshold)), self.at(1.0, closes));
+                    let band = Bounds::from_corners(from, to);
+                    window.paint_quad(fill(band, theme::faint(self.color, 0.12)));
+                    let edge = [self.at(0.0, closes), to];
+                    self.line(window, &edge, theme::faint(self.color, 0.5).into(), 1.0);
+                }
                 self.dynamics(window, live, Some(threshold), |level| {
                     curves::gate(threshold, range, level)
                 });
@@ -466,14 +621,54 @@ impl Ink {
             } => self.dynamics(window, live, Some(threshold), |level| {
                 curves::compress(threshold, ratio, gain, level)
             }),
+            Picture::Even {
+                threshold,
+                ratio,
+                gain,
+            } => {
+                let place = |level: f64| share(level, FLOOR, LOUDEST);
+                // What goes in comes out.
+                self.rule(window, self.at(0.0, 0.0), self.at(1.0, place(0.0)));
+                let points = [FLOOR, threshold, 0.0].map(|level| {
+                    let behind = curves::compress(threshold, ratio, gain, level);
+                    self.at(share(level, FLOOR, 0.0), place(behind))
+                });
+                self.shape(window, &points, 0.0);
+            }
+            Picture::Pause(range) => {
+                let (open, closed) = (PAUSE.1, pause_height(range));
+                self.shape(
+                    window,
+                    &[
+                        self.at(0.0, open),
+                        self.at(0.42, open),
+                        self.at(0.58, closed),
+                        self.at(1.0, closed),
+                    ],
+                    0.0,
+                );
+            }
+            Picture::Times {
+                attack,
+                hold,
+                release,
+            } => {
+                let (rest, begin) = if hold.is_some() {
+                    (SHUT, 0.06)
+                } else {
+                    (OPEN, 0.08)
+                };
+                let mut points = vec![self.at(0.0, rest), self.at(begin, rest)];
+                points.extend(times(attack, hold, release).map(|(x, y)| self.at(x, y)));
+                points.push(self.at(1.0, rest));
+                self.shape(window, &points, 0.0);
+            }
             Picture::Exciter { low, high } => {
                 self.pitch(&DECADES, live, window);
-                for ((frequency, much), is_low) in [(low, true), (high, false)] {
-                    let edge = sound::place(frequency as f32);
-                    let end = if is_low { 0.0 } else { 1.0 };
-                    let much = much as f32;
+                for (side, end) in [(low, 0.0), (high, 1.0)] {
+                    let edge = sound::place(side.0 as f32);
                     // The device tells no shape: a ramp that begins at the edge.
-                    let near = edge + (end - edge) * 0.3;
+                    let (near, much) = harmonics(side, end);
                     self.shape(
                         window,
                         &[self.at(edge, 0.0), self.at(near, much), self.at(end, much)],
@@ -508,7 +703,7 @@ impl Ink {
                         curves::compress(threshold, ratio, gain, level)
                     })
                 });
-                if let (Some(_), Some((threshold, _))) = (live, gate) {
+                if let Some((threshold, _)) = gate.filter(|_| !self.is_small) {
                     let height = share(threshold, FLOOR, 0.0);
                     self.line(
                         window,
@@ -752,7 +947,8 @@ impl Ink {
     }
 
     /// The last seconds: the level before an effect as a surface, the one after
-    /// it as a line. Without sound, the level after it for each level before.
+    /// it as a line. Without sound only the threshold. The small picture is the
+    /// level after it for each level before.
     fn dynamics(
         &self,
         window: &mut Window,
@@ -761,11 +957,7 @@ impl Ink {
         after: impl Fn(f64) -> f64,
     ) {
         let place = |level: f64| share(level, FLOOR, 0.0);
-        let Some(live) = live else {
-            if !self.is_small {
-                // What goes in comes out.
-                self.rule(window, self.at(0.0, 0.0), self.at(1.0, 1.0));
-            }
+        if self.is_small {
             let points: Vec<_> = (0..POINTS)
                 .map(|i| {
                     let x = i as f64 / (POINTS - 1) as f64;
@@ -773,6 +965,17 @@ impl Ink {
                 })
                 .collect();
             self.shape(window, &points, 0.0);
+            return;
+        }
+        let threshold = threshold.map(place);
+        let line = |window: &mut Window| {
+            if let Some(height) = threshold {
+                let ends = [self.at(0.0, height), self.at(1.0, height)];
+                self.stroke(window, &ends, self.color);
+            }
+        };
+        let Some(live) = live else {
+            line(window);
             return;
         };
 
@@ -788,17 +991,11 @@ impl Ink {
         let before = past(&live.before);
         let color = theme::faint(self.sound_color(live), 0.34);
         self.fill(window, &before, 0.0, color.into());
-        if let Some(height) = threshold.map(place) {
-            if live.is_heard {
-                let above = Bounds::from_corners(self.at(0.0, 1.0), self.at(1.0, height));
-                self.lit_inside(window, above, &before);
-            }
-            self.stroke(
-                window,
-                &[self.at(0.0, height), self.at(1.0, height)],
-                self.color,
-            );
+        if let Some(height) = threshold.filter(|_| live.is_heard) {
+            let above = Bounds::from_corners(self.at(0.0, 1.0), self.at(1.0, height));
+            self.lit_inside(window, above, &before);
         }
+        line(window);
         if live.is_heard {
             self.stroke(window, &past(&live.after), self.bright());
         }
@@ -820,7 +1017,10 @@ impl Ink {
             }
         }
         self.stroke(window, &[self.at(0.5, 0.5), middle], self.color);
-        self.dot(window, middle);
+        // The large picture has a point there.
+        if self.is_small {
+            self.dot(window, middle);
+        }
     }
 
     /// A line with its color faintly below it, down to `base`.
@@ -906,7 +1106,7 @@ pub enum Mark {
     /// the curve down to the lower edge.
     Region(f32, &'static str),
     Height(f32, &'static str),
-    /// At the left and at the right end.
+    /// At the lower corners.
     Ends(&'static str, &'static str),
 }
 

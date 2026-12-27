@@ -152,10 +152,12 @@ at once, also on a voice others are hearing right now.
 | <kbd>Tab</kbd> | go to the next control |
 | Arrow keys | move the fader or the number by one step |
 | Digits | type a number of a MIDI pad, <kbd>Enter</kbd> sends it |
+| <kbd>Delete</kbd> | set an effect value to the default of the device |
 | <kbd>Esc</kbd> | bring back the value while you drag |
 
 Faders move only when you drag them or use the keyboard. A click or the mouse
-wheel never changes a value by accident.
+wheel never changes a value by accident. A double click on a value of an effect
+sets it to the default of the device.
 
 ### About the live displays
 

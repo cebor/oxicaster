@@ -99,9 +99,13 @@ Fixed decisions:
 - A drag starts from the current value and sends the newest value at most every
   20 ms, the last one always. A click on the track and the mouse wheel change
   nothing. Escape during a drag brings back the exact value from before.
-- An arrow key moves by one step: 1 dB for the gain, 6 dB/oct for the slope of the
-  high-pass filter, 0.1 for dB, seconds and semitones of a pad, 1 for the numbers of a
-  MIDI pad, one light for the megaphone, 0.01 of the raw value for everything else.
+- An arrow key moves by one step: 1 dB for the gain, 0.1 for dB, seconds and
+  semitones of a pad, 1 for the numbers of a MIDI pad, one light for the megaphone,
+  0.01 of the raw value for everything else. The slope of the high-pass filter is
+  chosen from its four values.
+- A double click on an effect value, or Delete, sets it to the default of the device
+  ([4.5](#45-effects)), exactly and without asking; a point with two values sets
+  both. Gain, mix levels, Depth, Sparkle, Punch and pads have no such thing.
 - Dragging the pitch shift goes in whole semitones.
 - Moving a linked mix level writes both levels to the same value. Linking writes
   only the link, and asks first when the levels differ.
@@ -408,6 +412,32 @@ While dragging, the RØDECaster App rounds `x` to 0.01, `hpfSlope` to thirds and
 `noiseGateRange` in another way (assumed: to whole dB). Defaults such as 0.527 lie
 in between. Never moved, so unknown: the band switches of the equalizer and
 `eq*Q`.
+
+**Defaults**, the same for all three microphones. They are in the first dump, of a
+device whose effects were never touched, and again in the dump after a reset by the
+device itself (own dumps, firmware 1.2.1; other releases are unconfirmed). Rounded
+here; `settings.rs` has them in single precision, as the device does.
+
+|Property|Default|Property|Default|
+|---|---|---|---|
+|`hpfFrequency`|0.52705|`compressorThreshold`|0.66667|
+|`hpfSlope`|0.33333|`compressorRatio`|0.40825|
+|`deesserThreshold`|0.66667|`compressorAttack`|0.42255|
+|`deesserRatio`|0.47140|`compressorRelease`|0.38903|
+|`deesserAttack`|0.42255|`compressorGain`|0.22222|
+|`deesserRelease`|0.38903|`eqLowShelf`|0.66667|
+|`deesserGain`|0|`eqMidBell`|0.33333|
+|`deesserFrequency`|0.75593|`eqHighBell`|0.89443|
+|`noiseGateThreshold`|0.25|`eqLowGain`, `eqMidGain`, `eqHighGain`|0.5|
+|`noiseGateAttack`|0.61928|`aphexBBTune`|0.34503|
+|`noiseGateHold`|0|`aphexBBDrive`|0.55|
+|`noiseGateRelease`|0.37580|`aphexAETune`|0.81184|
+|`noiseGateRange`|0.3|`aphexAEMix`|0.55|
+|`noiseGateHysteresis`|0.2|`channelPan`|0.5|
+
+The device tells no dB for the hysteresis. The picture assumes 22 dB at 100 %: in
+RØDE's help for the RØDECaster Pro II (help.rode.com, article 17366175928207) the
+gate closes 4.4 dB lower at 20 % (unconfirmed for the Streamer X).
 
 ### 4.6 Advanced, Depth, Sparkle, Punch
 

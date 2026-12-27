@@ -168,7 +168,7 @@ fn sends_what_the_rodecaster_app_sends() {
     app.tap("#effect-high-pass-filter");
     link.send(&property_changed(&[28], "hpfSlope", V::Double(0.0)));
     app.reads("microphone-hpfSlope", "6 dB/Oct");
-    press(&app, "#microphone-hpfSlope", "right");
+    app.tap("#microphone-hpfSlope-1");
     assert_eq!(
         hex(link.next_change()),
         "01 01 01 01 1c 68 70 66 53 6c 6f 70 65 00 01 09 04 00 00 00 60 55 55 d5 3f"
@@ -841,5 +841,170 @@ fn nothing_can_be_changed_without_a_backup() {
     press(&app, "#usb-2-streammixmixLevel", "right");
     app.tap("#usb-2-mixLink");
     app.reads("usb-2-streammixmixLevel", "16 %");
+    assert_eq!(link.changes(), Vec::<Vec<u8>>::new());
+}
+
+/// The middle of an element.
+fn center(app: &App, id: &str) -> (f32, f32) {
+    let [x, y, w, h] = place(app, id);
+    (x + w / 2.0, y + h / 2.0)
+}
+
+fn click(app: &App, command: &str, id: &str) {
+    let (x, y) = center(app, id);
+    app.ctl(&[command, &x.to_string(), &y.to_string()]);
+}
+
+/// Where a point goes for higher raw values.
+#[derive(Clone, Copy)]
+enum Toward {
+    Up,
+    Down,
+    Right,
+    UpAndRight,
+}
+
+#[test]
+fn every_point_moves_its_values_to_their_ends_and_a_click_moves_none() {
+    use Toward::*;
+    let (app, mut link, _scratch) = real_tree();
+    for (effect, points) in [
+        ("high-pass-filter", &[(&["hpfFrequency"][..], Right)][..]),
+        (
+            "de-esser",
+            &[
+                (&["deesserFrequency", "deesserThreshold"], UpAndRight),
+                (&["deesserGain"], Up),
+                (&["deesserRatio"], Down),
+                (&["deesserAttack"], Right),
+                (&["deesserRelease"], Right),
+            ],
+        ),
+        (
+            "noise-gate",
+            &[
+                (&["noiseGateThreshold"], Up),
+                (&["noiseGateHysteresis"], Down),
+                (&["noiseGateRange"], Down),
+                (&["noiseGateAttack"], Right),
+                (&["noiseGateHold"], Right),
+                (&["noiseGateRelease"], Right),
+            ],
+        ),
+        (
+            "compressor",
+            &[
+                (&["compressorThreshold"], Up),
+                (&["compressorGain"], Up),
+                (&["compressorRatio"], Down),
+                (&["compressorAttack"], Right),
+                (&["compressorRelease"], Right),
+            ],
+        ),
+        (
+            "equalizer",
+            &[
+                (&["eqLowShelf", "eqLowGain"], UpAndRight),
+                (&["eqMidBell", "eqMidGain"], UpAndRight),
+                (&["eqHighBell", "eqHighGain"], UpAndRight),
+            ],
+        ),
+        (
+            "exciter",
+            &[
+                (&["aphexBBTune", "aphexBBDrive"], UpAndRight),
+                (&["aphexAETune", "aphexAEMix"], UpAndRight),
+            ],
+        ),
+        ("panning", &[(&["channelPan"], Right)]),
+    ] {
+        app.tap(&format!("#effect-{effect}"));
+        for (names, toward) in points {
+            app.ctl(&["wait-idle"]);
+            let point = format!("#microphone-{}-point", names[0]);
+            click(&app, "click", &point);
+            assert_eq!(link.changes(), Vec::<Vec<u8>>::new(), "{point}");
+            let (x, y) = center(&app, &point);
+            let (to_x, to_y) = match toward {
+                Up => (x, 0.0),
+                Down => (x, 2999.0),
+                Right => (1599.0, y),
+                UpAndRight => (1599.0, 0.0),
+            };
+            let [x, y, to_x, to_y] = [x, y, to_x, to_y].map(|v| v.to_string());
+            app.ctl(&["drag", &x, &y, &to_x, &to_y, "6", "100"]);
+            let changes = link.changes();
+            for name in *names {
+                let last = changes.iter().rev().find(|change| {
+                    change
+                        .windows(name.len())
+                        .any(|part| part == name.as_bytes())
+                });
+                let end = property_changed(&[28], name, level(1.0));
+                assert_eq!(last, Some(&end), "{name}");
+            }
+        }
+    }
+}
+
+/// What the effects of a new microphone have.
+fn defaults() -> serde_json::Value {
+    let recording = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/streamer-x.reports");
+    let output = oxicaster()
+        .args(["dump", "--simulate"])
+        .arg(recording)
+        .output()
+        .unwrap();
+    let dump: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    dump["state"]["children"][28]["properties"].clone()
+}
+
+#[test]
+fn a_double_click_and_delete_bring_back_the_exact_default() {
+    let (app, mut link, _scratch) = real_tree();
+    let defaults = defaults();
+    let set = |name: &str, v: f64| property_changed(&[28], name, V::Double(v));
+    let default = |name: &str| set(name, defaults[name]["value"].as_f64().unwrap());
+    for (effect, names) in EFFECTS {
+        app.tap(&format!("#effect-{effect}"));
+        for name in names {
+            let id = format!("#microphone-{name}");
+            link.send(&set(name, 0.9));
+            app.ctl(&["wait-idle"]);
+            click(&app, "dblclick", &id);
+            assert_eq!(link.next_change(), default(name), "{name}");
+            link.send(&set(name, 0.9));
+            app.ctl(&["wait-idle"]);
+            press(&app, &id, "delete");
+            assert_eq!(link.next_change(), default(name), "{name}");
+        }
+    }
+
+    app.tap("#effect-equalizer");
+    link.send(&set("eqMidBell", 0.9));
+    link.send(&set("eqMidGain", 0.9));
+    app.ctl(&["wait-idle"]);
+    click(&app, "dblclick", "#microphone-eqMidBell-point");
+    let both = [default("eqMidBell"), default("eqMidGain")];
+    assert_eq!(link.changes(), both);
+
+    app.tap("#effect-high-pass-filter");
+    link.send(&set("hpfSlope", 1.0));
+    app.reads("microphone-hpfSlope", "24 dB/Oct");
+    press(&app, "#microphone-hpfSlope-3", "delete");
+    assert_eq!(link.changes(), [default("hpfSlope")]);
+}
+
+#[test]
+fn a_double_click_and_delete_leave_gain_and_mix_levels_alone() {
+    let (app, mut link, _scratch) = real_tree();
+    for id in [
+        "#microphone-inputMicrophoneGain",
+        "#microphone-streammixmixLevel",
+        "#usb-1-streammixmixLevel",
+    ] {
+        click(&app, "dblclick", id);
+        app.ctl(&["key", "delete"]);
+    }
     assert_eq!(link.changes(), Vec::<Vec<u8>>::new());
 }

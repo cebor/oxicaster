@@ -106,7 +106,7 @@ components:
 
 ## Overview
 
-**A console whose light means sound.** The window is matte black and stays that way until a source is there. The Streamer X has no faders of its own; this window is where they are, so they are the largest thing in it and the form of every value of the mixer and the effects. A pad is not mixed but set up: its values take the form of what they do.
+**A console whose light means sound.** The window is matte black and stays that way until a source is there. The Streamer X has no faders of its own; this window is where they are, so they are the largest thing in it and the form of every value of the mixer, and of Depth, Sparkle and Punch. A single effect value and a pad are not mixed but set up: they take the form of what they do.
 
 The scene: a desk in a dim room, a game or a call in front, the window beside it. That forces dark, and it forces large values that read at a glance. There is no light theme.
 
@@ -160,12 +160,16 @@ Tonal: `background`, `surface`, `raised`, and `groove` for what lies below the s
 - **Bank:** a raster of its four pads in their colors, placed as on the device, above its number. A color is at full strength while its pad is active, an empty place only an outline. The white dot beside the number marks the bank of the device.
 - **Voice effect tile:** like an effect tile, with its main value beside the switch. The three that can be combined stand apart; the three that exclude each other are one block with lines between them. A caption above each group says which is which.
 - **Choices:** a few forms of one thing over the whole width, each with a small picture above its name: rooms, functions of a mixer pad. The chosen one is edged in the color of the pad.
-- **Number:** a value of a pad in figures, its label above. It stands below the picture that shows the same, and is what the keyboard uses. Dragging it up and down works as on a fader, and a click changes nothing. Those of a MIDI pad have no picture; they are typed instead.
+- **Number:** a value of an effect or a pad in figures, its label above, or beside it in a low window. It stands below the picture that shows the same, and is what the keyboard uses. Dragging it up and down works as on a fader, and a click changes nothing. Those of a MIDI pad have no picture; they are typed instead.
 - **Input switch:** P48 and Instrument, left of the gain, because they belong to the input and not to the effects. Filled with the color of the source while on. Headset and Wireless keep the place empty, so the faders do not move.
 - **Effect tile:** name, switch, and the picture of what the effect does with its settings. Pressing it shows that effect large; its switch works without that.
-- **Picture:** curves are computed from the settings. The live sound is behind them, in the color of the microphone, grey when nothing of it is in the stream mix. The part an effect acts on is lit fully. Gate and compressor show the last 5 seconds: the level before the effect as a surface, the level after it as a bright line, and the threshold; what is between surface and line was taken away. Without sound they show their curve instead. Few marks give the scale.
+- **Picture:** curves are computed from the settings. The live sound is behind them, in the color of the microphone, grey when nothing of it is in the stream mix. The part an effect acts on is lit fully. Gate and compressor show the last 5 seconds: the level before the effect as a surface, the level after it as a bright line, and the threshold; what is between surface and line was taken away. Without sound they show only the threshold and say in words why: a level is never made up. Few marks give the scale.
+- **When, How much, How fast:** noise gate, compressor and de-esser are three pictures side by side, each with the values that are set in it below. When: the live sound and the threshold. How much: the level behind the effect for each level before it, or how far the gate turns a pause down. How fast: the times, not to scale. The other effects need one picture. The same panel height as with Advanced off.
+- **The line above the effects** says in one sentence what the chosen effect does with its values, and changes while one is dragged. While the pointer or the keyboard is on a value, it says what that value is for. Under the pointer, the point and the number of the value are both lit. Every value has such a sentence, of at most about 50 characters.
+- **Slope:** the four slopes of the high-pass filter are buttons with a small picture, because there are no others.
+- **Default:** a double click on a number or a point of an effect, or Delete, brings back the default of the device, without a question: it is one value, seen at once. Gain, mix levels, Depth, Sparkle, Punch and pads have no such thing; they never jump.
 - **Advanced off:** no tiles and no single effects, but two pictures, each beside its faders: Tone, for Depth and Sparkle, over the pitch, and Dynamics, for Punch, over the last 5 seconds. A caption below each fader says what it does. The exciter is a light in the lows and in the highs and not part of the curve, because it adds harmonics and no gain. The panel keeps its height when Advanced is flipped.
-- **Point:** each band of the equalizer is one, to be dragged to the side for its frequency and up and down for its gain. The same settings have faders, which the keyboard uses. In the pictures of a pad a point stands where its value can be seen, such as the end of a fade, and follows the pointer; the keyboard has the numbers. Only what can be dragged looks like a point.
+- **Point:** stands where its value can be seen, such as the end of a fade or a band of the equalizer, and follows the pointer; the keyboard has the numbers. One with two values goes in both directions. In the pictures of an effect it has its name beside it, except for the times in a low window. Only the ratio moves slower than the hand: its whole range is a few dB in the picture, too little to aim at. Only what can be dragged looks like a point.
 - **Lights:** the ten steps of the megaphone, rising. The only values a click sets, because each step is a button.
 - **Estimates** begin with the word "Estimate". The device does not say what its effects do. The curves of echo, reverb, fades and ducking are drawn and not measured.
 - **Motion:** 320 ms, ease-out-quint, for faders, curves and the color together, around the color wheel. Steps of up to 3 % are not animated. Nothing moves at rest.
@@ -176,7 +180,7 @@ The signature in one picture: the wave of a voice whose middle is a motor fader,
 
 ## Do's and Don'ts
 
-- Do show a level of the mixer as a fader, and a value of a pad in the picture of what it does.
+- Do show a level of the mixer as a fader, and a value of an effect or a pad in the picture of what it does.
 - Do keep a value readable where its control is locked.
 - Do say in words what a color says.
 - Don't use the color of a source for a button, a heading or a frame that has nothing to do with it.

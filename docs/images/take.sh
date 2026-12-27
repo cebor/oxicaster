@@ -50,7 +50,7 @@ picture() {
     sleep "$2"
     ctl screenshot --no-pointer --crop "${@:3}" "docs/images/$1.png"
 }
-effects=(28 428 1248 368)
+effects=(28 407 1248 389)
 
 ctl tap '#connect'
 ctl wait-for Connected

@@ -623,6 +623,38 @@ impl Setting {
         })
     }
 
+    /// Whether the default of the device is known.
+    pub fn has_default(self) -> bool {
+        self.property.default.is_some()
+    }
+
+    /// The write that sets the slider to the default of the device, exactly. `None`
+    /// without a known one, and like in `slide`.
+    pub fn restore(self, tree: &Node) -> Option<Write> {
+        let default = self.property.default?;
+        self.write(&Nodes::new(tree), |control, _| {
+            matches!(control, Control::Slider { .. }).then(|| Value::Double(f64::from(default)))
+        })
+    }
+
+    /// Where a slider stands after the level it stands for went up by so many dB.
+    /// It stays where it is for a setting that is no level.
+    pub fn raised(self, position: f64, by: f64) -> f64 {
+        match self.property.unit {
+            Unit::Range => {
+                let level = (1.0 - position).max(0.0).sqrt() + by / 100.0;
+                1.0 - level.clamp(0.0, 1.0).powi(2)
+            }
+            Unit::Scaled {
+                curve: Curve::Linear,
+                min,
+                max,
+                ..
+            } => position + by / (max - min),
+            _ => position,
+        }
+    }
+
     /// The write that sets the switch. `None` like in `slide`.
     pub fn switch(self, tree: &Node, on: bool) -> Option<Write> {
         self.write(&Nodes::new(tree), |control, _| {
@@ -1123,6 +1155,8 @@ struct Property {
     /// Whether Advanced has to be on or off for changing it. The RØDECaster App
     /// offers the single effect values or the three simple controls, never both.
     advanced: Option<bool>,
+    /// What the device resets it to, in single precision.
+    default: Option<f32>,
 }
 
 /// The node a property is in.
@@ -1272,6 +1306,7 @@ const fn shown(label: &'static str, name: &'static str, unit: Unit, place: Place
         place,
         group: None,
         advanced: None,
+        default: None,
     }
 }
 
@@ -1291,6 +1326,7 @@ const fn changeable(
         place,
         group: Some(group),
         advanced: None,
+        default: None,
     }
 }
 
@@ -1298,6 +1334,14 @@ const fn effect(label: &'static str, name: &'static str, unit: Unit) -> Property
     Property {
         advanced: Some(true),
         ..processing(label, name, unit)
+    }
+}
+
+/// A value of an effect. `SPEC.md` 4.5 has the evidence for the defaults.
+const fn value(label: &'static str, name: &'static str, unit: Unit, default: f32) -> Property {
+    Property {
+        default: Some(default),
+        ..effect(label, name, unit)
     }
 }
 
@@ -1399,23 +1443,29 @@ static EFFECTS: [(Effect, Property, &[Property]); 7] = [
         Effect::HighPass,
         effect("High-pass filter", "hpfOn", Unit::Switch),
         &[
-            effect("Frequency", "hpfFrequency", hz(Curve::Square, 20.0, 200.0)),
-            effect("Slope", "hpfSlope", Unit::Slope),
+            value(
+                "Frequency",
+                "hpfFrequency",
+                hz(Curve::Square, 20.0, 200.0),
+                0.527_046_26,
+            ),
+            value("Slope", "hpfSlope", Unit::Slope, 0.333_333_34),
         ],
     ),
     (
         Effect::DeEsser,
         effect("De-esser", "deesserOn", Unit::Switch),
         &[
-            effect("Threshold", "deesserThreshold", db(-60.0, 0.0)),
-            effect("Ratio", "deesserRatio", ratio(1.0, 10.0)),
-            effect("Attack", "deesserAttack", ms(0.1, 10.0)),
-            effect("Release", "deesserRelease", ms(50.0, 2000.0)),
-            effect("Gain", "deesserGain", db(0.0, 9.0)),
-            effect(
+            value("Threshold", "deesserThreshold", db(-60.0, 0.0), 0.666_666_7),
+            value("Ratio", "deesserRatio", ratio(1.0, 10.0), 0.471_404_52),
+            value("Attack", "deesserAttack", ms(0.1, 10.0), 0.422_549),
+            value("Release", "deesserRelease", ms(50.0, 2000.0), 0.389_029_95),
+            value("Gain", "deesserGain", db(0.0, 9.0), 0.0),
+            value(
                 "Frequency",
                 "deesserFrequency",
                 hz(Curve::Logarithmic, 1000.0, 8000.0),
+                0.755_928_93,
             ),
         ],
     ),
@@ -1423,35 +1473,60 @@ static EFFECTS: [(Effect, Property, &[Property]); 7] = [
         Effect::NoiseGate,
         effect("Noise gate", "noiseGateOn", Unit::Switch),
         &[
-            effect("Threshold", "noiseGateThreshold", db(-60.0, 0.0)),
-            effect("Attack", "noiseGateAttack", ms(0.1, 1000.0)),
-            effect("Hold", "noiseGateHold", ms(50.0, 2000.0)),
-            effect("Release", "noiseGateRelease", ms(50.0, 2000.0)),
-            effect("Range", "noiseGateRange", Unit::Range),
-            effect("Hysteresis", "noiseGateHysteresis", Unit::Percent),
+            value("Threshold", "noiseGateThreshold", db(-60.0, 0.0), 0.25),
+            value("Attack", "noiseGateAttack", ms(0.1, 1000.0), 0.619_280_34),
+            value("Hold", "noiseGateHold", ms(50.0, 2000.0), 0.0),
+            value(
+                "Release",
+                "noiseGateRelease",
+                ms(50.0, 2000.0),
+                0.375_803_68,
+            ),
+            value("Range", "noiseGateRange", Unit::Range, 0.3),
+            value("Hysteresis", "noiseGateHysteresis", Unit::Percent, 0.2),
         ],
     ),
     (
         Effect::Compressor,
         effect("Compressor", "compressorOn", Unit::Switch),
         &[
-            effect("Threshold", "compressorThreshold", db(-60.0, 0.0)),
-            effect("Ratio", "compressorRatio", ratio(1.5, 4.5)),
-            effect("Attack", "compressorAttack", ms(0.1, 10.0)),
-            effect("Release", "compressorRelease", ms(5.0, 200.0)),
-            effect("Gain", "compressorGain", db(0.0, 9.0)),
+            value(
+                "Threshold",
+                "compressorThreshold",
+                db(-60.0, 0.0),
+                0.666_666_7,
+            ),
+            value("Ratio", "compressorRatio", ratio(1.5, 4.5), 0.408_248_3),
+            value("Attack", "compressorAttack", ms(0.1, 10.0), 0.422_549),
+            value("Release", "compressorRelease", ms(5.0, 200.0), 0.389_029_95),
+            value("Gain", "compressorGain", db(0.0, 9.0), 0.222_222_22),
         ],
     ),
     (
         Effect::Equalizer,
         effect("Equalizer", "eqOn", Unit::Switch),
         &[
-            effect("Low", "eqLowShelf", hz(Curve::Square, 20.0, 200.0)),
-            effect("Low gain", "eqLowGain", db(-12.0, 12.0)),
-            effect("Mid", "eqMidBell", hz(Curve::Square, 200.0, 2000.0)),
-            effect("Mid gain", "eqMidGain", db(-12.0, 12.0)),
-            effect("High", "eqHighBell", hz(Curve::Square, 2000.0, 12000.0)),
-            effect("High gain", "eqHighGain", db(-12.0, 12.0)),
+            value(
+                "Low",
+                "eqLowShelf",
+                hz(Curve::Square, 20.0, 200.0),
+                0.666_666_7,
+            ),
+            value("Low gain", "eqLowGain", db(-12.0, 12.0), 0.5),
+            value(
+                "Mid",
+                "eqMidBell",
+                hz(Curve::Square, 200.0, 2000.0),
+                0.333_333_34,
+            ),
+            value("Mid gain", "eqMidGain", db(-12.0, 12.0), 0.5),
+            value(
+                "High",
+                "eqHighBell",
+                hz(Curve::Square, 2000.0, 12000.0),
+                0.894_427_2,
+            ),
+            value("High gain", "eqHighGain", db(-12.0, 12.0), 0.5),
         ],
     ),
     // One switch for both parts, in the RØDECaster App too.
@@ -1459,24 +1534,26 @@ static EFFECTS: [(Effect, Property, &[Property]); 7] = [
         Effect::Exciter,
         effect("Exciter", "aphexOn", Unit::Switch),
         &[
-            effect(
+            value(
                 "Big Bottom tune",
                 "aphexBBTune",
                 hz(Curve::Square, 60.0, 312.0),
+                0.345_032_78,
             ),
-            effect("Big Bottom drive", "aphexBBDrive", Unit::Percent),
-            effect(
+            value("Big Bottom drive", "aphexBBDrive", Unit::Percent, 0.55),
+            value(
                 "Aural Exciter tune",
                 "aphexAETune",
                 hz(Curve::Square, 600.0, 5000.0),
+                0.811_844_17,
             ),
-            effect("Aural Exciter harmonics", "aphexAEMix", Unit::Percent),
+            value("Aural Exciter harmonics", "aphexAEMix", Unit::Percent, 0.55),
         ],
     ),
     (
         Effect::Panning,
         effect("Panning", "channelPanOn", Unit::Switch),
-        &[effect("Pan", "channelPan", Unit::Pan)],
+        &[value("Pan", "channelPan", Unit::Pan, 0.5)],
     ),
 ];
 

@@ -4,7 +4,7 @@ use std::sync::mpsc;
 use std::time::Duration;
 
 use async_channel::Sender;
-use gpui::{Context, KeyDownEvent, Pixels, Point, Task, Window};
+use gpui::{Context, KeyDownEvent, MouseDownEvent, Pixels, Point, Task, Window};
 
 use super::{Oxicaster, Status, Update, typed};
 use crate::device::Writer;
@@ -62,6 +62,12 @@ pub struct Drag {
     before: Vec<Write>,
 }
 
+impl Drag {
+    fn has_moved(&self) -> bool {
+        self.held.iter().any(|held| held.position.is_some())
+    }
+}
+
 struct Held {
     /// The setting, and the other one of the source if the two are linked.
     settings: Vec<Setting>,
@@ -74,8 +80,10 @@ struct Held {
 /// How a movement of the pointer moves a setting.
 #[derive(Clone, Copy)]
 pub enum Way {
-    /// Up, from one end to the other in this distance.
+    /// Up, from one end to the other in this distance. A negative one goes down.
     Up(Pixels),
+    /// Up, this far for each dB.
+    Level(Pixels),
     /// To the right, from one end to the other in this distance.
     Right(Pixels),
     /// To the right on the scale of pitch, which is this wide.
@@ -150,6 +158,9 @@ impl Oxicaster {
         if self.drag.is_some() {
             return;
         }
+        if source != self.chosen.source {
+            self.pointed = None;
+        }
         self.chosen.change(source);
         let select = self
             .tree
@@ -183,6 +194,19 @@ impl Oxicaster {
         if self.drag.is_none() && self.resetting.is_none() {
             self.slide(setting, position, cx);
         }
+    }
+
+    /// Sets sliders to the defaults of the device.
+    pub(super) fn restore(&mut self, settings: &[Setting], cx: &mut Context<Self>) {
+        let Some(tree) = &self.tree else { return };
+        if self.drag.is_some() || self.resetting.is_some() {
+            return;
+        }
+        let writes: Option<Vec<_>> = settings
+            .iter()
+            .map(|setting| setting.restore(tree))
+            .collect();
+        self.write(writes.unwrap_or_default(), cx);
     }
 
     /// Moves a slider by one step. What was typed for it is gone.
@@ -443,6 +467,23 @@ impl Oxicaster {
         });
     }
 
+    /// Takes a press on values that a double click sets to their defaults. The
+    /// second of two quick drags is no double click.
+    pub(super) fn press(
+        &mut self,
+        what: &[(Setting, Way)],
+        event: &MouseDownEvent,
+        cx: &mut Context<Self>,
+    ) {
+        let settings: Vec<_> = what.iter().map(|(setting, _)| *setting).collect();
+        let is_double = event.click_count == 2 && !self.has_moved;
+        if is_double && settings.iter().all(|setting| setting.has_default()) {
+            self.restore(&settings, cx);
+        } else {
+            self.grab(what, event.position);
+        }
+    }
+
     pub(super) fn grab(&mut self, what: &[(Setting, Way)], from: Point<Pixels>) {
         let Some(tree) = &self.tree else { return };
         if self.resetting.is_some() {
@@ -491,6 +532,9 @@ impl Oxicaster {
                 Way::Up(travel) => {
                     held.start + f64::from((drag.from.y - to.y) / travel) * (max - min)
                 }
+                Way::Level(per_db) => {
+                    setting.raised(held.start, f64::from((drag.from.y - to.y) / per_db))
+                }
                 Way::Right(travel) => {
                     held.start + f64::from((to.x - drag.from.x) / travel) * (max - min)
                 }
@@ -516,7 +560,8 @@ impl Oxicaster {
     }
 
     pub(super) fn let_go(&mut self, cx: &mut Context<Self>) {
-        if self.drag.take().is_some() {
+        if let Some(drag) = self.drag.take() {
+            self.has_moved = drag.has_moved();
             self.follow_selection();
             cx.notify();
         }
@@ -525,7 +570,8 @@ impl Oxicaster {
     /// Ends a drag and brings back the values from before.
     pub(super) fn cancel_drag(&mut self, cx: &mut Context<Self>) {
         if let Some(drag) = self.drag.take() {
-            if drag.held.iter().any(|held| held.position.is_some()) {
+            self.has_moved = drag.has_moved();
+            if self.has_moved {
                 self.write(drag.before, cx);
             }
             self.follow_selection();

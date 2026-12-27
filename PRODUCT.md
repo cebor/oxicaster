@@ -37,7 +37,7 @@ The window stands next to a game, a call or a streaming program, often in a dim 
 ## Brand Commitments
 
 - Name: oxicaster. Unofficial, not affiliated with RØDE.
-- Binding wishes of Felix: dark; glowing colors like the pads of the Streamer X; plain; faders are the main element; it must be better and cooler than RØDE's app.
+- Binding wishes of Felix: dark; glowing colors like the pads of the Streamer X; plain; faders are the main element of the mixer; single effects are set in pictures of what they do; it must be better and cooler than RØDE's app.
 - The colors of the sources are those the device itself has for them (`inputColour`).
 
 ## Evidence on Hand

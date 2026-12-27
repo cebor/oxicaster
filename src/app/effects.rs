@@ -1,60 +1,25 @@
 //! The effects of the chosen microphone. With Advanced on: all as tiles, one of
-//! them large with its faders. With Advanced off: what Depth, Sparkle and Punch
-//! do, in two pictures.
-
-use std::cell::Cell;
-use std::rc::Rc;
+//! them large, in pictures in which its values are set. With Advanced off: what
+//! Depth, Sparkle and Punch do, in two pictures.
 
 use gpui::{
-    AnyElement, Context, CursorStyle, Div, FontWeight, MouseButton, MouseDownEvent, Pixels, Rgba,
-    Role, SharedString, Size, Stateful, Window, div, prelude::*, px, relative, text,
+    AnyElement, Context, CursorStyle, Div, FontWeight, KeyDownEvent, Pixels, Rgba, Role, Size,
+    Stateful, Window, div, prelude::*, px, relative,
 };
 
 use super::controls::{Asked, Way};
-use super::graph::{self, Live, Mark, Picture};
+use super::graph::{self, Live, Picture};
 use super::mixer::{Look, Sizes};
-use super::parts::{SMALL, any, button, heading, icon, knob, panel, pressable, said, tab, toggled};
-use super::{Oxicaster, theme};
+use super::pads::radio_group;
+use super::parts::{SMALL, any, button, heading, knob, panel, pressable, said, tab, toggled};
+use super::values::{self, Doing, Notes, handles, large, numbers};
+use super::{Oxicaster, Status, theme};
 use crate::curves;
-use crate::settings::{
-    ChannelReading, Control, Effect, EffectReading, MicrophoneReading, Reading, Setting,
-};
-use crate::sound::{self, SILENCE};
+use crate::settings::{ChannelReading, Control, Effect, EffectReading, MicrophoneReading, Reading};
+use crate::sound::SILENCE;
 
 const LIVE: &str = "Live: the stream mix, all sources together";
 const PROCESSING_OFF: &str = "Processing is off: the effects do nothing.";
-
-/// What an effect does to the sound right now, and whether it does anything.
-struct Doing {
-    words: String,
-    is_acting: bool,
-}
-
-impl Doing {
-    fn acts(words: impl Into<String>) -> Self {
-        Self {
-            words: words.into(),
-            is_acting: true,
-        }
-    }
-
-    fn rests(words: impl Into<String>) -> Self {
-        Self {
-            words: words.into(),
-            is_acting: false,
-        }
-    }
-
-    /// What a compressor takes away from a sound.
-    fn taking(threshold: f64, ratio: f64, gain: f64, behind: f64) -> Self {
-        let taken = curves::reduction(threshold, ratio, gain, behind);
-        if taken < 0.5 {
-            Self::rests("Estimate: takes nothing away")
-        } else {
-            Self::acts(format!("Estimate: takes {taken:.0} dB away"))
-        }
-    }
-}
 
 impl Oxicaster {
     pub(super) fn effects(
@@ -74,11 +39,7 @@ impl Oxicaster {
             .reset
             .filter(|_| self.usable(&microphone.advanced).is_some());
         let shows_advanced = self.shows_advanced(channel, microphone);
-        let hint = if shows_advanced {
-            None
-        } else {
-            simple_hint(microphone)
-        };
+        let hint = self.hint(microphone, shows_advanced, window, cx);
         let gap = Sizes::new(window).gap;
         panel()
             .flex_none()
@@ -254,6 +215,7 @@ impl Oxicaster {
             .on_click(cx.listener(move |this, _, _, cx| {
                 if this.drag.is_none() {
                     this.effect = effect;
+                    this.pointed = None;
                     cx.notify();
                 }
             }))
@@ -283,7 +245,8 @@ impl Oxicaster {
             })
     }
 
-    /// The chosen effect: its picture and the faders that set it.
+    /// The chosen effect: pictures of what it does, side by side, with the values
+    /// that are set in each.
     fn body(
         &self,
         channel: &ChannelReading,
@@ -296,11 +259,10 @@ impl Oxicaster {
         let is_on = reading.switch.is_on();
         let lit = if is_on { color } else { theme::unlit() };
         let sizes = Sizes::new(window);
-        let track = sizes.effects;
         let picture = self.picture(reading, window);
         let offset = self.on_the_way(channel, microphone);
         let is_working = is_on && microphone.processing.is_on() && offset.is_some();
-        let live = self.listening.as_ref().and_then(|listening| {
+        let mut live = self.listening.as_ref().and_then(|listening| {
             Live::new(listening, offset, |behind| match picture {
                 _ if !is_working || behind <= f64::from(SILENCE) => behind,
                 Some(Picture::Compressor {
@@ -308,59 +270,389 @@ impl Oxicaster {
                     ratio,
                     gain,
                 }) => curves::before_compressor(threshold, ratio, gain, behind),
-                Some(Picture::NoiseGate { threshold, range }) => {
-                    curves::before_gate(threshold, range, behind)
-                }
+                Some(Picture::NoiseGate {
+                    threshold, range, ..
+                }) => curves::before_gate(threshold, range, behind),
                 _ => behind,
             })
         });
-        let doing = self.doing(channel, microphone, reading);
-        let hint = microphone.processing.is_off().then_some(PROCESSING_OFF);
-        let points = self.points(reading, lit, window, cx);
+        let mut doing = self.doing(channel, microphone, reading);
+        // Of several pictures, the first shows levels and is empty without sound.
+        let mut missing = self.missing().filter(|_| stages(reading.effect).len() > 1);
+        let numbers_height = values::number_height(sizes.is_low);
+        let height = sizes.effects + px(58.0) - numbers_height - px(8.0);
         div()
             .flex()
-            .gap_4()
-            .child(
+            .gap_3()
+            .children(stages(reading.effect).iter().enumerate().map(|(i, stage)| {
+                let picture = if i == 0 {
+                    picture
+                } else {
+                    self.side(reading, i, window)
+                };
+                let notes = Notes {
+                    title: stage.title,
+                    status: doing.take(),
+                    missing: missing.take(),
+                };
+                let points = handles(picture)
+                    .into_iter()
+                    .zip(stage.points)
+                    .filter_map(|(at, hand)| {
+                        self.hand(reading, (i, hand), at, lit, sizes.is_low, cx)
+                    })
+                    .collect();
+                let numbers = numbers(
+                    stage
+                        .numbers
+                        .iter()
+                        .filter_map(|name| self.figure(reading, name, lit, window, cx)),
+                );
                 div()
                     .flex()
                     .flex_col()
-                    .flex_1()
+                    .flex_basis(relative(0.0))
+                    .flex_grow(stage.share)
                     .min_w_0()
-                    .gap_1()
-                    .child(self.large(
+                    .gap_2()
+                    .child(large(
                         picture,
                         lit,
-                        live,
-                        track + px(34.0),
-                        self.picture.clone(),
+                        live.take(),
+                        height,
+                        &self.pictures[i],
+                        notes,
                         points,
                     ))
+                    .child(numbers)
+            }))
+    }
+
+    /// The second or third picture of an effect.
+    fn side(&self, reading: &EffectReading, stage: usize, window: &Window) -> Option<Picture> {
+        let amount = |name: &str| self.drawn(reading.value(name)?, window);
+        let position = |name: &str| {
+            let value = reading.value(name)?;
+            Some(value.setting.position_of(self.drawn(value, window)?))
+        };
+        Some(match (reading.effect, stage) {
+            (Effect::NoiseGate, 1) => Picture::Pause(amount("noiseGateRange")?),
+            (Effect::NoiseGate, 2) => Picture::Times {
+                attack: position("noiseGateAttack")?,
+                hold: Some(position("noiseGateHold")?),
+                release: position("noiseGateRelease")?,
+            },
+            (Effect::Compressor, 1) => Picture::Even {
+                threshold: amount("compressorThreshold")?,
+                ratio: amount("compressorRatio")?,
+                gain: amount("compressorGain")?,
+            },
+            (Effect::Compressor, 2) => Picture::Times {
+                attack: position("compressorAttack")?,
+                hold: None,
+                release: position("compressorRelease")?,
+            },
+            (Effect::DeEsser, 1) => Picture::Even {
+                threshold: amount("deesserThreshold")?,
+                ratio: amount("deesserRatio")?,
+                gain: amount("deesserGain")?,
+            },
+            (Effect::DeEsser, 2) => Picture::Times {
+                attack: position("deesserAttack")?,
+                hold: None,
+                release: position("deesserRelease")?,
+            },
+            _ => return None,
+        })
+    }
+
+    /// A point in the picture of a stage.
+    fn hand(
+        &self,
+        reading: &EffectReading,
+        (stage, hand): (usize, &'static Hand),
+        at: (f32, f32),
+        color: Rgba,
+        is_low: bool,
+        cx: &mut Context<Self>,
+    ) -> Option<Stateful<Div>> {
+        let values: Option<Vec<_>> = hand
+            .moves
+            .iter()
+            .map(|(name, _)| reading.value(name))
+            .collect();
+        let values = values?;
+        let settings: Vec<_> = values.iter().map(|value| value.setting).collect();
+        // The points of the times come too close to each other in a low window, and
+        // to the title. The numbers below name them.
+        let label = hand.label.filter(|_| stage < 2 || !is_low);
+        let moves = move |this: &Self| {
+            let area = this.pictures[stage].get();
+            let travels = hand.moves.iter().map(|(_, travel)| travel(area));
+            settings.iter().copied().zip(travels).collect()
+        };
+        Some(self.handle(&values, at, label, color, (hand.cursor, moves), cx))
+    }
+
+    /// A value of an effect below its picture.
+    fn figure(
+        &self,
+        reading: &EffectReading,
+        name: &str,
+        color: Rgba,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Option<Stateful<Div>> {
+        let i = reading
+            .values
+            .iter()
+            .position(|value| value.setting.name() == name)?;
+        let value = &reading.values[i];
+        if name == "hpfSlope" && self.is_movable(value) {
+            return Some(self.slope(value, color, window, cx));
+        }
+        let number = self.number(value, None, Sizes::new(window).is_low, window, cx);
+        Some(self.known(number, i, value, cx).map(|number| match name {
+            "hpfFrequency" | "channelPan" => number.flex_none().w(px(240.0)),
+            // Apart from those of the other part of the exciter.
+            "aphexAETune" => number.ml_2(),
+            _ => number,
+        }))
+    }
+
+    /// The number or the fader of a value of the shown effect, counted from 0:
+    /// explained while the pointer is on it or the keyboard is there.
+    fn known(
+        &self,
+        element: Stateful<Div>,
+        i: usize,
+        value: &Reading,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        self.explains(element, value.setting, cx)
+            .when(self.is_movable(value), |element| {
+                element.track_focus(&self.effect_focus[i])
+            })
+    }
+
+    /// The four slopes of the high-pass filter.
+    fn slope(
+        &self,
+        reading: &Reading,
+        color: Rgba,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let setting = reading.setting;
+        let id = setting.id();
+        let height = values::number_height(Sizes::new(window).is_low);
+        let chosen = reading
+            .position
+            .map(|position| (position * 3.0).round() as usize);
+        self.explains(radio_group(reading), setting, cx)
+            .flex_1()
+            .min_w_0()
+            .gap_2()
+            .track_focus(&self.slope_focus)
+            .on_key_down(cx.listener(move |this, event: &KeyDownEvent, _, cx| {
+                let keystroke = &event.keystroke;
+                if keystroke.key == "delete" && !keystroke.modifiers.modified() {
+                    cx.stop_propagation();
+                    this.restore(&[setting], cx);
+                }
+            }))
+            .children((0..4).map(|i| {
+                let is_chosen = chosen == Some(i);
+                let ink = if is_chosen { color } else { theme::unlit() };
+                let position = i as f64 / 3.0;
+                let slope = setting.amount(position);
+                let words = format!("{slope} dB/Oct");
+                let shape = Picture::HighPass {
+                    frequency: 100.0,
+                    slope,
+                };
+                pressable(format!("{id}-{i}"), Role::RadioButton)
+                    .aria_label(words.clone())
+                    .aria_toggled(toggled(is_chosen))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.set_to(setting, position, cx);
+                    }))
+                    .flex_1()
+                    .min_w_0()
+                    .h(height)
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .gap_2()
+                    .rounded_md()
+                    .border_1()
                     .child(
                         div()
-                            .flex()
-                            .flex_wrap()
-                            .items_center()
-                            .gap_x_4()
-                            .h(px(20.0))
-                            .overflow_hidden()
-                            .text_size(px(13.0))
-                            .text_color(theme::text_muted())
-                            .children(doing.map(|doing| told("doing", doing, lit)))
-                            .children(hint.map(|hint| said("hint", hint))),
-                    ),
-            )
-            .child(div().flex().flex_none().gap_1().children(
-                reading.values.iter().enumerate().map(|(i, value)| {
-                    let look = Look {
-                        color: lit,
-                        track,
-                        width: sizes.effect,
-                        is_big: false,
-                        mark: None,
-                    };
-                    self.fader(&format!("effect-{i}"), value, look, window, cx)
-                }),
-            ))
+                            .flex_none()
+                            .w(px(36.0))
+                            .h(px(18.0))
+                            .child(graph::draw_small(shape, ink)),
+                    )
+                    .map(|choice| {
+                        if is_chosen {
+                            choice
+                                .bg(theme::raised_pressed())
+                                .border_color(color)
+                                .focus_visible(|s| s.border_color(theme::text()))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .child(said(format!("{id}-text"), words))
+                        } else {
+                            choice
+                                .bg(theme::raised())
+                                .border_color(gpui::transparent_black())
+                                .text_color(theme::text_muted())
+                                .hover(|s| s.bg(theme::raised_hover()))
+                                .active(|s| s.bg(theme::raised_pressed()))
+                                .child(words)
+                        }
+                    })
+            }))
+    }
+
+    /// Why there is no sound in the pictures. `None` while there is.
+    fn missing(&self) -> Option<&'static str> {
+        let has_sound = self
+            .listening
+            .as_ref()
+            .is_some_and(|listening| listening.now.is_some());
+        if has_sound {
+            return None;
+        }
+        let can_listen = self.options.sound.is_some()
+            && self.sound_failed.is_none()
+            && matches!(self.status, Status::Connected);
+        Some(if !can_listen {
+            "There is no live sound"
+        } else if self.wants_live {
+            "Waiting for sound"
+        } else {
+            "Turn on Live to see your voice"
+        })
+    }
+
+    /// The line above the effects: what the value under the pointer or the one with
+    /// the keyboard is for, or else what the effect does. While a value is dragged,
+    /// it says what comes of that.
+    fn hint(
+        &self,
+        microphone: &MicrophoneReading,
+        shows_advanced: bool,
+        window: &Window,
+        cx: &Context<Self>,
+    ) -> Option<String> {
+        let effect = microphone.effect(self.effect).filter(|_| shows_advanced);
+        let values = match effect {
+            Some(effect) => &effect.values[..],
+            None if shows_advanced => &[],
+            None => &microphone.simple[..],
+        };
+        let explained = if self.drag.is_some() {
+            None
+        } else if window.last_input_was_keyboard() {
+            values
+                .iter()
+                .zip(&self.effect_focus)
+                .find(|(value, focus)| {
+                    if value.setting.name() == "hpfSlope" {
+                        self.slope_focus.contains_focused(window, cx)
+                    } else {
+                        focus.is_focused(window)
+                    }
+                })
+        } else {
+            values
+                .iter()
+                .zip(&self.effect_focus)
+                .find(|(value, _)| self.pointed == Some(value.setting))
+        };
+        if let Some((value, _)) = explained {
+            return explanation(value.setting.name()).map(Into::into);
+        }
+        if microphone.processing.is_off() {
+            return Some(PROCESSING_OFF.into());
+        }
+        if shows_advanced {
+            self.sentence(effect?)
+        } else {
+            panned(microphone)
+        }
+    }
+
+    /// What an effect does with its values. `None` when one it needs is
+    /// unavailable.
+    fn sentence(&self, reading: &EffectReading) -> Option<String> {
+        if reading.switch.is_off() {
+            return Some(format!(
+                "{} is off: it changes nothing",
+                reading.effect.name()
+            ));
+        }
+        let amount = |name: &str| {
+            let value = reading.value(name)?;
+            let position = value.position?;
+            let position = self.held_at(value.setting).unwrap_or(position);
+            Some(value.setting.amount(position))
+        };
+        let words = |name: &str| {
+            let value = reading.value(name)?;
+            value.position.map(|_| self.words(value))
+        };
+        Some(match reading.effect {
+            Effect::HighPass => format!("Takes rumble below {} away", words("hpfFrequency")?),
+            Effect::DeEsser => format!("Softens S sounds above {}", words("deesserFrequency")?),
+            Effect::NoiseGate => {
+                let range = -amount("noiseGateRange")?;
+                if range > 0.0 {
+                    format!("Turns pauses down by {range} dB")
+                } else {
+                    "Range is 0 dB: pauses stay as they are".into()
+                }
+            }
+            Effect::Compressor => format!(
+                "Evens out what is louder than {}",
+                words("compressorThreshold")?
+            ),
+            Effect::Equalizer => {
+                let gains = [
+                    amount("eqLowGain")?,
+                    amount("eqMidGain")?,
+                    amount("eqHighGain")?,
+                ];
+                let is_flat = |gain: f64| gain.abs() < 0.05;
+                if gains.into_iter().all(is_flat) {
+                    return Some("All bands are at 0 dB: nothing changes".into());
+                }
+                let [low, mid, high] = gains.map(|gain| {
+                    if is_flat(gain) {
+                        "0 dB".into()
+                    } else {
+                        format!("{gain:+.1} dB")
+                    }
+                });
+                format!("Lows {low}, mids {mid}, highs {high}")
+            }
+            Effect::Exciter => {
+                let (low, high) = (words("aphexBBDrive")?, words("aphexAEMix")?);
+                if low == "0 %" && high == "0 %" {
+                    "Adds nothing: Drive and Harmonics are at 0 %".into()
+                } else {
+                    format!("Adds harmonics: {low} in the lows, {high} in the highs")
+                }
+            }
+            Effect::Panning => {
+                let side = (amount("channelPan")? * 100.0).round();
+                match side {
+                    ..0.0 => format!("The voice is {} % to the left", -side),
+                    0.0 => "The voice is in the center".into(),
+                    _ => format!("The voice is {side} % to the right"),
+                }
+            }
+        })
     }
 
     /// Depth, Sparkle and Punch, each beside a picture of what it does. As high
@@ -398,19 +690,23 @@ impl Oxicaster {
         });
         let evened = self.evened(channel, microphone, dynamics, offset);
 
-        let column = |label, picture, live, doing: Option<Div>| {
+        let column = |label, picture, live, missing, doing: Option<Div>| {
             div()
                 .flex()
                 .flex_col()
                 .flex_1()
                 .min_w_0()
                 .child(heading(label).h(px(20.0)).mb_2())
-                .child(self.large(
+                .child(large(
                     picture,
                     color,
                     live,
                     track + px(45.0),
-                    self.picture.clone(),
+                    &self.pictures[0],
+                    Notes {
+                        missing,
+                        ..Default::default()
+                    },
                     Vec::new(),
                 ))
                 .child(
@@ -422,7 +718,7 @@ impl Oxicaster {
                         .children(doing),
                 )
         };
-        let mut fader = |reading: &Reading, caption: &'static str| {
+        let mut fader = |i, reading: &Reading, caption: &'static str| {
             let setting = reading.setting;
             let look = Look {
                 color,
@@ -440,7 +736,10 @@ impl Oxicaster {
                 .gap(px(2.0))
                 // Beside the picture, not beside its heading.
                 .mt(px(28.0))
-                .child(self.fader(&place, reading, look, window, cx))
+                .child({
+                    let fader = self.fader(&place, reading, look, window, cx);
+                    self.known(fader, i, reading, cx)
+                })
                 .child(
                     said(format!("{}-caption", setting.id()), caption)
                         .text_size(SMALL)
@@ -457,50 +756,22 @@ impl Oxicaster {
                 "Tone",
                 tone,
                 tone_live,
-                is_live.then(|| told("heard", Doing::rests(LIVE), color)),
+                None,
+                is_live.then(|| Doing::rests(LIVE).told("heard", color)),
             ))
-            .child(fader(depth, "Fuller lows"))
-            .child(fader(sparkle, "Brighter highs"))
+            .child(fader(0, depth, "Fuller lows"))
+            .child(fader(1, sparkle, "Brighter highs"))
             .child(
                 column(
                     "Dynamics",
                     dynamics,
                     dynamics_live,
-                    evened.map(|doing| told("doing", doing, color)),
+                    self.missing(),
+                    evened.map(|doing| doing.told("doing", color)),
                 )
                 .ml_2(),
             )
-            .child(fader(punch, "Tighter, more even"))
-    }
-
-    /// The large picture of an effect, with its marks and what can be dragged in
-    /// it. Without a picture only its place. `measured` gets its size.
-    pub(super) fn large(
-        &self,
-        picture: Option<Picture>,
-        color: Rgba,
-        live: Option<Live>,
-        height: Pixels,
-        measured: Rc<Cell<Size<Pixels>>>,
-        points: Vec<Stateful<Div>>,
-    ) -> Div {
-        div()
-            .relative()
-            .h(height)
-            .when_some(picture, |place, picture| {
-                place
-                    .child(graph::draw_large(picture, color, live, measured))
-                    .child(
-                        div().absolute().inset_0().p(graph::PAD).child(
-                            div()
-                                .relative()
-                                .h_full()
-                                .mr(picture.gutter())
-                                .children(scale(&picture))
-                                .children(points),
-                        ),
-                    )
-            })
+            .child(fader(2, punch, "Tighter, more even"))
     }
 
     /// The picture of an effect that acts, `Some(None)` for one that is off, and
@@ -544,7 +815,9 @@ impl Oxicaster {
         let acting = |effect| self.acting(microphone, effect, window);
         Some(Picture::Dynamics {
             gate: match acting(Effect::NoiseGate)? {
-                Some(Picture::NoiseGate { threshold, range }) => Some((threshold, range)),
+                Some(Picture::NoiseGate {
+                    threshold, range, ..
+                }) => Some((threshold, range)),
                 _ => None,
             },
             compressor: match acting(Effect::Compressor)? {
@@ -591,113 +864,6 @@ impl Oxicaster {
         })
     }
 
-    /// The bands of the equalizer, to be moved in its picture: to the side for
-    /// the frequency, up and down for the gain. The keyboard has the faders.
-    fn points(
-        &self,
-        reading: &EffectReading,
-        color: Rgba,
-        window: &Window,
-        cx: &mut Context<Self>,
-    ) -> Vec<Stateful<Div>> {
-        if reading.effect != Effect::Equalizer {
-            return Vec::new();
-        }
-        [
-            ("eqLowShelf", "eqLowGain"),
-            ("eqMidBell", "eqMidGain"),
-            ("eqHighBell", "eqHighGain"),
-        ]
-        .into_iter()
-        .filter_map(|(frequency, gain)| {
-            let (frequency, gain) = (reading.value(frequency)?, reading.value(gain)?);
-            let x = sound::place(self.drawn(frequency, window)? as f32);
-            let y = graph::share(self.drawn(gain, window)?, -graph::GAINS, graph::GAINS);
-            let is_usable = self.usable(frequency).is_some() && self.usable(gain).is_some();
-            let settings = (frequency.setting, gain.setting);
-            Some(self.point(
-                settings.0,
-                format!("{} {}, {}", frequency.title, frequency.text, gain.text),
-                (x, y),
-                color,
-                is_usable.then_some((CursorStyle::ClosedHand, move |this: &Self| {
-                    let area = this.picture.get();
-                    // The picture goes further than the gain.
-                    let (low, high) = GAIN_RANGE;
-                    let part = (high - low) / (2.0 * graph::GAINS);
-                    vec![
-                        (settings.0, Way::Pitch(area.width)),
-                        (settings.1, Way::Up(area.height * part as f32)),
-                    ]
-                })),
-                cx,
-            ))
-        })
-        .collect()
-    }
-
-    /// A point in a large picture, that belongs to `setting` and maybe another.
-    /// The keyboard has the same settings elsewhere. `hand` is the cursor and what
-    /// a hand moves there; without it the point only shows where they stand.
-    pub(super) fn point(
-        &self,
-        setting: Setting,
-        words: String,
-        (x, y): (f32, f32),
-        color: Rgba,
-        hand: Option<(CursorStyle, impl Fn(&Self) -> Vec<(Setting, Way)> + 'static)>,
-        cx: &mut Context<Self>,
-    ) -> Stateful<Div> {
-        let id = SharedString::from(format!("{}-point", setting.id()));
-        let size = px(28.0);
-        div()
-            .id(id.clone())
-            .accessibility_id(id)
-            .role(Role::Image)
-            .aria_label(words)
-            .absolute()
-            .left(relative(x))
-            .bottom(relative(y))
-            .size(size)
-            .ml(-size / 2.0)
-            .mb(-size / 2.0)
-            .flex()
-            .items_center()
-            .justify_center()
-            .rounded_full()
-            .child(
-                div()
-                    .size(px(12.0))
-                    .rounded_full()
-                    .bg(color)
-                    .border_2()
-                    .border_color(theme::text()),
-            )
-            .when_some(hand, |point, (cursor, moves)| {
-                point
-                    .cursor(cursor)
-                    .hover(|s| s.bg(theme::faint(color, 0.35)))
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(move |this, event: &MouseDownEvent, _, _| {
-                            this.grab(&moves(this), event.position);
-                        }),
-                    )
-            })
-    }
-
-    /// What a setting stands for as it is drawn: curves travel like the faders
-    /// they belong to.
-    pub(super) fn drawn(&self, value: &Reading, window: &Window) -> Option<f64> {
-        let held = self.held_at(value.setting);
-        let to = held.or(value.position)?;
-        let (min, max) = value.setting.range();
-        let place = format!("curve-{}", value.setting.name());
-        let to = (to - min) / (max - min);
-        let drawn = self.motors.drive(place, to, held.is_some(), window);
-        Some(value.setting.amount(min + drawn * (max - min)))
-    }
-
     /// `None` when the device does not have the effect as expected.
     fn picture(&self, reading: &EffectReading, window: &Window) -> Option<Picture> {
         let amount = |name: &str| self.drawn(reading.value(name)?, window);
@@ -713,6 +879,7 @@ impl Oxicaster {
             Effect::NoiseGate => Picture::NoiseGate {
                 threshold: amount("noiseGateThreshold")?,
                 range: amount("noiseGateRange")?,
+                hysteresis: amount("noiseGateHysteresis")?,
             },
             Effect::Compressor => Picture::Compressor {
                 threshold: amount("compressorThreshold")?,
@@ -803,10 +970,7 @@ fn before_compressor(compressor: Option<(f64, f64, f64)>, behind: f64) -> f64 {
 }
 
 /// What the view without Advanced does not show, but is heard.
-fn simple_hint(microphone: &MicrophoneReading) -> Option<String> {
-    if microphone.processing.is_off() {
-        return Some(PROCESSING_OFF.into());
-    }
+fn panned(microphone: &MicrophoneReading) -> Option<String> {
     let panning = microphone
         .effect(Effect::Panning)
         .filter(|panning| panning.switch.is_on())?;
@@ -815,78 +979,281 @@ fn simple_hint(microphone: &MicrophoneReading) -> Option<String> {
         .then(|| format!("Panned {}. Change it in Advanced.", pan.text))
 }
 
-/// The words below a picture, lit while the effect acts.
-fn told(id: &'static str, doing: Doing, lit: Rgba) -> Div {
-    let ink = if doing.is_acting {
-        lit
-    } else {
-        theme::text_muted()
-    };
-    div()
-        .flex()
-        .items_center()
-        .gap_2()
-        .text_color(ink)
-        .child(icon("activity", ink).size(px(14.0)))
-        .child(said(id, doing.words))
+/// One picture of an effect, with the values that are set in it.
+struct Stage {
+    title: Option<&'static str>,
+    /// Its part of the width.
+    share: f32,
+    /// In the order of `Picture::handles`.
+    points: &'static [Hand],
+    numbers: &'static [&'static str],
 }
 
-/// The gains a band of the equalizer goes to, in dB.
-const GAIN_RANGE: (f64, f64) = (-12.0, 12.0);
+/// A point, and what a hand moves there.
+struct Hand {
+    label: Option<&'static str>,
+    cursor: CursorStyle,
+    moves: &'static [Move],
+}
 
-/// The marks of a large picture.
-fn scale(picture: &Picture) -> impl Iterator<Item = Div> + use<> {
-    let mark = |words: &'static str| {
-        div()
-            .absolute()
-            .whitespace_nowrap()
-            .text_size(SMALL)
-            .line_height(relative(1.0))
-            .text_color(theme::text_muted())
-            .child(text!(
-                id = SharedString::from(format!("scale-{words}")),
-                words
-            ))
-    };
-    picture.scale().into_iter().flat_map(move |at| match at {
-        Mark::Pitch(place, words) => {
-            vec![mark(words).bottom_0().left(relative(place)).ml(px(4.0))]
-        }
-        // The part right of the place is empty.
-        Mark::Until(place, words) => vec![
-            mark(words)
-                .bottom_0()
-                .right(relative(1.0 - place))
-                .mr(px(4.0)),
+/// A value, and how it follows the hand in a picture of this size.
+type Move = (&'static str, fn(Size<Pixels>) -> Way);
+
+const fn hand(label: &'static str, cursor: CursorStyle, moves: &'static [Move]) -> Hand {
+    Hand {
+        label: Some(label),
+        cursor,
+        moves,
+    }
+}
+
+const UP: CursorStyle = CursorStyle::ResizeUpDown;
+const ASIDE: CursorStyle = CursorStyle::ResizeLeftRight;
+const BOTH: CursorStyle = CursorStyle::ClosedHand;
+
+/// A level in the pictures of the last seconds.
+const LEVEL: fn(Size<Pixels>) -> Way = |area| Way::Level(area.height / -graph::FLOOR as f32);
+/// A level behind a compressor.
+const BEHIND: fn(Size<Pixels>) -> Way =
+    |area| Way::Level(area.height / (graph::LOUDEST - graph::FLOOR) as f32);
+/// The whole range of a ratio is only a few dB in the picture, too little for a
+/// hand: the point moves slower than that.
+const RATIO: fn(Size<Pixels>) -> Way = |area| Way::Up(area.height * -0.6);
+/// The gain of a band: the picture goes further than the band.
+const BAND: fn(Size<Pixels>) -> Way = |area| {
+    const RANGE: f64 = 24.0;
+    Way::Up(area.height * (RANGE / (2.0 * graph::GAINS)) as f32)
+};
+const PITCH: fn(Size<Pixels>) -> Way = |area| Way::Pitch(area.width);
+/// The point of the exciter stands on the ramp, which gets shorter on its way.
+const EDGE: fn(Size<Pixels>) -> Way = |area| Way::Pitch(area.width * (1.0 - graph::RAMP));
+const HARMONICS: fn(Size<Pixels>) -> Way = |area| Way::Up(area.height * graph::HARMONICS);
+const ATTACK: fn(Size<Pixels>) -> Way = |area| Way::Right(area.width * graph::TIMES[0]);
+const RELEASE: fn(Size<Pixels>) -> Way = |area| Way::Right(area.width * graph::TIMES[1]);
+
+static HIGH_PASS: [Stage; 1] = [Stage {
+    title: None,
+    share: 1.0,
+    points: &[hand("Frequency", ASIDE, &[("hpfFrequency", PITCH)])],
+    numbers: &["hpfFrequency", "hpfSlope"],
+}];
+
+static DE_ESSER: [Stage; 3] = [
+    Stage {
+        title: Some("When"),
+        share: 40.0,
+        points: &[hand(
+            "S sounds",
+            BOTH,
+            &[
+                ("deesserFrequency", PITCH),
+                ("deesserThreshold", |area| {
+                    Way::Level(area.height / -SILENCE)
+                }),
+            ],
+        )],
+        numbers: &["deesserThreshold", "deesserFrequency"],
+    },
+    Stage {
+        title: Some("How much"),
+        share: 30.0,
+        points: &[
+            hand("Gain", UP, &[("deesserGain", BEHIND)]),
+            hand("Ratio", UP, &[("deesserRatio", RATIO)]),
         ],
-        Mark::Below(place, words) => {
-            let width = px(40.0);
-            vec![
-                mark(words)
-                    .bottom_0()
-                    .left(relative(place))
-                    .w(width)
-                    .ml(-width / 2.0)
-                    .text_center(),
-            ]
-        }
-        Mark::Region(place, words) => {
-            vec![mark(words).top_0().left(relative(place)).ml(px(4.0))]
-        }
-        Mark::Height(place, words) => {
-            // In the gutter, where nothing is drawn.
-            vec![
-                mark(words)
-                    .left(relative(1.0))
-                    .ml(px(8.0))
-                    .bottom(relative(place))
-                    .mb(px(-6.0)),
-            ]
-        }
-        Mark::Ends(left, right) => vec![
-            mark(left).left_0().bottom(relative(0.5)).mb(px(-6.0)),
-            mark(right).right_0().bottom(relative(0.5)).mb(px(-6.0)),
+        numbers: &["deesserRatio", "deesserGain"],
+    },
+    Stage {
+        title: Some("How fast"),
+        share: 30.0,
+        points: &[
+            hand("Attack", ASIDE, &[("deesserAttack", ATTACK)]),
+            hand("Release", ASIDE, &[("deesserRelease", RELEASE)]),
         ],
+        numbers: &["deesserAttack", "deesserRelease"],
+    },
+];
+
+static NOISE_GATE: [Stage; 3] = [
+    Stage {
+        title: Some("When"),
+        share: 40.0,
+        points: &[
+            hand("Threshold", UP, &[("noiseGateThreshold", LEVEL)]),
+            hand(
+                "Estimate: closes here",
+                UP,
+                &[("noiseGateHysteresis", |area| {
+                    Way::Up(area.height * (graph::HYSTERESIS / graph::FLOOR) as f32)
+                })],
+            ),
+        ],
+        numbers: &["noiseGateThreshold", "noiseGateHysteresis"],
+    },
+    Stage {
+        title: Some("How much"),
+        share: 20.0,
+        points: &[hand(
+            "Range",
+            UP,
+            &[("noiseGateRange", |area| {
+                Way::Level(area.height * graph::PAUSES / 100.0)
+            })],
+        )],
+        numbers: &["noiseGateRange"],
+    },
+    Stage {
+        title: Some("How fast"),
+        share: 40.0,
+        points: &[
+            hand(
+                "Attack",
+                ASIDE,
+                &[("noiseGateAttack", |area| {
+                    Way::Right(area.width * graph::GATE_TIMES[0])
+                })],
+            ),
+            hand(
+                "Hold",
+                ASIDE,
+                &[("noiseGateHold", |area| {
+                    Way::Right(area.width * graph::GATE_TIMES[1])
+                })],
+            ),
+            hand(
+                "Release",
+                ASIDE,
+                &[("noiseGateRelease", |area| {
+                    Way::Right(area.width * graph::GATE_TIMES[2])
+                })],
+            ),
+        ],
+        numbers: &["noiseGateAttack", "noiseGateHold", "noiseGateRelease"],
+    },
+];
+
+static COMPRESSOR: [Stage; 3] = [
+    Stage {
+        title: Some("When"),
+        share: 44.0,
+        points: &[hand("Threshold", UP, &[("compressorThreshold", LEVEL)])],
+        numbers: &["compressorThreshold"],
+    },
+    Stage {
+        title: Some("How much"),
+        share: 28.0,
+        points: &[
+            hand("Gain", UP, &[("compressorGain", BEHIND)]),
+            hand("Ratio", UP, &[("compressorRatio", RATIO)]),
+        ],
+        numbers: &["compressorRatio", "compressorGain"],
+    },
+    Stage {
+        title: Some("How fast"),
+        share: 28.0,
+        points: &[
+            hand("Attack", ASIDE, &[("compressorAttack", ATTACK)]),
+            hand("Release", ASIDE, &[("compressorRelease", RELEASE)]),
+        ],
+        numbers: &["compressorAttack", "compressorRelease"],
+    },
+];
+
+static EQUALIZER: [Stage; 1] = [Stage {
+    title: None,
+    share: 1.0,
+    points: &[
+        hand("Low", BOTH, &[("eqLowShelf", PITCH), ("eqLowGain", BAND)]),
+        hand("Mid", BOTH, &[("eqMidBell", PITCH), ("eqMidGain", BAND)]),
+        hand("High", BOTH, &[("eqHighBell", PITCH), ("eqHighGain", BAND)]),
+    ],
+    numbers: &[
+        "eqLowShelf",
+        "eqLowGain",
+        "eqMidBell",
+        "eqMidGain",
+        "eqHighBell",
+        "eqHighGain",
+    ],
+}];
+
+static EXCITER: [Stage; 1] = [Stage {
+    title: None,
+    share: 1.0,
+    points: &[
+        hand(
+            "Big Bottom",
+            BOTH,
+            &[("aphexBBTune", EDGE), ("aphexBBDrive", HARMONICS)],
+        ),
+        hand(
+            "Aural Exciter",
+            BOTH,
+            &[("aphexAETune", EDGE), ("aphexAEMix", HARMONICS)],
+        ),
+    ],
+    numbers: &["aphexBBTune", "aphexBBDrive", "aphexAETune", "aphexAEMix"],
+}];
+
+static PANNING: [Stage; 1] = [Stage {
+    title: None,
+    share: 1.0,
+    points: &[Hand {
+        label: None,
+        cursor: ASIDE,
+        moves: &[("channelPan", |area| Way::Right(area.width))],
+    }],
+    numbers: &["channelPan"],
+}];
+
+fn stages(effect: Effect) -> &'static [Stage] {
+    match effect {
+        Effect::HighPass => &HIGH_PASS,
+        Effect::DeEsser => &DE_ESSER,
+        Effect::NoiseGate => &NOISE_GATE,
+        Effect::Compressor => &COMPRESSOR,
+        Effect::Equalizer => &EQUALIZER,
+        Effect::Exciter => &EXCITER,
+        Effect::Panning => &PANNING,
+    }
+}
+
+/// What a value is for, by its property.
+fn explanation(name: &str) -> Option<&'static str> {
+    Some(match name {
+        "hpfFrequency" => "Frequency: lower sounds are taken away",
+        "hpfSlope" => "Slope: how steeply the lows fall away",
+        "deesserThreshold" => "Threshold: how loud an S has to be to get softer",
+        "deesserFrequency" => "Frequency: only higher sounds are softened",
+        "deesserRatio" => "Ratio: how much an S is softened",
+        "deesserGain" => "Gain: makes the result louder",
+        "deesserAttack" => "Attack: how fast it gets hold of an S",
+        "deesserRelease" => "Release: how fast it lets go after an S",
+        "noiseGateThreshold" => "Threshold: the gate opens when you are louder",
+        "noiseGateHysteresis" => "Hysteresis: keeps the gate open for quiet endings",
+        "noiseGateRange" => "Range: how much quieter a pause gets",
+        "noiseGateAttack" => "Attack: how fast the gate opens",
+        "noiseGateHold" => "Hold: how long the gate stays open after you stop",
+        "noiseGateRelease" => "Release: how fast the gate closes",
+        "compressorThreshold" => "Threshold: louder sounds are turned down",
+        "compressorRatio" => "Ratio: how strongly loud sounds are turned down",
+        "compressorGain" => "Gain: makes everything louder again",
+        "compressorAttack" => "Attack: how fast loud sounds are turned down",
+        "compressorRelease" => "Release: how fast the loudness comes back",
+        "eqLowShelf" => "Low: lower sounds than this are changed",
+        "eqMidBell" => "Mid: the center of the mids that are changed",
+        "eqHighBell" => "High: the center of the highs that are changed",
+        "eqLowGain" => "Low gain: how much louder or quieter the lows get",
+        "eqMidGain" => "Mid gain: how much louder or quieter the mids get",
+        "eqHighGain" => "High gain: how much louder or quieter the highs get",
+        "aphexBBTune" | "aphexAETune" => "Tune: around which pitch harmonics are added",
+        "aphexBBDrive" => "Drive: how many harmonics the lows get",
+        "aphexAEMix" => "Harmonics: how many harmonics the highs get",
+        "channelPan" => "Pan: where the voice is between left and right",
+        "channelDepth" => "Depth: fuller lows with more harmonics",
+        "channelSparkle" => "Sparkle: more harmonics in the highs",
+        "channelPunch" => "Punch: a more even voice and quieter pauses",
+        _ => return None,
     })
 }
 

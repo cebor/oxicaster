@@ -36,6 +36,18 @@ _Avoid_: treble
 How tight and even the loudness of a voice is.
 _Avoid_: compression
 
+**Exciter**:
+The effect that adds harmonics to a voice: **Big Bottom** and **Aural Exciter** together, behind one switch.
+_Avoid_: Aphex; "Exciter & Big Bottom"
+
+**Big Bottom**:
+The part of the **Exciter** that adds harmonics to the lows.
+_Avoid_: bass boost
+
+**Aural Exciter**:
+The part of the **Exciter** that adds harmonics to the highs.
+_Avoid_: exciter (alone; that is both parts)
+
 **Pad**:
 One of the places for a function that a press starts. The Streamer X has four buttons for them, which show one **Bank** at a time.
 _Avoid_: button, SMART pad (except when quoting RØDE)

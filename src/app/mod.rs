@@ -10,6 +10,7 @@ mod motion;
 mod pads;
 mod parts;
 mod theme;
+mod values;
 mod view;
 
 use std::cell::Cell;
@@ -28,7 +29,7 @@ use gpui::{
 use crate::backup;
 use crate::device::{Access, Source};
 use crate::session::{Dump, Error, Event, Session};
-use crate::settings::{self, Effect, Voice, Write};
+use crate::settings::{self, Effect, Setting, Voice, Write};
 use crate::sound::{self, Feed, Frame};
 use crate::state::{Change, Message, Node, Path, Shift, Value};
 
@@ -202,10 +203,8 @@ pub struct Oxicaster {
     scrolls: Scrolls,
     /// Whether the title bar is pressed, so that a movement moves the window.
     moves_window: bool,
-    /// The size of the large picture of an effect, as drawn last.
-    picture: Rc<Cell<Size<Pixels>>>,
-    /// The same for the picture of the cuts, beside that of reverb or echo.
-    cuts: Rc<Cell<Size<Pixels>>>,
+    /// The sizes of the large pictures side by side, as drawn last.
+    pictures: [Rc<Cell<Size<Pixels>>>; 3],
     /// The font feature for figures of equal width.
     figures: Arc<Vec<(String, u32)>>,
     /// Whether the live displays are turned on.
@@ -223,6 +222,10 @@ pub struct Oxicaster {
     write_failed: Option<String>,
     backup_failed: Option<String>,
     drag: Option<controls::Drag>,
+    /// Whether the last drag moved something.
+    has_moved: bool,
+    /// The value of an effect under the pointer.
+    pointed: Option<Setting>,
     /// What was asked for, while the app asks whether to go on.
     asking: Option<controls::Asked>,
     /// Resets effects step by step. The controls wait for it.
@@ -235,6 +238,9 @@ pub struct Oxicaster {
     name_focus: FocusHandle,
     /// Those of the numbers that can be typed: a MIDI pad has four.
     number_focus: [FocusHandle; 4],
+    /// Those of the values of the shown effect, and of the choice of its slope.
+    effect_focus: [FocusHandle; 6],
+    slope_focus: FocusHandle,
     expanded: HashSet<Path>,
     selected: Path,
     /// The window itself: holds the focus when no control does, so that keys work.
@@ -284,8 +290,7 @@ impl Oxicaster {
                 latest: ScrollHandle::new(),
             },
             moves_window: false,
-            picture: Rc::default(),
-            cuts: Rc::default(),
+            pictures: std::array::from_fn(|_| Rc::default()),
             figures: Arc::new(vec![("tnum".into(), 1)]),
             wants_live: true,
             listening: None,
@@ -299,6 +304,8 @@ impl Oxicaster {
             write_failed: None,
             backup_failed: None,
             drag: None,
+            has_moved: false,
+            pointed: None,
             asking: None,
             resetting: None,
             clearing: None,
@@ -306,6 +313,8 @@ impl Oxicaster {
             typing: None,
             name_focus,
             number_focus,
+            effect_focus: std::array::from_fn(|_| cx.focus_handle().tab_stop(true)),
+            slope_focus: cx.focus_handle(),
             expanded: HashSet::from([Path::new()]),
             selected: Path::new(),
             focus,

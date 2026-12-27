@@ -6,23 +6,21 @@ use std::cell::Cell;
 use std::rc::Rc;
 
 use gpui::{
-    AnyElement, Context, CursorStyle, Div, FocusHandle, FontWeight, MouseButton, MouseDownEvent,
-    Pixels, Rgba, Role, SharedString, Size, Stateful, Window, div, prelude::*, px, relative, text,
+    AnyElement, Context, CursorStyle, Div, FontWeight, Pixels, Rgba, Role, SharedString, Size,
+    Stateful, Window, div, prelude::*, px, relative, text,
 };
 
 use super::super::controls::Way;
 use super::super::graph::{self, Picture};
 use super::super::mixer::Sizes;
-use super::super::parts::{BODY, LARGE, SMALL, TITLE, any, icon, said, toggled};
+use super::super::parts::{SMALL, TITLE, any, icon, said, toggled};
+use super::super::values::{Notes, handles, large, numbers};
 use super::super::{Oxicaster, theme};
 use super::{locked, note, radio_group, stand_in};
-use crate::settings::{Control, Function, PadReading, Reading, Setting, Slot, Voice, VoiceReading};
+use crate::settings::{Control, Function, PadReading, Reading, Slot, Voice, VoiceReading};
 use crate::sound;
 
 const ESTIMATE: &str = "Estimate: the device does not tell the exact curve.";
-
-/// What a hand moves at a point.
-type Moves = Vec<(Setting, Way)>;
 
 /// What a pad does, small.
 pub enum Face {
@@ -281,7 +279,7 @@ impl Oxicaster {
                 body.child(
                     column()
                         .child(self.lights(intensity, color, window, cx))
-                        .child(numbers([self.number(intensity, None, window, cx)])),
+                        .child(numbers([self.number(intensity, None, false, window, cx)])),
                 )
             }
             Voice::Robot => {
@@ -307,12 +305,13 @@ impl Oxicaster {
         let picture = voice_picture(reading, |value| self.drawn(value, window));
         let up = CursorStyle::ResizeUpDown;
         let setting = level.setting;
-        let moves = move |this: &Self| vec![(setting, Way::Up(this.picture.get().height * 0.9))];
+        let moves =
+            move |this: &Self| vec![(setting, Way::Up(this.pictures[0].get().height * 0.9))];
         let points = handles(picture)
             .first()
-            .map(|at| self.handle(&[level], *at, color, up, moves, cx));
-        let numbers = numbers([self.number(level, None, window, cx)]);
-        Some(self.pictured(picture, color, &self.picture, points, numbers, window))
+            .map(|at| self.handle(&[level], *at, None, color, (up, moves), cx));
+        let numbers = numbers([self.number(level, None, false, window, cx)]);
+        Some(self.pictured(picture, color, &self.pictures[0], points, numbers, window))
     }
 
     fn echo(
@@ -333,15 +332,15 @@ impl Oxicaster {
             points.push(self.handle(
                 &[delay, level],
                 first,
+                None,
                 color,
-                CursorStyle::ClosedHand,
-                move |this| {
-                    let area = this.picture.get();
+                (CursorStyle::ClosedHand, move |this| {
+                    let area = this.pictures[0].get();
                     vec![
                         (settings.0, Way::Right(area.width * 0.24)),
                         (settings.1, Way::Up(area.height * 0.9)),
                     ]
-                },
+                }),
                 cx,
             ));
             // It is as high as the first at most. A quiet one would jump.
@@ -349,15 +348,17 @@ impl Oxicaster {
             points.push(self.handle(
                 &[decay],
                 second,
+                None,
                 color,
-                CursorStyle::ResizeUpDown,
-                move |this| vec![(settings.2, Way::Up(this.picture.get().height * reach))],
+                (CursorStyle::ResizeUpDown, move |this| {
+                    vec![(settings.2, Way::Up(this.pictures[0].get().height * reach))]
+                }),
                 cx,
             ));
         }
         let numbers =
-            numbers([level, delay, decay].map(|value| self.number(value, None, window, cx)));
-        Some(self.pictured(picture, color, &self.picture, points, numbers, window))
+            numbers([level, delay, decay].map(|value| self.number(value, None, false, window, cx)));
+        Some(self.pictured(picture, color, &self.pictures[0], points, numbers, window))
     }
 
     /// What reverb and echo let through.
@@ -380,13 +381,15 @@ impl Oxicaster {
             .map(|(at, (value, (from, to)))| {
                 let setting = value.setting;
                 let way = sound::place(to) - sound::place(from);
-                let moves =
-                    move |this: &Self| vec![(setting, Way::Right(this.cuts.get().width * way))];
-                self.handle(&[value], at, color, CursorStyle::ResizeLeftRight, moves, cx)
+                let moves = move |this: &Self| {
+                    vec![(setting, Way::Right(this.pictures[1].get().width * way))]
+                };
+                let hand = (CursorStyle::ResizeLeftRight, moves);
+                self.handle(&[value], at, None, color, hand, cx)
             })
             .collect();
-        let numbers = numbers([low, high].map(|value| self.number(value, None, window, cx)));
-        self.pictured(picture, color, &self.cuts, points, numbers, window)
+        let numbers = numbers([low, high].map(|value| self.number(value, None, false, window, cx)));
+        self.pictured(picture, color, &self.pictures[1], points, numbers, window)
     }
 
     fn pitch_shift(
@@ -417,17 +420,20 @@ impl Oxicaster {
                     .font_weight(FontWeight::SEMIBOLD)
                     .child(text!(self.words(value)));
                 let moves = move |this: &Self| {
-                    vec![(setting, Way::Right(this.picture.get().width * graph::PITCH))]
+                    vec![(
+                        setting,
+                        Way::Right(this.pictures[0].get().width * graph::PITCH),
+                    )]
                 };
                 let cursor = CursorStyle::ResizeLeftRight;
                 [
                     words,
-                    self.handle(&[value], (x, y), color, cursor, moves, cx),
+                    self.handle(&[value], (x, y), None, color, (cursor, moves), cx),
                 ]
             })
             .collect();
-        let numbers = numbers([self.number(value, None, window, cx)]);
-        Some(self.pictured(picture, color, &self.picture, points, numbers, window))
+        let numbers = numbers([self.number(value, None, false, window, cx)]);
+        Some(self.pictured(picture, color, &self.pictures[0], points, numbers, window))
     }
 
     /// The intensity as lights, as many as there are steps.
@@ -519,7 +525,7 @@ impl Oxicaster {
             .map(|(at, value)| {
                 let setting = value.setting;
                 let moves = move |this: &Self| {
-                    let area = this.picture.get();
+                    let area = this.pictures[0].get();
                     vec![(
                         setting,
                         if is_fade {
@@ -534,13 +540,13 @@ impl Oxicaster {
                 } else {
                     CursorStyle::ResizeUpDown
                 };
-                self.handle(&[value], at, color, cursor, moves, cx)
+                self.handle(&[value], at, None, color, (cursor, moves), cx)
             })
             .collect();
         let numbers = numbers(
             values
                 .iter()
-                .map(|value| self.number(value, None, window, cx)),
+                .map(|value| self.number(value, None, false, window, cx)),
         )
         .children(
             exclude
@@ -560,7 +566,7 @@ impl Oxicaster {
                     body.child(self.pictured(
                         picture,
                         color,
-                        &self.picture,
+                        &self.pictures[0],
                         points,
                         numbers,
                         window,
@@ -640,10 +646,9 @@ impl Oxicaster {
                             .child(named("Send", self.segments(send, cx))),
                     )
                     .child(numbers(
-                        values
-                            .iter()
-                            .zip(&self.number_focus)
-                            .map(|(value, focus)| self.number(value, Some(focus), window, cx)),
+                        values.iter().zip(&self.number_focus).map(|(value, focus)| {
+                            self.number(value, Some(focus), false, window, cx)
+                        }),
                     ))
                 })
                 .children(words.map(|(id, words)| {
@@ -670,112 +675,16 @@ impl Oxicaster {
         let height = Sizes::new(window).pads;
         let points = points.into_iter().collect();
         column()
-            .child(self.large(picture, color, None, height, measured.clone(), points))
+            .child(large(
+                picture,
+                color,
+                None,
+                height,
+                measured,
+                Notes::default(),
+                points,
+            ))
             .child(numbers)
-    }
-
-    /// A point that moves these values. It is named after the first.
-    fn handle(
-        &self,
-        values: &[&Reading],
-        at: (f32, f32),
-        color: Rgba,
-        cursor: CursorStyle,
-        moves: impl Fn(&Self) -> Moves + 'static,
-        cx: &mut Context<Self>,
-    ) -> Stateful<Div> {
-        let is_usable = values
-            .iter()
-            .all(|value| matches!(self.usable(value), Some(Control::Slider { .. })));
-        let words: Vec<_> = values
-            .iter()
-            .map(|value| format!("{} {}", value.title, value.text))
-            .collect();
-        let hand = is_usable.then_some((cursor, moves));
-        self.point(values[0].setting, words.join(", "), at, color, hand, cx)
-    }
-
-    /// A value in figures: moved up and down like a fader, or with the arrow keys.
-    /// One with a `focus` of its own can be typed too.
-    fn number(
-        &self,
-        reading: &Reading,
-        focus: Option<&FocusHandle>,
-        window: &Window,
-        cx: &mut Context<Self>,
-    ) -> Stateful<Div> {
-        let setting = reading.setting;
-        let is_usable = matches!(self.usable(reading), Some(Control::Slider { .. }));
-        let typed = self
-            .typing
-            .as_ref()
-            .filter(|typing| typing.setting == setting)
-            .map(|typing| typing.text.clone());
-        let has_caret = is_usable && focus.is_some_and(|focus| focus.is_focused(window));
-        let is_missing = reading.position.is_none();
-        let body = self
-            .slider(reading, cx)
-            .flex_1()
-            .min_w(px(72.0))
-            .h(px(46.0))
-            .px_3()
-            .flex()
-            .flex_col()
-            .justify_center()
-            .rounded_md()
-            .border_1()
-            .border_color(gpui::transparent_black())
-            .bg(theme::raised())
-            .child(
-                div()
-                    .text_size(SMALL)
-                    .line_height(relative(1.2))
-                    .text_color(theme::text_muted())
-                    .child(reading.label),
-            )
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .h(px(22.0))
-                    .child(
-                        said(
-                            format!("{}-text", setting.id()),
-                            typed.unwrap_or_else(|| self.words(reading)),
-                        )
-                        .map(|value| {
-                            if is_missing {
-                                value.text_size(BODY)
-                            } else {
-                                value.text_size(LARGE).font_weight(FontWeight::SEMIBOLD)
-                            }
-                        })
-                        .when(!is_usable, |s| s.text_color(theme::text_muted())),
-                    )
-                    .when(has_caret, |value| {
-                        value.child(div().w(px(1.0)).h(px(18.0)).bg(theme::text()))
-                    }),
-            );
-        if !is_usable {
-            return body;
-        }
-        body.cursor_ns_resize()
-            .hover(|s| s.bg(theme::raised_hover()))
-            .active(|s| s.bg(theme::raised_pressed()))
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(move |this, event: &MouseDownEvent, _, cx| {
-                    this.finish_typing(cx);
-                    this.grab(&[(setting, Way::Up(px(200.0)))], event.position);
-                }),
-            )
-            .when_some(focus, |body, focus| {
-                body.track_focus(focus)
-                    .cursor_text()
-                    .on_key_down(cx.listener(move |this, event, _, cx| {
-                        this.type_number(setting, event, cx);
-                    }))
-            })
     }
 
     /// A few choices side by side over the whole width, each with a face: `face`
@@ -855,24 +764,11 @@ fn column() -> Div {
     div().flex().flex_col().flex_1().min_w_0().gap_2()
 }
 
-fn numbers(numbers: impl IntoIterator<Item = Stateful<Div>>) -> Div {
-    div()
-        .flex()
-        .flex_none()
-        .items_center()
-        .gap_2()
-        .children(numbers)
-}
-
 fn caption(words: &'static str) -> Stateful<Div> {
     said("caption", words)
         .flex_none()
         .text_size(SMALL)
         .text_color(theme::text_muted())
-}
-
-fn handles(picture: Option<Picture>) -> Vec<(f32, f32)> {
-    picture.map_or(Vec::new(), |picture| picture.handles())
 }
 
 /// The outline of a room.

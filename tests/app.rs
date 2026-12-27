@@ -335,6 +335,8 @@ fn the_live_displays_follow_the_sound() {
     app.tap("#live");
     app.shows("off");
     app.hides("id=doing");
+    app.tap("#effect-noise-gate");
+    app.shows("Turn on Live to see your voice");
     app.tap("#live");
     app.shows("-6 dB");
     drop(link);
@@ -643,4 +645,64 @@ fn nothing_but_the_handshake_is_sent_whatever_is_pressed() {
     assert_eq!(String::from_utf8_lossy(&reply.stdout).trim(), "ok");
     let _ = app.host.wait();
     assert_eq!(link.received_after_handshake(), b"");
+}
+
+#[test]
+fn a_value_is_explained_under_the_pointer_and_for_the_keyboard() {
+    let (app, mut link, _scratch) = real_tree();
+    app.tap("#effect-noise-gate");
+    app.shows("Turns pauses down by 16 dB");
+    app.ctl(&["hover", "#microphone-noiseGateHold"]);
+    app.shows("Hold: how long the gate stays open after you stop");
+    app.ctl(&["move", "10", "10"]);
+    app.shows("Turns pauses down by 16 dB");
+    app.tap("#microphone-noiseGateThreshold");
+    app.shows("Threshold: the gate opens when you are louder");
+    // The pointer is still there, but the keyboard is in use.
+    app.ctl(&["key", "tab"]);
+    app.shows("Hysteresis: keeps the gate open for quiet endings");
+    app.ctl(&["move", "10", "10"]);
+    link.send(&property_changed(&[28], "noiseGateRange", V::Double(0.0)));
+    app.shows("Range is 0 dB: pauses stay as they are");
+    link.send(&property_changed(&[28], "noiseGateOn", V::Bool(false)));
+    app.shows("Noise gate is off: it changes nothing");
+
+    app.tap("#effect-high-pass-filter");
+    app.ctl(&["hover", "#microphone-hpfSlope-3"]);
+    app.shows("Slope: how steeply the lows fall away");
+}
+
+#[test]
+fn no_effect_needs_scrolling() {
+    let (app, mut link, _scratch) = real_tree();
+    let fits = |what: &str| {
+        for (width, height) in [("984", "624"), ("1304", "824")] {
+            app.ctl(&["resize", width, height]);
+            app.ctl(&["wait-idle"]);
+            let tree = app.tree();
+            let line = tree.lines().find(|l| l.contains(" id=mixer ")).unwrap();
+            let words: Vec<_> = line.split_whitespace().collect();
+            let after = |word| &words[words.iter().position(|w| *w == word).unwrap() + 1..];
+            let box_height: f32 = after("box")[3].parse().unwrap();
+            let content = after("content")[0].split_once('x').unwrap().1;
+            let content: f32 = content.parse().unwrap();
+            assert!(content <= box_height, "{what} at {width}x{height}: {line}");
+        }
+    };
+    for effect in [
+        "high-pass-filter",
+        "de-esser",
+        "noise-gate",
+        "compressor",
+        "equalizer",
+        "exciter",
+        "panning",
+    ] {
+        app.tap(&format!("#effect-{effect}"));
+        fits(effect);
+    }
+    let advanced = property_changed(&[28], "channelAdvancedProcessing", V::Bool(false));
+    link.send(&advanced);
+    app.shows("Fuller lows");
+    fits("Advanced off");
 }
