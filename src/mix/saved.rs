@@ -6,10 +6,11 @@ use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 
-use super::{Level, Place, replace};
+use super::{Place, VirtualSource, first_sources, replace};
 use crate::backup;
 
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Saved {
     pub is_on: bool,
     /// Whether System was made the default output since it was turned on. Another
@@ -18,7 +19,7 @@ pub struct Saved {
     /// The default output the user had chosen before that, by name. `None` when
     /// there was no choice.
     pub before: Option<String>,
-    pub system: Level,
+    pub sources: Vec<VirtualSource>,
 }
 
 impl Default for Saved {
@@ -27,11 +28,7 @@ impl Default for Saved {
             is_on: false,
             is_claimed: false,
             before: None,
-            // As loud as without oxicaster.
-            system: Level {
-                position: 1.0,
-                is_muted: false,
-            },
+            sources: first_sources(),
         }
     }
 }

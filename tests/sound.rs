@@ -203,7 +203,8 @@ fn the_fader_of_system_follows_the_hand() {
     app.tap("#system-level");
     app.reads("system-level", "100 %");
     drag(app, "#system-level", -60.0, "4", "100");
-    wait_until(|| !app.tree().contains("text=\"100 %\""));
+    wait_until(|| level_of(app) < 100);
+    app.reads("game-level", "100 %");
     let [x, y, w, h] = place(app, "#system-level");
     let (x, y) = ((x + w / 2.0).to_string(), y + h / 2.0);
     let before = level_of(app);
@@ -221,6 +222,84 @@ fn level_of(app: &App) -> u32 {
     let line = tree.lines().find(|l| l.contains("id=system-level-text "));
     let (_, words) = line.unwrap().split_once("text=\"").unwrap();
     words.split(' ').next().unwrap().parse().unwrap()
+}
+
+#[test]
+fn each_virtual_source_has_its_own_fader_and_mute() {
+    let studio = Studio::new();
+    let app = &studio.app;
+    studio.turn_on();
+    // Only what can be used is shown to other programs.
+    assert_eq!(
+        studio.pipewire.shown_outputs(),
+        ["Chat", "Game", "Music", "System", "speakers", "streamer"]
+    );
+    let _program = studio.pipewire.play_tone("oxicaster.game");
+    app.shows("-6 dB");
+    for _ in 0..10 {
+        press(app, "#game-level", "down");
+        press(app, "#chat-level", "down");
+        press(app, "#chat-level", "down");
+    }
+    app.reads("game-level", "90 %");
+    app.reads("chat-level", "80 %");
+    app.reads("music-level", "100 %");
+    app.reads("system-level", "100 %");
+    app.shows("-9 dB");
+    app.tap("#chat-mute");
+    app.shows("Chat is muted here. A recording of it still has its sound.");
+    app.reads("game-mute", "Not muted");
+    a_moment();
+    app.shows("-9 dB");
+    app.tap("#game-mute");
+    app.shows("Muted here: Game, Chat. Recordings of them still have their sound.");
+    app.shows("silent");
+
+    let is_as_before = || {
+        app.reads("game-level", "90 %");
+        app.reads("chat-level", "80 %");
+        app.reads("system-level", "100 %");
+        app.reads("game-mute", "Muted");
+        app.reads("music-mute", "Not muted");
+    };
+    studio.turn_off();
+    studio.turn_on();
+    is_as_before();
+    app.tap("#music-mute");
+    app.reads("music-mute", "Muted");
+    app.tap("#music-mute");
+    app.reads("music-mute", "Not muted");
+    a_moment();
+    studio.kill_service();
+    app.reads("virtual-sources", "Off");
+    studio.turn_on();
+    is_as_before();
+}
+
+#[test]
+fn a_recording_has_one_virtual_source_whatever_its_fader_says() {
+    let studio = Studio::new();
+    let app = &studio.app;
+    studio.turn_on();
+    let _program = studio.pipewire.play_tone("oxicaster.music");
+    app.shows("-6 dB");
+    let music = studio.pipewire.record_output("oxicaster.music");
+    let game = studio.pipewire.record_output("oxicaster.game");
+    a_moment();
+    for _ in 0..10 {
+        press(app, "#music-level", "down");
+    }
+    app.shows("-9 dB");
+    app.tap("#music-mute");
+    app.shows("silent");
+    a_moment();
+    let peaks = music.peaks();
+    assert!(peaks.len() > 20, "{peaks:?}");
+    assert!(
+        peaks[2..].iter().all(|peak| (0.49..0.51).contains(peak)),
+        "{peaks:?}"
+    );
+    assert!(game.peaks().iter().all(|peak| *peak == 0.0));
 }
 
 #[test]

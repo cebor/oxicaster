@@ -180,9 +180,9 @@ and labeled as an estimate. No sound is saved or sent anywhere.
 
 ### 2.5 Virtual sources and the monitor (planned)
 
-Built so far: the switch, System with its fader and mute, and the service. The rest is
-planned. Everything here happens on the computer, in PipeWire: nothing new is written to
-the device.
+Built so far: the switch, Game, Chat, Music and System with their faders and mute, the
+recording of each one, and the service. The rest is planned. Everything here happens on
+the computer, in PipeWire: nothing new is written to the device.
 
 **Virtual sources**
 

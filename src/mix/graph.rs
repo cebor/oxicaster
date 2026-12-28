@@ -1,5 +1,5 @@
-//! The connection of the service to PipeWire: what is there, the virtual device,
-//! its wires to the Streamer X, and the default output. PipeWire does the mixing;
+//! The connection of the service to PipeWire: what is there, the virtual devices,
+//! their wires to the Streamer X, and the default output. PipeWire does the mixing;
 //! no sound passes through here.
 //!
 //! All that is made here belongs to this connection and is gone with it.
@@ -30,17 +30,22 @@ use pipewire::spa::utils::dict::DictRef;
 use pipewire::spa::utils::result::AsyncSeq;
 use pipewire::types::ObjectType;
 
-use super::{Level, Place};
-
-/// The name of the virtual device for the system. Settings of the desktop refer
-/// to it, so it never changes.
-const SYSTEM: &str = "oxicaster.system";
+use super::{Level, Place, SYSTEM, VirtualSource};
 
 /// The output the user chose, and the one in use now.
 const CHOSEN: &str = "default.configured.audio.sink";
 const USED: &str = "default.audio.sink";
 
 const CORE: u32 = 0;
+
+/// Left and right.
+const SIDES: usize = 2;
+
+/// The name of the device programs play into. Settings of the desktop and of
+/// programs refer to it, so it never changes.
+fn device_name(key: &str) -> String {
+    format!("oxicaster.{key}")
+}
 
 /// What PipeWire tells. It is kept until the loop has turned, so that nothing
 /// changes while something is being told.
@@ -53,8 +58,9 @@ enum Event {
         key: String,
         name: Option<String>,
     },
-    /// The volume of the virtual device: the loudest side, and mute.
-    Volume(Option<f32>, Option<bool>),
+    /// The volume of the virtual device at this position: the loudest side, and
+    /// mute.
+    Volume(usize, Option<f32>, Option<bool>),
     /// Everything that was asked for before this has been told.
     Done(AsyncSeq),
     Ended(String),
@@ -84,6 +90,17 @@ struct Port {
     place: u32,
 }
 
+/// The two devices of a Virtual source. Programs play into the first one, and
+/// others record from it before its volume counts. The second one is not shown to
+/// anybody and passes the sound on, as loud as the first one is set.
+struct Pair {
+    source: VirtualSource,
+    // Ends before what it listens to.
+    _volume: NodeListener,
+    shown: Node,
+    fader: Node,
+}
+
 pub struct Graph {
     // The listeners end before what they listen to, and all of it before the loop.
     _heard: (RegistryListener, CoreListener),
@@ -92,14 +109,14 @@ pub struct Graph {
     /// What says that the values of `defaults` are known. `None` once it came.
     asked: Option<AsyncSeq>,
     devices: HashMap<u32, (DeviceListener, Device)>,
-    _volume: NodeListener,
-    system: Node,
+    pairs: Vec<Pair>,
+    /// Whether all wires are there.
+    arrives: bool,
     streamers: HashSet<u32>,
     nodes: BTreeMap<u32, Seen>,
     ports: BTreeMap<u32, Port>,
     chosen: Option<String>,
     used: Option<String>,
-    level: Level,
     events: Events,
     _registry: RegistryRc,
     core: CoreRc,
@@ -107,8 +124,8 @@ pub struct Graph {
 }
 
 impl Graph {
-    /// Connects, and makes the virtual device with this level.
-    pub fn open(place: &Place, level: Level) -> Result<Self, String> {
+    /// Connects, and makes the devices of these Virtual sources.
+    pub fn open(place: &Place, sources: &[VirtualSource]) -> Result<Self, String> {
         let broken = |e: pipewire::Error| format!("PipeWire: {e}");
         pipewire::init();
         let main = MainLoopRc::new(None).map_err(broken)?;
@@ -153,51 +170,30 @@ impl Graph {
             .global_remove(move |id| gone.borrow_mut().push_back(Event::Gone(id)))
             .register();
 
-        let made = core.create_object(
-            "adapter",
-            &properties! {
-                *keys::FACTORY_NAME => "support.null-audio-sink",
-                *keys::NODE_NAME => SYSTEM,
-                *keys::NODE_DESCRIPTION => "System",
-                *keys::MEDIA_CLASS => "Audio/Sink",
-                "audio.position" => "FL,FR",
-                // What is wired on is as loud as the device is set.
-                "monitor.channel-volumes" => "true",
-            },
-        );
-        let system: Node = made.map_err(broken)?;
-        let volume = events.clone();
-        let volume_listener = system
-            .add_listener_local()
-            .param(move |_, _, _, _, pod| {
-                if let Some((level, is_muted)) = pod.and_then(read_volume) {
-                    let event = Event::Volume(level, is_muted);
-                    volume.borrow_mut().push_back(event);
-                }
-            })
-            .register();
-        let graph = Self {
+        let pairs = sources
+            .iter()
+            .enumerate()
+            .map(|(at, source)| make(&core, at, source, &events))
+            .collect::<Result<_, _>>()
+            .map_err(broken)?;
+        Ok(Self {
             _heard: (registry_listener, core_listener),
             links: HashMap::new(),
             defaults: None,
             asked: None,
             devices: HashMap::new(),
-            _volume: volume_listener,
-            system,
+            pairs,
+            arrives: false,
             streamers: HashSet::new(),
             nodes: BTreeMap::new(),
             ports: BTreeMap::new(),
             chosen: None,
             used: None,
-            level,
             events,
             _registry: registry,
             core,
             main,
-        };
-        graph.send_level();
-        graph.system.subscribe_params(&[ParamType::Props]);
-        Ok(graph)
+        })
     }
 
     /// Lets PipeWire tell what is new, for at most this long, and wires what can
@@ -251,18 +247,22 @@ impl Graph {
                 USED => self.used = name,
                 _ => {}
             },
-            Event::Volume(volume, is_muted) => {
+            Event::Volume(at, volume, is_muted) => {
+                let pair = &mut self.pairs[at];
+                let level = &mut pair.source.level;
                 if let Some(volume) = volume {
-                    self.level.position = f64::from(volume).cbrt();
+                    level.position = f64::from(volume).cbrt();
                 }
                 if let Some(is_muted) = is_muted {
-                    self.level.is_muted = is_muted;
+                    level.is_muted = is_muted;
                 }
-                if self.level.position > 1.0 {
+                if level.position > 1.0 {
                     // Nothing is amplified, whatever the desktop allows.
-                    self.level.position = 1.0;
-                    self.send_level();
+                    level.position = 1.0;
+                    send_level(&pair.shown, *level);
                 }
+                // Only here, so that both go through the same levels in the same order.
+                send_level(&pair.fader, *level);
             }
             Event::Ended(why) => return Err(format!("PipeWire is gone: {why}")),
         }
@@ -281,27 +281,28 @@ impl Graph {
         ports.into_iter().map(|(_, id)| id).collect()
     }
 
-    /// Wires the virtual device to the Streamer X, also when that is back.
+    /// Wires the virtual devices to the Streamer X, also when that is back.
     fn wire(&mut self) {
         let find = |is_it: &dyn Fn(&Seen) -> bool| {
             let found = self.nodes.iter().find(|(_, node)| is_it(node));
             found.map(|(id, _)| *id)
         };
-        let system = find(&|node| node.name == SYSTEM);
         let streamer = find(&|node| {
             let device = node.device;
             node.is_output && device.is_some_and(|device| self.streamers.contains(&device))
         });
-        let wanted: Vec<_> = match (system, streamer) {
-            (Some(system), Some(streamer)) => self
-                .ports(system, true)
-                .into_iter()
-                .zip(self.ports(streamer, false))
-                // Left and right.
-                .take(2)
-                .collect(),
-            _ => Vec::new(),
-        };
+        let mut wanted = Vec::new();
+        for pair in &self.pairs {
+            let name = device_name(&pair.source.key);
+            let shown = find(&|node| node.name == name);
+            let fader = find(&|node| node.name.strip_suffix(FADER) == Some(&name));
+            for (from, to) in [(shown, fader), (fader, streamer)] {
+                if let (Some(from), Some(to)) = (from, to) {
+                    let from = self.ports(from, true);
+                    wanted.extend(from.into_iter().zip(self.ports(to, false)).take(SIDES));
+                }
+            }
+        }
         self.links.retain(|wire, _| wanted.contains(wire));
         for (from, to) in wanted {
             if self.links.contains_key(&(from, to)) {
@@ -318,43 +319,24 @@ impl Graph {
                 self.links.insert((from, to), link);
             }
         }
+        // To the fader and from there, for each side.
+        self.arrives = self.links.len() == self.pairs.len() * 2 * SIDES;
     }
 
     /// Whether the sound reaches the Streamer X.
     pub fn arrives(&self) -> bool {
-        self.links.len() == 2
+        self.arrives
     }
 
-    pub fn level(&self) -> Level {
-        self.level
+    pub fn sources(&self) -> impl Iterator<Item = &VirtualSource> {
+        self.pairs.iter().map(|pair| &pair.source)
     }
 
-    /// Sets the volume of the virtual device. PipeWire tells the new one.
-    pub fn set_level(&mut self, level: Level) {
-        self.level = level;
-        self.send_level();
-    }
-
-    fn send_level(&self) {
-        // The scale of the volume controls of the desktops.
-        let volume = self.level.position.clamp(0.0, 1.0).powi(3) as f32;
-        let properties = vec![
-            Property::new(
-                spa::SPA_PROP_channelVolumes,
-                Value::ValueArray(ValueArray::Float(vec![volume; 2])),
-            ),
-            Property::new(spa::SPA_PROP_mute, Value::Bool(self.level.is_muted)),
-        ];
-        let object = Value::Object(Object {
-            type_: spa::SPA_TYPE_OBJECT_Props,
-            id: spa::SPA_PARAM_Props,
-            properties,
-        });
-        let Ok((written, _)) = PodSerializer::serialize(Cursor::new(Vec::new()), &object) else {
-            return;
-        };
-        if let Some(pod) = Pod::from_bytes(&written.into_inner()) {
-            self.system.set_param(ParamType::Props, 0, pod);
+    /// Changes the level of a Virtual source. PipeWire tells the new one.
+    pub fn change_level(&mut self, key: &str, change: impl FnOnce(&mut Level)) {
+        if let Some(pair) = self.pairs.iter_mut().find(|pair| pair.source.key == key) {
+            change(&mut pair.source.level);
+            send_level(&pair.shown, pair.source.level);
         }
     }
 
@@ -370,17 +352,17 @@ impl Graph {
 
     /// Whether System is the chosen default output.
     pub fn is_chosen(&self) -> bool {
-        self.chosen() == Some(SYSTEM)
+        self.chosen.as_ref() == Some(&device_name(SYSTEM))
     }
 
     /// Whether System is the default output in use.
     pub fn is_used(&self) -> bool {
-        self.used.as_deref() == Some(SYSTEM)
+        self.used.as_ref() == Some(&device_name(SYSTEM))
     }
 
     /// Makes System the default output.
     pub fn choose_system(&mut self) {
-        self.choose(Some(SYSTEM.into()));
+        self.choose(Some(device_name(SYSTEM)));
     }
 
     /// Chooses a default output by name, or none.
@@ -393,6 +375,89 @@ impl Graph {
             defaults.set_property(CORE, CHOSEN, kind, value.as_deref());
             self.chosen = name;
         }
+    }
+}
+
+/// What the name of the second device of a Virtual source ends with.
+const FADER: &str = ".fader";
+
+/// Makes the devices of a Virtual source, at its level.
+fn make(
+    core: &CoreRc,
+    at: usize,
+    source: &VirtualSource,
+    events: &Events,
+) -> Result<Pair, pipewire::Error> {
+    let name = device_name(&source.key);
+    let shown: Node = core.create_object(
+        "adapter",
+        &properties! {
+            *keys::FACTORY_NAME => "support.null-audio-sink",
+            *keys::NODE_NAME => name.as_str(),
+            *keys::NODE_DESCRIPTION => source.name.as_str(),
+            *keys::MEDIA_CLASS => "Audio/Sink",
+            "audio.position" => "FL,FR",
+            // Recordings are before the volume and mute.
+            "monitor.channel-volumes" => "false",
+        },
+    )?;
+    let fader: Node = core.create_object(
+        "adapter",
+        &properties! {
+            *keys::FACTORY_NAME => "support.null-audio-sink",
+            *keys::NODE_NAME => format!("{name}{FADER}"),
+            // PipeWire would make it a normal output. With a class that nobody
+            // knows, the session manager and the desktops leave it alone, so its
+            // ports have to be asked for here.
+            *keys::MEDIA_CLASS => "oxicaster/Fader",
+            "adapter.auto-port-config" => "{ mode = dsp, monitor = true, position = preserve }",
+            "audio.channels" => SIDES.to_string(),
+            "audio.position" => "FL,FR",
+            "monitor.channel-volumes" => "true",
+        },
+    )?;
+    let volume = events.clone();
+    let listener = shown
+        .add_listener_local()
+        .param(move |_, _, _, _, pod| {
+            if let Some((level, is_muted)) = pod.and_then(read_volume) {
+                let event = Event::Volume(at, level, is_muted);
+                volume.borrow_mut().push_back(event);
+            }
+        })
+        .register();
+    send_level(&fader, source.level);
+    send_level(&shown, source.level);
+    shown.subscribe_params(&[ParamType::Props]);
+    Ok(Pair {
+        source: source.clone(),
+        _volume: listener,
+        shown,
+        fader,
+    })
+}
+
+/// Sets the volume and mute of a device.
+fn send_level(node: &Node, level: Level) {
+    // The scale of the volume controls of the desktops.
+    let volume = level.position.clamp(0.0, 1.0).powi(3) as f32;
+    let properties = vec![
+        Property::new(
+            spa::SPA_PROP_channelVolumes,
+            Value::ValueArray(ValueArray::Float(vec![volume; SIDES])),
+        ),
+        Property::new(spa::SPA_PROP_mute, Value::Bool(level.is_muted)),
+    ];
+    let object = Value::Object(Object {
+        type_: spa::SPA_TYPE_OBJECT_Props,
+        id: spa::SPA_PARAM_Props,
+        properties,
+    });
+    let Ok((written, _)) = PodSerializer::serialize(Cursor::new(Vec::new()), &object) else {
+        return;
+    };
+    if let Some(pod) = Pod::from_bytes(&written.into_inner()) {
+        node.set_param(ParamType::Props, 0, pod);
     }
 }
 

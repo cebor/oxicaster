@@ -28,7 +28,10 @@ pub const MIX: &str = "mix";
 
 /// Changes whenever an app and a service with different ones would not
 /// understand each other.
-const VERSION: u32 = 1;
+const VERSION: u32 = 2;
+
+/// The key of the Virtual source that is the default output. It always exists.
+pub const SYSTEM: &str = "system";
 
 /// A side that takes nothing for this long is stuck. It must not stop the other.
 const PATIENCE: Duration = Duration::from_millis(500);
@@ -76,10 +79,37 @@ pub struct Level {
     pub is_muted: bool,
 }
 
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
+pub struct VirtualSource {
+    /// Tells it from the others and never changes.
+    pub key: String,
+    pub name: String,
+    pub level: Level,
+}
+
+/// The Virtual sources there are at first, as loud as without oxicaster.
+pub fn first_sources() -> Vec<VirtualSource> {
+    [
+        ("game", "Game"),
+        ("chat", "Chat"),
+        ("music", "Music"),
+        (SYSTEM, "System"),
+    ]
+    .map(|(key, name)| VirtualSource {
+        key: key.into(),
+        name: name.into(),
+        level: Level {
+            position: 1.0,
+            is_muted: false,
+        },
+    })
+    .into()
+}
+
 /// What the service knows.
-#[derive(Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
 pub struct State {
-    pub system: Level,
+    pub sources: Vec<VirtualSource>,
     /// Whether the sound reaches the Streamer X.
     pub arrives: bool,
     /// Whether the user chose another default output meanwhile.
@@ -100,11 +130,11 @@ pub enum News {
     Failed(String),
 }
 
-/// What the app wants.
-#[derive(Clone, Copy, Serialize, Deserialize)]
+/// What the app wants. A Virtual source is named by its key.
+#[derive(Clone, Serialize, Deserialize)]
 pub enum Order {
-    Slide(f64),
-    Mute(bool),
+    Slide(String, f64),
+    Mute(String, bool),
     /// Turns the Virtual sources off.
     Stop,
 }
