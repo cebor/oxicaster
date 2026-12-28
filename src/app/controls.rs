@@ -8,6 +8,7 @@ use gpui::{Context, KeyDownEvent, MouseDownEvent, PathPromptOptions, Pixels, Poi
 use super::sources::Lower;
 use super::{Oxicaster, typed};
 use crate::mirror::{self, Mirror};
+use crate::mix::Order;
 use crate::settings::{
     self, Control, Kind, NAME_LENGTH, Question, Reset, Setting, Slot, Source, Voice, Write,
     can_be_in_name,
@@ -25,6 +26,8 @@ pub enum Asked {
     Change(Slot, Kind),
     /// Gives a pad this sound.
     Load(Slot, SoundFile),
+    /// Removes the Virtual source with this key.
+    Remove(String),
 }
 
 /// The name of a pad or a number while it is typed.
@@ -307,6 +310,7 @@ impl Oxicaster {
                 let name = file_name(&file.path);
                 slot.load_question(self.mirror.tree()?, &name, sounds)
             }
+            Asked::Remove(key) => self.mixing.remove_question(key),
         }
     }
 
@@ -324,6 +328,7 @@ impl Oxicaster {
             }
             Some(Asked::Change(slot, kind)) => self.change_kind(slot, kind, cx),
             Some(Asked::Load(slot, file)) => self.load(slot, file, cx),
+            Some(Asked::Remove(key)) => self.order(Order::Remove(key)),
             None => {}
         }
     }

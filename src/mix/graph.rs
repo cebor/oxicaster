@@ -6,10 +6,10 @@
 
 use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
-use std::io::Cursor;
+use std::io::{self, Cursor, ErrorKind};
 use std::os::unix::net::UnixStream;
 use std::rc::Rc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use pipewire::client::{Client, ClientChangeMask, ClientListener};
 use pipewire::core::{CoreRc, Listener as CoreListener};
@@ -32,7 +32,7 @@ use pipewire::spa::utils::result::AsyncSeq;
 use pipewire::types::ObjectType;
 
 use super::programs::{Identity, PROPERTIES, Target, identify};
-use super::{Level, Place, SYSTEM, VirtualSource};
+use super::{Icon, Level, Place, SYSTEM, VirtualSource};
 
 /// The output the user chose, and the one in use now.
 const CHOSEN: &str = "default.configured.audio.sink";
@@ -49,8 +49,15 @@ const SIDES: usize = 2;
 /// The name of the device programs play into. Settings of the desktop and of
 /// programs refer to it, so it never changes.
 fn device_name(key: &str) -> String {
-    format!("oxicaster.{key}")
+    format!("{OURS}{key}")
 }
+
+/// What the names of our devices begin with.
+const OURS: &str = "oxicaster.";
+
+/// How long the old devices of a Virtual source stay beside the new ones, so
+/// that the sound moves over without a gap.
+const OVERLAP: Duration = Duration::from_millis(300);
 
 /// What PipeWire tells. It is kept until the loop has turned, so that nothing
 /// changes while something is being told.
@@ -69,9 +76,10 @@ enum Event {
     Client(u32, Properties),
     /// What a stream is, if that is new, and whether it plays.
     Stream(u32, Option<Properties>, bool),
-    /// The volume of the virtual device at this position: the loudest side, and
-    /// mute.
-    Volume(usize, Option<f32>, Option<bool>),
+    /// The volume of the pair with this number: the loudest side, and mute.
+    Volume(u32, Option<f32>, Option<bool>),
+    /// The ids of the devices of the pair with this number, one at a time.
+    Made(u32, Half, u32),
     /// Everything that was asked for before this has been told.
     Done(AsyncSeq),
     Ended(String),
@@ -123,15 +131,33 @@ struct Port {
     place: u32,
 }
 
+#[derive(Clone, Copy)]
+enum Half {
+    Shown,
+    Fader,
+}
+
 /// The two devices of a Virtual source. Programs play into the first one, and
 /// others record from it before its volume counts. The second one is not shown to
 /// anybody and passes the sound on, as loud as the first one is set.
 struct Pair {
+    /// Tells it from the others, also of the same Virtual source.
+    number: u32,
     source: VirtualSource,
-    // Ends before what it listens to.
-    _volume: NodeListener,
+    // End before what they listen to.
+    _listeners: [NodeListener; 2],
     shown: Node,
     fader: Node,
+    /// `None` until PipeWire has made them.
+    shown_id: Option<u32>,
+    fader_id: Option<u32>,
+}
+
+/// Devices that go, because the Virtual source was removed or has new ones.
+struct Retired {
+    pair: Pair,
+    /// `None` until the new ones can take over.
+    until: Option<Instant>,
 }
 
 pub struct Graph {
@@ -147,7 +173,10 @@ pub struct Graph {
     streams: BTreeMap<u32, Stream>,
     moved: HashMap<u32, String>,
     pairs: Vec<Pair>,
-    /// Whether all wires are there.
+    retired: Vec<Retired>,
+    /// How many pairs were made.
+    made: u32,
+    /// Whether the wires of System are there.
     arrives: bool,
     streamers: HashSet<u32>,
     nodes: BTreeMap<u32, Seen>,
@@ -185,9 +214,11 @@ impl Graph {
         let core_listener = core
             .add_listener_local()
             .done(move |_, seq| done.borrow_mut().push_back(Event::Done(seq)))
-            .error(move |id, _, _, message| {
+            .error(move |id, _, code, message| {
+                let error = io::Error::from_raw_os_error(-code).kind();
                 // The others are about single objects that are gone already.
-                if id == CORE {
+                if id == CORE && matches!(error, ErrorKind::BrokenPipe | ErrorKind::ConnectionReset)
+                {
                     let ended_with = Event::Ended(message.to_owned());
                     ended.borrow_mut().push_back(ended_with);
                 }
@@ -207,11 +238,10 @@ impl Graph {
             .global_remove(move |id| gone.borrow_mut().push_back(Event::Gone(id)))
             .register();
 
-        let pairs = sources
-            .iter()
-            .enumerate()
-            .map(|(at, source)| make(&core, at, source, &events))
-            .collect::<Result<_, _>>()
+        let pairs = (0..)
+            .zip(sources)
+            .map(|(number, source)| make(&core, number, source.clone(), &events))
+            .collect::<Result<Vec<_>, _>>()
             .map_err(broken)?;
         Ok(Self {
             _heard: (registry_listener, core_listener),
@@ -222,7 +252,9 @@ impl Graph {
             clients: HashMap::new(),
             streams: BTreeMap::new(),
             moved: HashMap::new(),
+            made: pairs.len() as u32,
             pairs,
+            retired: Vec::new(),
             arrives: false,
             streamers: HashSet::new(),
             nodes: BTreeMap::new(),
@@ -250,8 +282,71 @@ impl Graph {
             }
         }
         self.wire();
+        self.retire();
         self.recognize();
         Ok(())
+    }
+
+    /// When `turn` has to come at the latest.
+    pub fn wants_turn(&self) -> Option<Instant> {
+        self.retired.iter().filter_map(|old| old.until).min()
+    }
+
+    /// Lets new devices take over from the old ones, and removes those.
+    fn retire(&mut self) {
+        let has_streamer = self.streamer().is_some();
+        let mut moves = Vec::new();
+        for old in self.retired.iter_mut().filter(|old| old.until.is_none()) {
+            let key = &old.pair.source.key;
+            let new = self.pairs.iter().find(|pair| pair.source.key == *key);
+            let is_wired = |pair: &Pair| {
+                let is_out = |node: Option<u32>| {
+                    self.links.keys().any(|(from, _)| {
+                        let port = self.ports.get(from);
+                        port.is_some_and(|port| Some(port.node) == node)
+                    })
+                };
+                is_out(pair.shown_id) && (is_out(pair.fader_id) || !has_streamer)
+            };
+            // It may have been removed meanwhile.
+            if new.is_none_or(is_wired) {
+                old.until = Some(Instant::now() + OVERLAP);
+                moves.extend(new.map(|new| (old.pair.shown_id, new.shown_id)));
+            }
+        }
+        for (from, to) in moves {
+            self.redirect(from, to);
+        }
+        let now = Instant::now();
+        self.retired
+            .retain(|old| old.until.is_none_or(|until| now < until));
+    }
+
+    /// Moves everything that shall play into or record from one device to another.
+    fn redirect(&mut self, from: Option<u32>, to: Option<u32>) {
+        let serial = |id: Option<u32>| self.nodes.get(&id?)?.serial.clone();
+        let (Some((_, _, defaults)), Some(from), Some(to)) =
+            (&self.defaults, serial(from), serial(to))
+        else {
+            return;
+        };
+        let asks = |stream: &Stream| {
+            let properties = stream.properties.as_ref();
+            properties.is_some_and(|own| ASKED.iter().any(|key| own.get(key) == Some(&from)))
+        };
+        let moved = self.moved.iter().filter(|(_, target)| **target == from);
+        let asking = self
+            .streams
+            .iter()
+            .filter(|(id, stream)| !self.moved.contains_key(id) && asks(stream));
+        let ids: Vec<_> = moved
+            .map(|(id, _)| *id)
+            .chain(asking.map(|(id, _)| *id))
+            .collect();
+        for id in ids {
+            defaults.set_property(id, MOVED, Some("Spa:Id"), Some(&to));
+            self.moved.insert(id, to.clone());
+        }
     }
 
     /// Finds out which programs the new streams belong to.
@@ -342,8 +437,19 @@ impl Graph {
                 USED => self.used = name,
                 _ => {}
             },
-            Event::Volume(at, volume, is_muted) => {
-                let pair = &mut self.pairs[at];
+            Event::Made(number, half, id) => {
+                let retired = self.retired.iter_mut().map(|old| &mut old.pair);
+                let mut pairs = self.pairs.iter_mut().chain(retired);
+                if let Some(pair) = pairs.find(|pair| pair.number == number) {
+                    match half {
+                        Half::Shown => pair.shown_id = Some(id),
+                        Half::Fader => pair.fader_id = Some(id),
+                    }
+                }
+            }
+            Event::Volume(number, volume, is_muted) => {
+                let found = self.pairs.iter_mut().find(|pair| pair.number == number);
+                let Some(pair) = found else { return Ok(()) };
                 let level = &mut pair.source.level;
                 if let Some(volume) = volume {
                     level.position = f64::from(volume).cbrt();
@@ -376,27 +482,32 @@ impl Graph {
         ports.into_iter().map(|(_, id)| id).collect()
     }
 
-    /// Wires the virtual devices to the Streamer X, also when that is back.
-    fn wire(&mut self) {
-        let find = |is_it: &dyn Fn(&Seen) -> bool| {
-            let found = self.nodes.iter().find(|(_, node)| is_it(node));
-            found.map(|(id, _)| *id)
-        };
-        let streamer = find(&|node| {
+    /// The playback device of the Streamer X.
+    fn streamer(&self) -> Option<u32> {
+        let found = self.nodes.iter().find(|(_, node)| {
             let device = node.device;
             node.is_output && device.is_some_and(|device| self.streamers.contains(&device))
         });
+        found.map(|(id, _)| *id)
+    }
+
+    /// Wires the virtual devices to the Streamer X, also when that is back.
+    fn wire(&mut self) {
+        let streamer = self.streamer();
         let mut wanted = Vec::new();
-        for pair in &self.pairs {
-            let name = device_name(&pair.source.key);
-            let shown = find(&|node| node.name == name);
-            let fader = find(&|node| node.name.strip_suffix(FADER) == Some(&name));
-            for (from, to) in [(shown, fader), (fader, streamer)] {
+        let mut arrives = false;
+        let retired = self.retired.iter().map(|old| &old.pair);
+        for pair in self.pairs.iter().chain(retired) {
+            let before = wanted.len();
+            for (from, to) in [(pair.shown_id, pair.fader_id), (pair.fader_id, streamer)] {
                 if let (Some(from), Some(to)) = (from, to) {
                     let from = self.ports(from, true);
                     wanted.extend(from.into_iter().zip(self.ports(to, false)).take(SIDES));
                 }
             }
+            // To the fader and from there, for each side.
+            let is_whole = wanted.len() - before == 2 * SIDES;
+            arrives |= is_whole && pair.source.key == SYSTEM;
         }
         self.links.retain(|wire, _| wanted.contains(wire));
         for (from, to) in wanted {
@@ -414,8 +525,7 @@ impl Graph {
                 self.links.insert((from, to), link);
             }
         }
-        // To the fader and from there, for each side.
-        self.arrives = self.links.len() == self.pairs.len() * 2 * SIDES;
+        self.arrives = arrives;
     }
 
     /// Whether the sound reaches the Streamer X.
@@ -459,6 +569,8 @@ impl Graph {
             .find(|source| device_name(&source.key) == node.name);
         match source {
             Some(source) => Target::Source(source.key.clone()),
+            // Of a Virtual source that was removed: it is gone in a moment.
+            None if node.name.starts_with(OURS) => Target::Default,
             None => Target::Elsewhere(node.name.clone()),
         }
     }
@@ -468,19 +580,26 @@ impl Graph {
         let Some((_, _, defaults)) = &self.defaults else {
             return;
         };
-        let name = match to {
+        let device = match to {
             Target::Default => {
                 defaults.set_property(stream, MOVED, None, None);
                 self.moved.remove(&stream);
                 return;
             }
-            Target::Source(key) => &device_name(key),
-            Target::Elsewhere(name) => name,
+            Target::Source(key) => {
+                // The old device until the new one is there.
+                let retired = self.retired.iter().map(|old| &old.pair);
+                let mut pairs = self.pairs.iter().chain(retired);
+                pairs.find_map(|pair| {
+                    let id = pair.shown_id.filter(|_| pair.source.key == *key)?;
+                    self.nodes.get(&id)
+                })
+            }
+            Target::Elsewhere(name) => self
+                .nodes
+                .values()
+                .find(|node| node.is_output && node.name == *name),
         };
-        let device = self
-            .nodes
-            .values()
-            .find(|node| node.is_output && node.name == *name);
         if let Some(serial) = device.and_then(|node| node.serial.clone()) {
             defaults.set_property(stream, MOVED, Some("Spa:Id"), Some(&serial));
             self.moved.insert(stream, serial);
@@ -493,6 +612,50 @@ impl Graph {
             change(&mut pair.source.level);
             send_level(&pair.shown, pair.source.level);
         }
+    }
+
+    /// Gives a Virtual source another name. PipeWire names a device only when it
+    /// makes it, so there is a new one, and the sound moves over.
+    pub fn rename(&mut self, key: &str, name: String) -> Result<(), String> {
+        let found = self.pairs.iter().position(|pair| pair.source.key == key);
+        let Some(at) = found.filter(|at| self.pairs[*at].source.name != name) else {
+            return Ok(());
+        };
+        let source = VirtualSource {
+            name,
+            ..self.pairs[at].source.clone()
+        };
+        let new = self.make(source)?;
+        let pair = std::mem::replace(&mut self.pairs[at], new);
+        self.retired.push(Retired { pair, until: None });
+        Ok(())
+    }
+
+    pub fn change_icon(&mut self, key: &str, icon: Icon) {
+        if let Some(pair) = self.pairs.iter_mut().find(|pair| pair.source.key == key) {
+            pair.source.icon = icon;
+        }
+    }
+
+    /// Adds a Virtual source before System, which stays the last.
+    pub fn add(&mut self, source: VirtualSource) -> Result<(), String> {
+        let new = self.make(source)?;
+        let system = self.pairs.iter().position(|p| p.source.key == SYSTEM);
+        self.pairs.insert(system.unwrap_or(self.pairs.len()), new);
+        Ok(())
+    }
+
+    pub fn remove(&mut self, key: &str) {
+        if let Some(at) = self.pairs.iter().position(|pair| pair.source.key == key) {
+            let pair = self.pairs.remove(at);
+            let until = Some(Instant::now() + OVERLAP);
+            self.retired.push(Retired { pair, until });
+        }
+    }
+
+    fn make(&mut self, source: VirtualSource) -> Result<Pair, String> {
+        self.made += 1;
+        make(&self.core, self.made, source, &self.events).map_err(|e| format!("PipeWire: {e}"))
     }
 
     /// Whether the default output can be read and set.
@@ -539,8 +702,8 @@ const FADER: &str = ".fader";
 /// Makes the devices of a Virtual source, at its level.
 fn make(
     core: &CoreRc,
-    at: usize,
-    source: &VirtualSource,
+    number: u32,
+    source: VirtualSource,
     events: &Events,
 ) -> Result<Pair, pipewire::Error> {
     let name = device_name(&source.key);
@@ -571,24 +734,38 @@ fn make(
             "monitor.channel-volumes" => "true",
         },
     )?;
-    let volume = events.clone();
-    let listener = shown
+    let (volume, shown_made, fader_made) = (events.clone(), events.clone(), events.clone());
+    let shown_listener = shown
         .add_listener_local()
+        .info(move |info| {
+            let event = Event::Made(number, Half::Shown, info.id());
+            shown_made.borrow_mut().push_back(event);
+        })
         .param(move |_, _, _, _, pod| {
             if let Some((level, is_muted)) = pod.and_then(read_volume) {
-                let event = Event::Volume(at, level, is_muted);
+                let event = Event::Volume(number, level, is_muted);
                 volume.borrow_mut().push_back(event);
             }
+        })
+        .register();
+    let fader_listener = fader
+        .add_listener_local()
+        .info(move |info| {
+            let event = Event::Made(number, Half::Fader, info.id());
+            fader_made.borrow_mut().push_back(event);
         })
         .register();
     send_level(&fader, source.level);
     send_level(&shown, source.level);
     shown.subscribe_params(&[ParamType::Props]);
     Ok(Pair {
-        source: source.clone(),
-        _volume: listener,
+        number,
+        source,
+        _listeners: [shown_listener, fader_listener],
         shown,
         fader,
+        shown_id: None,
+        fader_id: None,
     })
 }
 

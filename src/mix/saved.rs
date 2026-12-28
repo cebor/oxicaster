@@ -22,6 +22,9 @@ pub struct Saved {
     pub before: Option<String>,
     pub sources: Vec<VirtualSource>,
     pub programs: Assignments,
+    /// How many Virtual sources were added so far. Their keys count on, so that
+    /// nothing outside takes a new one for one that was removed.
+    pub added: u32,
 }
 
 impl Default for Saved {
@@ -32,6 +35,7 @@ impl Default for Saved {
             before: None,
             sources: first_sources(),
             programs: Assignments::new(),
+            added: 0,
         }
     }
 }

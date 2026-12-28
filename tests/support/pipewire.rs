@@ -133,6 +133,13 @@ impl PipeWire {
         }
     }
 
+    /// Ends it as a crash does.
+    pub fn kill(&self) {
+        let id = self._daemon.0.id().to_string();
+        let killed = Command::new("kill").args(["-KILL", &id]).status();
+        assert!(killed.unwrap().success());
+    }
+
     pub fn socket(&self) -> PathBuf {
         self.dir.join("pipewire-0")
     }

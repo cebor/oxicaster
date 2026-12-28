@@ -214,6 +214,18 @@ impl Programs {
         }
     }
 
+    /// Puts the programs of a place that goes into System.
+    pub fn clear(&mut self, graph: &mut Graph, assigned: &mut Assignments, place: &str) {
+        let programs: Vec<_> = assigned
+            .iter()
+            .filter(|(_, assignment)| assignment.place == place)
+            .map(|(key, _)| key.clone())
+            .collect();
+        for program in programs {
+            self.assign(graph, assigned, &program, SYSTEM);
+        }
+    }
+
     /// Moves all streams of a program. Those that are not watched yet move later.
     fn aim_all(&mut self, graph: &mut Graph, key: &str, to: &Target) {
         let streams: Vec<_> = graph

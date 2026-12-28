@@ -2,13 +2,13 @@
 //! pointer, or with a menu of all places.
 
 use gpui::{
-    AnyElement, Context, Div, FontWeight, KeyDownEvent, MouseButton, Pixels, Point, Render, Role,
-    Stateful, Window, anchored, canvas, deferred, div, prelude::*, px,
+    AnyElement, Context, Div, FocusHandle, FontWeight, KeyDownEvent, MouseButton, Pixels, Point,
+    Render, Role, Stateful, Window, anchored, canvas, deferred, div, prelude::*, px,
 };
 
 use super::super::parts::{BODY, FONT, SMALL, any, icon, pressable, said};
 use super::super::{Cancel, FocusNext, FocusPrevious, Oxicaster, theme};
-use super::icon_of;
+use super::picture;
 use crate::mix::{self, Order, Program, State};
 use crate::settings::Source;
 
@@ -39,6 +39,40 @@ impl Render for Carried {
             .font_family(FONT)
             .child(self.0.name.clone())
     }
+}
+
+/// What opens beside something that was pressed.
+pub fn popup(id: &'static str, label: String, role: Role, focus: &FocusHandle) -> Stateful<Div> {
+    div()
+        .id(id)
+        .accessibility_id(id)
+        .role(role)
+        .aria_label(label)
+        .track_focus(focus)
+        .occlude()
+        .w(px(200.0))
+        .p_1()
+        .flex()
+        .flex_col()
+        .rounded_lg()
+        .border_1()
+        .border_color(theme::edge())
+        .bg(theme::raised())
+        .text_size(BODY)
+        .text_color(theme::text())
+        .font_weight(FontWeight::NORMAL)
+        .shadow_lg()
+}
+
+/// Puts it above everything else, and inside the window.
+pub fn floating(popup: Stateful<Div>) -> AnyElement {
+    any(deferred(
+        anchored()
+            .snap_to_window_with_margin(px(20.0))
+            .offset(Point::new(px(0.0), px(2.0)) as Point<Pixels>)
+            .child(popup),
+    )
+    .with_priority(1))
 }
 
 impl Oxicaster {
@@ -260,6 +294,7 @@ impl Oxicaster {
             .iter()
             .position(|source| Some(&source.key) == place)
             .unwrap_or(0);
+        self.close_editor(true, cx);
         self.mixing.menu = Some(Menu { program, row });
         window.focus(&self.mixing.menu_focus, cx);
         cx.notify();
@@ -316,7 +351,7 @@ impl Oxicaster {
                 .when(menu.row == i, |s| s.bg(theme::raised_pressed()))
                 .hover(|s| s.bg(theme::raised_pressed()))
                 .on_click(cx.listener(move |this, _, window, cx| this.take_row(i, window, cx)))
-                .child(icon(icon_of(&source.key), theme::source(Source::Usb1)))
+                .child(icon(picture(source.icon), theme::source(Source::Usb1)))
                 .child(
                     div()
                         .flex_1()
@@ -326,25 +361,8 @@ impl Oxicaster {
                 )
                 .when(is_now, |s| s.child(icon("check", theme::text())))
         });
-        let list = div()
-            .id("menu")
-            .accessibility_id("menu")
-            .role(Role::Menu)
-            .aria_label(format!("Place of {}", program.name))
-            .track_focus(&self.mixing.menu_focus)
-            .occlude()
-            .w(px(200.0))
-            .p_1()
-            .flex()
-            .flex_col()
-            .rounded_lg()
-            .border_1()
-            .border_color(theme::edge())
-            .bg(theme::raised())
-            .text_size(BODY)
-            .text_color(theme::text())
-            .font_weight(FontWeight::NORMAL)
-            .shadow_lg()
+        let label = format!("Place of {}", program.name);
+        let list = popup("menu", label, Role::Menu, &self.mixing.menu_focus)
             .on_mouse_down_out(cx.listener(|this, _, window, cx| this.close_menu(window, cx)))
             .on_action(cx.listener(|this, _: &Cancel, window, cx| this.close_menu(window, cx)))
             // The keyboard does not leave it open behind.
@@ -369,13 +387,7 @@ impl Oxicaster {
                 cx.notify();
             }))
             .children(rows);
-        Some(any(deferred(
-            anchored()
-                .snap_to_window_with_margin(px(20.0))
-                .offset(Point::new(px(0.0), px(2.0)) as Point<Pixels>)
-                .child(list),
-        )
-        .with_priority(1)))
+        Some(floating(list))
     }
 
     /// Takes a row of the open menu.

@@ -16,7 +16,10 @@ use pipewire::channel::{self, Sender};
 use super::graph::Graph;
 use super::programs::{self, Programs};
 use super::saved::Saved;
-use super::{News, Order, PATIENCE, Place, State, VERSION, hear, say};
+use super::{
+    MOST, News, Order, PATIENCE, Place, SYSTEM, State, VERSION, VirtualSource, check_name, hear,
+    say,
+};
 
 /// How long PipeWire may take until something is said about it.
 const START: Duration = Duration::from_secs(1);
@@ -97,6 +100,7 @@ impl Service {
                 .into_iter()
                 .chain(is_starting.then_some(start + START))
                 .chain(wants_turn)
+                .chain(graph.wants_turn())
                 .min();
             graph.turn(until.map(|until| until.saturating_duration_since(Instant::now())))?;
 
@@ -109,6 +113,29 @@ impl Service {
                     }
                     Call::Order(Order::Mute(key, is_muted)) => {
                         graph.change_level(&key, |level| level.is_muted = is_muted);
+                    }
+                    Call::Order(Order::Rename(key, name)) => {
+                        let sources: Vec<_> = graph.sources().cloned().collect();
+                        if let Ok(name) = check_name(&sources, Some(&key), &name) {
+                            graph.rename(&key, name)?;
+                        }
+                    }
+                    Call::Order(Order::Draw(key, icon)) => graph.change_icon(&key, icon),
+                    Call::Order(Order::Add { name, icon }) => {
+                        let sources: Vec<_> = graph.sources().cloned().collect();
+                        if sources.len() < MOST
+                            && let Ok(name) = check_name(&sources, None, &name)
+                        {
+                            saved.added += 1;
+                            let key = format!("source-{}", saved.added);
+                            graph.add(VirtualSource::new(key, name, icon))?;
+                        }
+                    }
+                    Call::Order(Order::Remove(key)) => {
+                        if key != SYSTEM {
+                            programs.clear(&mut graph, &mut assigned, &key);
+                            graph.remove(&key);
+                        }
                     }
                     Call::Order(Order::Assign { program, place }) => {
                         programs.assign(&mut graph, &mut assigned, &program, &place);
