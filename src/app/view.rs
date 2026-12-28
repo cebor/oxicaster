@@ -353,7 +353,11 @@ impl Render for Oxicaster {
         let content = div()
             .id("oxicaster")
             .track_focus(&self.focus)
-            .when(is_mixer && !has_dialog, |root| root.key_context("Mixer"))
+            // Digits belong into the name while one is typed.
+            .when(
+                is_mixer && !has_dialog && !self.mixing.is_typing(),
+                |root| root.key_context("Mixer"),
+            )
             .on_action(cx.listener(|_, _: &FocusNext, window, cx| window.focus_next(cx)))
             .on_action(cx.listener(|_, _: &FocusPrevious, window, cx| window.focus_prev(cx)))
             .on_action(cx.listener(|this, _: &ChooseMicrophone, _, cx| {

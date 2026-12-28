@@ -477,6 +477,221 @@ fn a_program_on_another_sound_card_is_left_there() {
     assert!(is_in(app, "vlc", "game"));
 }
 
+/// Types another name in place of this one, in the open editor.
+fn type_over(app: &App, old: &str, new: &str) {
+    for _ in old.chars() {
+        app.ctl(&["key", "backspace"]);
+    }
+    if !new.is_empty() {
+        app.ctl(&["type", new]);
+    }
+}
+
+fn rename(app: &App, key: &str, old: &str, new: &str) {
+    app.tap(&format!("#{key}-name"));
+    app.ctl(&["wait-for", "#editor"]);
+    type_over(app, old, new);
+    app.ctl(&["key", "enter"]);
+    app.ctl(&["wait-gone", "#editor"]);
+}
+
+fn add(app: &App, name: &str) {
+    app.tap_when_shown("#add-source");
+    app.ctl(&["wait-for", "#editor"]);
+    app.ctl(&["type", name]);
+    app.ctl(&["key", "enter"]);
+    app.ctl(&["wait-gone", "#editor"]);
+    app.shows(name);
+}
+
+/// How long the longest silence of a recording is, in tenths of a second,
+/// without its start.
+fn longest_gap(recording: &support::pipewire::Recording) -> usize {
+    let peaks = recording.peaks();
+    assert!(peaks.len() > 15, "{peaks:?}");
+    let parts = peaks[2..].split(|peak| *peak > 0.1);
+    parts.map(<[f32]>::len).max().unwrap()
+}
+
+#[test]
+fn a_new_name_keeps_everything_else() {
+    let studio = Studio::new();
+    let (app, pipewire) = (&studio.app, &studio.pipewire);
+    let _program = pipewire.play_tone_as("firefox", "Firefox", &[]);
+    studio.turn_on();
+    wait_until(|| is_in(app, "firefox", "system"));
+    drag_program(app, "firefox", "chat");
+    wait_until(|| is_in(app, "firefox", "chat"));
+    for _ in 0..10 {
+        press(app, "#chat-level", "down");
+    }
+    app.shows("-9 dB");
+    a_moment();
+    let heard = pipewire.record("streamer-capture");
+    let own = pipewire.record_output("oxicaster.chat");
+    a_moment();
+    // The digit does not choose a microphone.
+    rename(app, "chat", "Chat", "Voice 2");
+    app.reads("chat-name", "Voice 2");
+    let outputs = ["Game", "Music", "System", "Voice 2", "speakers", "streamer"];
+    wait_until(|| pipewire.shown_outputs() == outputs);
+    a_moment();
+    a_moment();
+    app.reads("chat-level", "90 %");
+    app.shows("-9 dB");
+    assert!(is_in(app, "firefox", "chat"));
+    // The session manager puts the recorder to the new device once the old one
+    // is gone.
+    for recording in [&heard, &own] {
+        assert!(longest_gap(recording) < 5, "{:?}", recording.peaks());
+        assert!(*recording.peaks().last().unwrap() > 0.1);
+    }
+    // The fader belongs to the new device.
+    app.tap("#chat-mute");
+    app.shows("silent");
+    app.tap("#chat-mute");
+    a_moment();
+    studio.kill_service();
+    app.reads("virtual-sources", "Off");
+    studio.turn_on();
+    app.reads("chat-name", "Voice 2");
+    app.reads("chat-level", "90 %");
+    wait_until(|| is_in(app, "firefox", "chat"));
+}
+
+#[test]
+fn system_with_another_name_stays_the_default_output() {
+    let studio = Studio::new();
+    let (app, pipewire) = (&studio.app, &studio.pipewire);
+    let _program = pipewire.play_tone_as("firefox", "Firefox", &[]);
+    studio.turn_on();
+    app.shows("-6 dB");
+    let heard = pipewire.record("streamer-capture");
+    a_moment();
+    app.tap("#system-name");
+    app.ctl(&["wait-for", "#system-stays"]);
+    app.hides("id=remove-source ");
+    type_over(app, "System", "Rest");
+    app.ctl(&["key", "enter"]);
+    app.reads("system-name", "Rest");
+    let outputs = ["Chat", "Game", "Music", "Rest", "speakers", "streamer"];
+    wait_until(|| pipewire.shown_outputs() == outputs);
+    a_moment();
+    a_moment();
+    assert_eq!(pipewire.chosen_output().as_deref(), Some(SYSTEM));
+    assert!(is_in(app, "firefox", "system"));
+    app.shows("-6 dB");
+    assert!(longest_gap(&heard) < 5, "{:?}", heard.peaks());
+}
+
+#[test]
+fn a_name_that_cannot_be_used_is_not_taken() {
+    let studio = Studio::new();
+    let app = &studio.app;
+    studio.turn_on();
+    app.tap("#game-name");
+    app.ctl(&["wait-for", "#editor"]);
+    type_over(app, "Game", "chat");
+    app.shows("There is Chat already.");
+    app.ctl(&["key", "enter"]);
+    app.shows("There is Chat already.");
+    type_over(app, "chat", "");
+    app.shows("It needs a name.");
+    // Leaving it is no way around that.
+    app.tap("#virtual-title");
+    app.ctl(&["wait-gone", "#editor"]);
+    app.reads("game-name", "Game");
+    // Escape takes back what was typed, and the name has the focus again.
+    app.tap("#game-name");
+    app.ctl(&["wait-for", "#editor"]);
+    app.ctl(&["type", "s"]);
+    app.ctl(&["key", "esc"]);
+    app.ctl(&["wait-gone", "#editor"]);
+    a_moment();
+    app.reads("game-name", "Game");
+    // Leaving it with the keyboard takes the name.
+    app.ctl(&["key", "enter"]);
+    app.ctl(&["wait-for", "#editor"]);
+    app.ctl(&["type", "s"]);
+    app.ctl(&["key", "shift+tab"]);
+    app.ctl(&["wait-gone", "#editor"]);
+    app.reads("game-name", "Games");
+}
+
+#[test]
+fn there_are_six_virtual_sources_at_most() {
+    let studio = Studio::new();
+    let (app, pipewire) = (&studio.app, &studio.pipewire);
+    studio.turn_on();
+    app.tap("#add-source");
+    app.ctl(&["wait-for", "#editor"]);
+    app.tap("#add-now");
+    app.shows("It needs a name.");
+    app.ctl(&["key", "esc"]);
+    add(app, "Browser");
+    add(app, "Alerts");
+    app.shows("Six at most");
+    app.hides("id=add-source ");
+    wait_until(|| pipewire.shown_outputs().len() == 8);
+    let program = pipewire.play_tone_as("firefox", "Firefox", &[]);
+    wait_until(|| is_in(app, "firefox", "system"));
+    drag_program(app, "firefox", "source-2");
+    wait_until(|| is_in(app, "firefox", "source-2"));
+    app.shows("-6 dB");
+    app.tap("#source-2-mute");
+    app.shows("silent");
+    a_moment();
+
+    // Without programs, it goes at once. The next one does not take its place.
+    app.tap("#source-1-name");
+    app.tap_when_shown("#remove-source");
+    app.ctl(&["wait-gone", "#source-1"]);
+    wait_until(|| !pipewire.has("oxicaster.source-1"));
+    add(app, "Browser");
+    app.ctl(&["wait-for", "#source-3"]);
+    a_moment();
+    studio.turn_off();
+    studio.turn_on();
+    app.ctl(&["wait-for", "#source-3"]);
+    app.reads("source-2-mute", "Muted");
+    wait_until(|| is_in(app, "firefox", "source-2"));
+    drop(program);
+}
+
+#[test]
+fn the_programs_of_a_removed_virtual_source_go_to_system() {
+    let studio = Studio::new();
+    let (app, pipewire) = (&studio.app, &studio.pipewire);
+    let _program = pipewire.play_tone_as("firefox", "Firefox", &[]);
+    studio.turn_on();
+    wait_until(|| is_in(app, "firefox", "system"));
+    drag_program(app, "firefox", "chat");
+    wait_until(|| is_in(app, "firefox", "chat"));
+    app.tap("#chat-mute");
+    app.shows("silent");
+    a_moment();
+    let question = "Remove Chat? Its programs play on through System: Firefox.";
+    app.tap("#chat-name");
+    app.tap_when_shown("#remove-source");
+    app.shows(question);
+    app.tap("#cancel");
+    app.loses(question);
+    assert!(is_in(app, "firefox", "chat"));
+
+    app.tap("#chat-name");
+    app.tap_when_shown("#remove-source");
+    app.shows(question);
+    app.tap("#confirm");
+    app.ctl(&["wait-gone", "#chat"]);
+    wait_until(|| is_in(app, "firefox", "system"));
+    app.shows("-6 dB");
+    wait_until(|| !pipewire.has("oxicaster.chat"));
+    a_moment();
+    app.shows("-6 dB");
+    assert!(is_in(app, "firefox", "system"));
+    app.loses("On another sound card");
+}
+
 #[test]
 fn the_sound_goes_on_without_the_window() {
     let studio = Studio::new();
@@ -560,6 +775,17 @@ fn the_earlier_output_survives_a_crash_of_the_service() {
         studio.pipewire.chosen_output().as_deref(),
         Some("speakers-playback")
     );
+}
+
+#[test]
+fn the_service_ends_with_pipewire() {
+    let studio = Studio::new();
+    studio.turn_on();
+    let services = || studio.services().len();
+    assert_eq!(services(), 1);
+    studio.pipewire.kill();
+    studio.app.shows_part("Off: PipeWire is gone");
+    wait_until(|| services() == 0);
 }
 
 /// Silence would be no good default output.

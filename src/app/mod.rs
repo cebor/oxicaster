@@ -317,6 +317,13 @@ impl Oxicaster {
             hidden: HashSet::new(),
             show_hidden: false,
         };
+        cx.on_focus_out(&app.mixing.focuses.editor, window, |this, _, window, cx| {
+            // The whole window may have lost it for a while.
+            if window.is_window_active() {
+                this.close_editor(true, cx);
+            }
+        })
+        .detach();
         app.resume_mixing(cx);
         app
     }

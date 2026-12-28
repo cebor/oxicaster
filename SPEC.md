@@ -181,9 +181,9 @@ and labeled as an estimate. No sound is saved or sent anywhere.
 ### 2.5 Virtual sources and the monitor (planned)
 
 Built so far: the switch, Game, Chat, Music and System with their faders and mute, the
-recording of each one, the programs in them, and the service. The rest is planned.
-Everything here happens on the computer, in PipeWire: nothing new is written to the
-device.
+recording of each one, the programs in them, their names and icons, adding and removing
+them, and the service. The rest is planned. Everything here happens on the computer, in
+PipeWire: nothing new is written to the device.
 
 **Virtual sources**
 
@@ -205,6 +205,9 @@ device.
   to a sound card as the end of one.
 - Removing a virtual source moves its programs to System. oxicaster asks first when
   there are any.
+- PipeWire names a device only when it makes it. A renamed virtual source therefore gets
+  new devices with the same `node.name`, and the sound moves over while the old ones are
+  still there. A recording of it has a gap of up to 0.2 s then.
 - Other programs can record each one by itself, before its fader and mute. The app
   says that mute does not silence that recording.
 - Without the Streamer X, their sound goes to the next sound card; when it is back, so

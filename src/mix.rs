@@ -29,10 +29,13 @@ pub const MIX: &str = "mix";
 
 /// Changes whenever an app and a service with different ones would not
 /// understand each other.
-const VERSION: u32 = 3;
+const VERSION: u32 = 4;
 
 /// The key of the Virtual source that is the default output. It always exists.
 pub const SYSTEM: &str = "system";
+
+/// How many Virtual sources there can be, with System.
+pub const MOST: usize = 6;
 
 /// A side that takes nothing for this long is stuck. It must not stop the other.
 const PATIENCE: Duration = Duration::from_millis(500);
@@ -80,31 +83,74 @@ pub struct Level {
     pub is_muted: bool,
 }
 
+/// The picture of a Virtual source.
+#[derive(Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
+pub enum Icon {
+    Gamepad,
+    Speech,
+    Note,
+    Globe,
+    Bell,
+    Wave,
+    #[default]
+    Computer,
+}
+
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
 pub struct VirtualSource {
     /// Tells it from the others and never changes.
     pub key: String,
     pub name: String,
+    #[serde(default)]
+    pub icon: Icon,
     pub level: Level,
 }
 
 /// The Virtual sources there are at first, as loud as without oxicaster.
 pub fn first_sources() -> Vec<VirtualSource> {
     [
-        ("game", "Game"),
-        ("chat", "Chat"),
-        ("music", "Music"),
-        (SYSTEM, "System"),
+        ("game", "Game", Icon::Gamepad),
+        ("chat", "Chat", Icon::Speech),
+        ("music", "Music", Icon::Note),
+        (SYSTEM, "System", Icon::Computer),
     ]
-    .map(|(key, name)| VirtualSource {
-        key: key.into(),
-        name: name.into(),
-        level: Level {
-            position: 1.0,
-            is_muted: false,
-        },
-    })
+    .map(|(key, name, icon)| VirtualSource::new(key.into(), name.into(), icon))
     .into()
+}
+
+impl VirtualSource {
+    /// As loud as without oxicaster.
+    fn new(key: String, name: String, icon: Icon) -> Self {
+        Self {
+            key,
+            name,
+            icon,
+            level: Level {
+                position: 1.0,
+                is_muted: false,
+            },
+        }
+    }
+}
+
+/// The name as it is used, or why it cannot be. `key` is that of the Virtual
+/// source it is for, unless that is a new one.
+pub fn check_name(
+    sources: &[VirtualSource],
+    key: Option<&str>,
+    typed: &str,
+) -> Result<String, String> {
+    let name = typed.split_whitespace().collect::<Vec<_>>().join(" ");
+    if name.is_empty() {
+        return Err("It needs a name.".into());
+    }
+    let is_same = |source: &&VirtualSource| {
+        Some(source.key.as_str()) != key && source.name.to_lowercase() == name.to_lowercase()
+    };
+    match sources.iter().find(is_same) {
+        Some(other) => Err(format!("There is {} already.", other.name)),
+        None => Ok(name),
+    }
 }
 
 /// A program that plays sound, or that has a place.
@@ -148,6 +194,14 @@ pub enum News {
 pub enum Order {
     Slide(String, f64),
     Mute(String, bool),
+    Rename(String, String),
+    Draw(String, Icon),
+    Add {
+        name: String,
+        icon: Icon,
+    },
+    /// Its programs go to System.
+    Remove(String),
     /// Puts a program, by its key, into a Virtual source.
     Assign {
         program: String,
@@ -268,4 +322,21 @@ fn replace(path: &std::path::Path, bytes: &[u8]) -> io::Result<()> {
     file.write_all(bytes)?;
     file.sync_all()?;
     fs::rename(next, path)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_name_belongs_to_one_virtual_source() {
+        let sources = first_sources();
+        let check = |key, typed| check_name(&sources, key, typed);
+        assert_eq!(check(None, "  Web \t radio ").as_deref(), Ok("Web radio"));
+        assert!(check(None, "  ").is_err());
+        assert_eq!(check(None, "chat ").unwrap_err(), "There is Chat already.");
+        assert!(check(Some("game"), "SYSTEM").is_err());
+        // Its own name in other letters.
+        assert_eq!(check(Some("chat"), "CHAT").as_deref(), Ok("CHAT"));
+    }
 }

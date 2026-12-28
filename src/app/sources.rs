@@ -1,6 +1,7 @@
 //! The Virtual sources, below the mixer in place of the effects. The service
 //! looks after them (`mix`); this shows what it says and tells it what to do.
 
+mod editor;
 mod programs;
 
 use std::cell::RefCell;
@@ -12,10 +13,11 @@ use gpui::{
     MouseDownEvent, Pixels, Role, Stateful, Task, Window, accesskit, div, prelude::*, px, relative,
 };
 
+use super::controls::Asked;
 use super::mixer::{Look, Sizes, track};
 use super::parts::{BODY, LARGE, any, icon, knob, lit, panel, pressable, said, tab, toggled};
 use super::{Oxicaster, theme};
-use crate::mix::{self, Level, News, Order, Place, State, VirtualSource};
+use crate::mix::{self, Icon, Level, News, Order, Place, State, VirtualSource};
 use crate::settings::Source;
 
 /// What the panel below the mixer shows.
@@ -58,6 +60,11 @@ pub struct Mixing {
     /// The places a program can go to, while they are open.
     menu: Option<programs::Menu>,
     menu_focus: FocusHandle,
+    /// The Virtual source that is changed or added, while that is open.
+    editor: Option<editor::Editor>,
+    pub focuses: editor::Focuses,
+    /// Those of the names of the Virtual sources, by their keys.
+    names: HashMap<String, FocusHandle>,
     /// Those of the shown programs, by their keys.
     chips: HashMap<String, FocusHandle>,
     /// The key of the program under the pointer.
@@ -76,6 +83,9 @@ impl Mixing {
             pull: None,
             menu: None,
             menu_focus: cx.focus_handle(),
+            editor: None,
+            focuses: editor::Focuses::new(cx),
+            names: HashMap::new(),
             chips: HashMap::new(),
             pointed: None,
             cut: Rc::default(),
@@ -84,6 +94,16 @@ impl Mixing {
 
     pub fn is_held(&self) -> bool {
         self.pull.is_some()
+    }
+
+    /// Whether keys go into a name.
+    pub fn is_typing(&self) -> bool {
+        self.editor.is_some()
+    }
+
+    fn close_all(&mut self) {
+        self.menu = None;
+        self.editor = None;
     }
 
     fn state(&self) -> Option<&State> {
@@ -110,6 +130,20 @@ impl Mixing {
                 self.chips.insert(program.key.clone(), focus);
             }
         }
+        let sources = &state.sources;
+        let is_there = |key: &String| sources.iter().any(|source| source.key == *key);
+        self.names.retain(|key, _| is_there(key));
+        self.pull.take_if(|pull| !is_there(&pull.key));
+        self.editor.take_if(|editor| match &editor.key {
+            Some(key) => !is_there(key),
+            None => sources.len() >= mix::MOST,
+        });
+        for source in sources {
+            if !self.names.contains_key(&source.key) {
+                let focus = cx.focus_handle().tab_stop(true);
+                self.names.insert(source.key.clone(), focus);
+            }
+        }
         self.phase = Phase::On(state);
     }
 
@@ -117,9 +151,10 @@ impl Mixing {
         self.phase = Phase::Off;
         self.joined = None;
         self.pull = None;
-        self.menu = None;
+        self.close_all();
         self.pointed = None;
         self.chips.clear();
+        self.names.clear();
     }
 
     fn fail(&mut self, why: String) {
@@ -137,12 +172,15 @@ fn percent(position: f64) -> String {
     format!("{:.0} %", position * 100.0)
 }
 
-fn icon_of(key: &str) -> &'static str {
-    match key {
-        "game" => "gamepad-2",
-        "chat" => "message-circle",
-        "music" => "music",
-        _ => "laptop",
+fn picture(icon: Icon) -> &'static str {
+    match icon {
+        Icon::Gamepad => "gamepad-2",
+        Icon::Speech => "message-circle",
+        Icon::Note => "music",
+        Icon::Globe => "globe",
+        Icon::Bell => "bell",
+        Icon::Wave => "audio-lines",
+        Icon::Computer => "laptop",
     }
 }
 
@@ -156,7 +194,8 @@ impl Oxicaster {
         } else {
             lower
         };
-        self.mixing.menu = None;
+        self.close_editor(true, cx);
+        self.mixing.close_all();
         self.mixing.pointed = None;
         cx.notify();
     }
@@ -215,6 +254,11 @@ impl Oxicaster {
             Some(News::Failed(why)) => mixing.fail(why),
             None => mixing.fail("their service ended".into()),
         }
+        if let Some(Asked::Remove(key)) = &self.asking
+            && self.mixing.remove_question(key).is_none()
+        {
+            self.asking = None;
+        }
     }
 
     fn flip_mixing(&mut self, cx: &mut Context<Self>) {
@@ -229,8 +273,9 @@ impl Oxicaster {
                 }
             }
             Phase::On(_) => {
+                self.close_editor(true, cx);
                 self.mixing.pull = None;
-                self.mixing.menu = None;
+                self.mixing.close_all();
                 self.order(Order::Stop);
                 if self.mixing.joined.is_some() {
                     self.mixing.phase = Phase::Stopping;
@@ -241,7 +286,7 @@ impl Oxicaster {
         cx.notify();
     }
 
-    fn order(&mut self, order: Order) {
+    pub(super) fn order(&mut self, order: Order) {
         if let Some((service, _)) = &self.mixing.joined
             && let Err(e) = service.order(order)
         {
@@ -359,7 +404,12 @@ impl Oxicaster {
                         row.child(self.mixing_switch(is_on, cx))
                     })
                     .child(div().flex_1().min_w_0().child(self.mixing_hint(window)))
-                    .children(self.elsewhere(cx)),
+                    .children(self.elsewhere(cx))
+                    .children(
+                        mixing
+                            .state()
+                            .map(|state| self.add_source(state.sources.len(), cx)),
+                    ),
             )
             .child(match &mixing.phase {
                 Phase::On(state) => div().flex().gap_2().h(height).children(
@@ -416,8 +466,12 @@ impl Oxicaster {
                     "Silent: PipeWire has no playback device of the Streamer X.".into()
                 }
                 Some(state) if state.is_replaced => {
-                    "System does not get the other programs: another default output is chosen."
-                        .into()
+                    let mut sources = state.sources.iter();
+                    let system = sources.find(|source| source.key == mix::SYSTEM);
+                    format!(
+                        "{} does not get the other programs: another default output is chosen.",
+                        system.map_or("System", |system| &system.name)
+                    )
                 }
                 Some(state) => {
                     if let Some(name) = self.cut_name(state, window) {
@@ -460,7 +514,9 @@ impl Oxicaster {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
-        let VirtualSource { key, name, level } = source;
+        let VirtualSource {
+            key, name, level, ..
+        } = source;
         let color = theme::source(Source::Usb1);
         let ink = if level.is_muted {
             theme::unlit()
@@ -489,17 +545,8 @@ impl Oxicaster {
                 div()
                     .flex()
                     .items_center()
-                    .gap(px(6.0))
                     .h(px(26.0))
-                    .px_1()
-                    .child(icon(icon_of(key), ink))
-                    .child(
-                        said(format!("{key}-name"), name.clone())
-                            .flex_1()
-                            .min_w_0()
-                            .truncate()
-                            .font_weight(FontWeight::SEMIBOLD),
-                    )
+                    .child(self.source_name(source, ink, cx))
                     .child(mute(source, cx)),
             )
             .child(
@@ -520,7 +567,9 @@ impl Oxicaster {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
-        let VirtualSource { key, name, level } = source;
+        let VirtualSource {
+            key, name, level, ..
+        } = source;
         // A large window gives the room to larger faders, not to emptiness.
         let is_big = height > ROOMY;
         let color = theme::source(Source::Usb1);
@@ -611,7 +660,9 @@ impl Oxicaster {
 }
 
 fn mute(source: &VirtualSource, cx: &mut Context<Oxicaster>) -> Stateful<Div> {
-    let VirtualSource { key, name, level } = source;
+    let VirtualSource {
+        key, name, level, ..
+    } = source;
     let is_muted = level.is_muted;
     let pressed = key.clone();
     pressable(format!("{key}-mute"), Role::Switch)
@@ -694,7 +745,7 @@ fn explanation(height: Pixels) -> Div {
                         .border_dashed()
                         .border_color(theme::edge())
                         .text_color(theme::text_muted())
-                        .child(icon(icon_of(&source.key), theme::text_muted()))
+                        .child(icon(picture(source.icon), theme::text_muted()))
                         .child(said(format!("later-{}", source.key), source.name))
                 })),
         )
