@@ -6,6 +6,7 @@ use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 
+use super::programs::Assignments;
 use super::{Place, VirtualSource, first_sources, replace};
 use crate::backup;
 
@@ -20,6 +21,7 @@ pub struct Saved {
     /// there was no choice.
     pub before: Option<String>,
     pub sources: Vec<VirtualSource>,
+    pub programs: Assignments,
 }
 
 impl Default for Saved {
@@ -29,6 +31,7 @@ impl Default for Saved {
             is_claimed: false,
             before: None,
             sources: first_sources(),
+            programs: Assignments::new(),
         }
     }
 }

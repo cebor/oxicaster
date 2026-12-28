@@ -267,7 +267,7 @@ impl Oxicaster {
             options,
             page: Page::Mixer,
             lower: sources::Lower::Effects,
-            mixing: sources::Mixing::new(place),
+            mixing: sources::Mixing::new(place, cx),
             chosen: motion::Chosen::new(settings::Source::Microphone),
             effect: Effect::Equalizer,
             bank: 0,

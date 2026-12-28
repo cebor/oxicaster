@@ -197,11 +197,26 @@ impl PipeWire {
         self.play(&[])
     }
 
+    /// The same as this program, by its file and its name.
+    pub fn play_tone_as(&self, binary: &str, name: &str, options: &[&str]) -> Process {
+        let properties = format!(
+            "{{ application.process.binary = \"{binary}\", application.name = \"{name}\" }}"
+        );
+        self.play_with(&properties, options)
+    }
+
     fn play(&self, options: &[&str]) -> Process {
+        self.play_with("{}", options)
+    }
+
+    fn play_with(&self, properties: &str, options: &[&str]) -> Process {
         let file = self.dir.join("tone.wav");
-        fs::write(&file, wav(&tone(), 60)).unwrap();
+        if !file.exists() {
+            fs::write(&file, wav(&tone(), 60)).unwrap();
+        }
         spawn(
             command(&self.dir, "pw-cat")
+                .env("PIPEWIRE_PROPS", properties)
                 .arg("--playback")
                 .args(options)
                 .arg(file),
@@ -291,6 +306,27 @@ impl PipeWire {
             .collect();
         outputs.sort();
         outputs
+    }
+
+    /// Moves the sound of a program to a device, as the settings of a desktop do.
+    pub fn move_program(&self, binary: &str, device: &str) {
+        let serial = self.device(device).unwrap()["info"]["props"]["object.serial"].to_string();
+        let objects = self.objects();
+        let stream = objects
+            .iter()
+            .find(|object| object["info"]["props"]["application.process.binary"] == binary)
+            .unwrap();
+        let done = command(&self.dir, "pw-metadata")
+            .args([
+                &stream["id"].to_string(),
+                "target.object",
+                &serial,
+                "Spa:Id",
+            ])
+            .stdout(Stdio::null())
+            .status()
+            .unwrap();
+        assert!(done.success());
     }
 
     /// Whether there is a device with this name.

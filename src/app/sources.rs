@@ -1,15 +1,19 @@
 //! The Virtual sources, below the mixer in place of the effects. The service
 //! looks after them (`mix`); this shows what it says and tells it what to do.
 
+mod programs;
+
+use std::cell::RefCell;
+use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
+
 use gpui::{
-    AnyElement, Context, Div, FontWeight, KeyDownEvent, MouseButton, MouseDownEvent, Pixels, Role,
-    Stateful, Task, Window, accesskit, div, prelude::*, px, relative,
+    AnyElement, App, Context, Div, FocusHandle, FontWeight, KeyDownEvent, MouseButton,
+    MouseDownEvent, Pixels, Role, Stateful, Task, Window, accesskit, div, prelude::*, px, relative,
 };
 
 use super::mixer::{Look, Sizes, track};
-use super::parts::{
-    BODY, LARGE, SMALL, any, icon, knob, lit, panel, pressable, said, tab, toggled,
-};
+use super::parts::{BODY, LARGE, any, icon, knob, lit, panel, pressable, said, tab, toggled};
 use super::{Oxicaster, theme};
 use crate::mix::{self, Level, News, Order, Place, State, VirtualSource};
 use crate::settings::Source;
@@ -51,16 +55,30 @@ pub struct Mixing {
     /// Why the Virtual sources are off although they should not be.
     trouble: Option<String>,
     pull: Option<Pull>,
+    /// The places a program can go to, while they are open.
+    menu: Option<programs::Menu>,
+    menu_focus: FocusHandle,
+    /// Those of the shown programs, by their keys.
+    chips: HashMap<String, FocusHandle>,
+    /// The key of the program under the pointer.
+    pointed: Option<String>,
+    /// The keys of the programs whose names did not fit when they were drawn.
+    cut: Rc<RefCell<HashSet<String>>>,
 }
 
 impl Mixing {
-    pub fn new(place: Option<Place>) -> Self {
+    pub fn new(place: Option<Place>, cx: &mut App) -> Self {
         Self {
             place,
             phase: Phase::Off,
             joined: None,
             trouble: None,
             pull: None,
+            menu: None,
+            menu_focus: cx.focus_handle(),
+            chips: HashMap::new(),
+            pointed: None,
+            cut: Rc::default(),
         }
     }
 
@@ -81,10 +99,31 @@ impl Mixing {
         Some(source.level)
     }
 
-    fn fail(&mut self, why: String) {
+    fn turn_on(&mut self, state: State, cx: &mut App) {
+        let is_there = |key: &String| state.programs.iter().any(|program| program.key == *key);
+        self.chips.retain(|key, _| is_there(key));
+        self.pointed.take_if(|key| !is_there(key));
+        self.menu.take_if(|menu| !is_there(&menu.program));
+        for program in &state.programs {
+            if !self.chips.contains_key(&program.key) {
+                let focus = cx.focus_handle().tab_stop(true);
+                self.chips.insert(program.key.clone(), focus);
+            }
+        }
+        self.phase = Phase::On(state);
+    }
+
+    fn turn_off(&mut self) {
         self.phase = Phase::Off;
         self.joined = None;
         self.pull = None;
+        self.menu = None;
+        self.pointed = None;
+        self.chips.clear();
+    }
+
+    fn fail(&mut self, why: String) {
+        self.turn_off();
         self.trouble = Some(why);
     }
 }
@@ -117,6 +156,8 @@ impl Oxicaster {
         } else {
             lower
         };
+        self.mixing.menu = None;
+        self.mixing.pointed = None;
         cx.notify();
     }
 
@@ -148,7 +189,7 @@ impl Oxicaster {
                 let news = news.recv().await.ok();
                 let is_last = !matches!(news, Some(News::State(_) | News::Hello { .. }));
                 let known = this.update(cx, |this, cx| {
-                    this.take_mixing(news);
+                    this.take_mixing(news, cx);
                     cx.notify();
                 });
                 if known.is_err() || is_last {
@@ -160,15 +201,16 @@ impl Oxicaster {
     }
 
     /// `None` when the service is gone without a word.
-    fn take_mixing(&mut self, news: Option<News>) {
+    fn take_mixing(&mut self, news: Option<News>, cx: &mut Context<Self>) {
         let mixing = &mut self.mixing;
         match news {
             // Of before it heard that it shall stop.
             Some(News::State(_)) if mixing.phase == Phase::Stopping => {}
-            Some(News::State(state)) => mixing.phase = Phase::On(state),
+            Some(News::State(state)) => mixing.turn_on(state, cx),
             Some(News::Hello { .. }) => {}
             Some(News::Stopped) => {
-                *mixing = Mixing::new(mixing.place.take());
+                mixing.turn_off();
+                mixing.trouble = None;
             }
             Some(News::Failed(why)) => mixing.fail(why),
             None => mixing.fail("their service ended".into()),
@@ -188,6 +230,7 @@ impl Oxicaster {
             }
             Phase::On(_) => {
                 self.mixing.pull = None;
+                self.mixing.menu = None;
                 self.order(Order::Stop);
                 if self.mixing.joined.is_some() {
                     self.mixing.phase = Phase::Stopping;
@@ -315,7 +358,8 @@ impl Oxicaster {
                     .when(mixing.place.is_some(), |row| {
                         row.child(self.mixing_switch(is_on, cx))
                     })
-                    .child(div().flex_1().min_w_0().child(self.mixing_hint())),
+                    .child(div().flex_1().min_w_0().child(self.mixing_hint(window)))
+                    .children(self.elsewhere(cx)),
             )
             .child(match &mixing.phase {
                 Phase::On(state) => div().flex().gap_2().h(height).children(
@@ -353,7 +397,7 @@ impl Oxicaster {
     }
 
     /// The most important thing to know now.
-    fn mixing_hint(&self) -> AnyElement {
+    fn mixing_hint(&self, window: &Window) -> AnyElement {
         let quiet = |words: String| {
             any(said("hint", words)
                 .text_size(px(13.0))
@@ -376,6 +420,9 @@ impl Oxicaster {
                         .into()
                 }
                 Some(state) => {
+                    if let Some(name) = self.cut_name(state, window) {
+                        return quiet(name);
+                    }
                     let muted: Vec<_> = state
                         .sources
                         .iter()
@@ -383,7 +430,12 @@ impl Oxicaster {
                         .map(|source| source.name.as_str())
                         .collect();
                     return match muted[..] {
-                        [] => any(div()),
+                        [] if state.programs.is_empty() => {
+                            quiet("Programs appear here when they play sound.".into())
+                        }
+                        [] => {
+                            quiet("Drag a program to its place, or click it and choose one.".into())
+                        }
                         [name] => quiet(format!(
                             "{name} is muted here. A recording of it still has its sound."
                         )),
@@ -429,7 +481,10 @@ impl Oxicaster {
             .flex_col()
             .gap(px(6.0))
             .rounded_lg()
+            .border_1()
+            .border_color(gpui::transparent_black())
             .bg(theme::raised())
+            .map(|panel| self.takes_programs(panel, key.clone(), cx))
             .child(
                 div()
                     .flex()
@@ -454,21 +509,7 @@ impl Oxicaster {
                     .flex()
                     .gap_2()
                     .child(self.level_fader(source, height - px(50.0), window, cx))
-                    .child(
-                        said(
-                            format!("{key}-what"),
-                            if key == mix::SYSTEM {
-                                "Gets every program that has no sound card of its own.".into()
-                            } else {
-                                format!("Gets programs that have {name} chosen as their output.")
-                            },
-                        )
-                        .flex_1()
-                        .min_w_0()
-                        .whitespace_normal()
-                        .text_size(SMALL)
-                        .text_color(theme::text_muted()),
-                    ),
+                    .child(self.programs_in(key, height > ROOMY, cx)),
             )
     }
 

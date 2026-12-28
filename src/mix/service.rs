@@ -14,6 +14,7 @@ use std::time::{Duration, Instant};
 use pipewire::channel::{self, Sender};
 
 use super::graph::Graph;
+use super::programs::{self, Programs};
 use super::saved::Saved;
 use super::{News, Order, PATIENCE, Place, State, VERSION, hear, say};
 
@@ -87,15 +88,19 @@ impl Service {
 
         let start = Instant::now();
         let mut unsaved: Option<Instant> = None;
+        let mut programs = Programs::default();
+        let mut wants_turn: Option<Instant> = None;
         loop {
             let is_starting = self.told.is_none();
             let until = unsaved
                 .map(|since| since + REST)
                 .into_iter()
                 .chain(is_starting.then_some(start + START))
+                .chain(wants_turn)
                 .min();
             graph.turn(until.map(|until| until.saturating_duration_since(Instant::now())))?;
 
+            let mut assigned = saved.programs.clone();
             for call in waiting.take() {
                 match call {
                     Call::Joined(app) => self.welcome(app, calls),
@@ -105,12 +110,16 @@ impl Service {
                     Call::Order(Order::Mute(key, is_muted)) => {
                         graph.change_level(&key, |level| level.is_muted = is_muted);
                     }
+                    Call::Order(Order::Assign { program, place }) => {
+                        programs.assign(&mut graph, &mut assigned, &program, &place);
+                    }
                     Call::Order(Order::Stop) => {
                         // Nobody shall join a service that ends.
                         drop(door);
                         saved.is_on = false;
                         saved.is_claimed = false;
                         saved.sources = graph.sources().cloned().collect();
+                        saved.programs = assigned;
                         let written = saved.write(&self.place);
                         hand_over(&mut graph, saved.before.take())?;
                         return written;
@@ -129,9 +138,14 @@ impl Service {
                 saved.write(&self.place)?;
                 graph.choose_system();
             }
+            // Like the default output: not into silence.
+            if saved.is_claimed && graph.knows_default() {
+                wants_turn = programs.turn(&mut graph, &mut assigned);
+            }
 
-            if !graph.sources().eq(&saved.sources) {
+            if !graph.sources().eq(&saved.sources) || assigned != saved.programs {
                 saved.sources = graph.sources().cloned().collect();
+                saved.programs = assigned;
                 unsaved = Some(Instant::now());
             } else if unsaved.is_some_and(|since| since.elapsed() >= REST) {
                 unsaved = None;
@@ -141,6 +155,7 @@ impl Service {
 
             let state = State {
                 sources: saved.sources.clone(),
+                programs: programs::list(&graph, &saved.programs),
                 arrives: graph.arrives(),
                 is_replaced: saved.is_claimed && graph.knows_default() && !graph.is_chosen(),
             };
