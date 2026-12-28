@@ -17,7 +17,10 @@ use super::super::parts::{SMALL, TITLE, any, icon, said, toggled};
 use super::super::values::{Notes, handles, large, numbers};
 use super::super::{Oxicaster, theme};
 use super::{locked, note, radio_group, stand_in};
-use crate::settings::{Control, Function, PadReading, Reading, Slot, Voice, VoiceReading};
+use crate::settings::{
+    Control, Function, Message, MixerReading, PadReading, Reading, Send, Slot, Trigger, Voice,
+    VoiceReading,
+};
 use crate::sound;
 
 const ESTIMATE: &str = "Estimate: the device does not tell the exact curve.";
@@ -77,13 +80,10 @@ fn voice_picture(
 ) -> Option<Picture> {
     let amount = |name| amount(reading.value(name)?);
     Some(match reading.voice {
-        Voice::Reverb => {
-            let size = reading.value("reverbModel")?;
-            Picture::Reverb {
-                level: amount("reverbMix")?,
-                size: size.setting.choices().position(|name| name == size.text)?,
-            }
-        }
+        Voice::Reverb => Picture::Reverb {
+            level: amount("reverbMix")?,
+            size: reading.value("reverbModel")?.choice?,
+        },
         Voice::Echo => Picture::Echo {
             level: amount("echoMix")?,
             delay: amount("echoDelay")?,
@@ -104,32 +104,22 @@ fn lit(intensity: f64) -> usize {
 fn mixer_picture(function: &Function, amount: impl Fn(&Reading) -> Option<f64>) -> Option<Picture> {
     let Function::Mixer {
         trigger,
-        values,
-        exclude,
+        does: Some(does),
         ..
     } = function
     else {
         return None;
     };
-    Some(match (values.as_slice(), exclude) {
-        ([out, into], Some(exclude)) => Picture::Fade {
+    Some(match does {
+        MixerReading::Fade { out, into, exclude } => Picture::Fade {
             out: amount(out)?,
             into: amount(into)?,
             keeps_microphone: exclude.is_on(),
-            is_latching: is_latching(trigger),
+            is_latching: trigger.is == Some(Trigger::Latching),
         },
-        ([depth], _) if is_depth(depth) => Picture::Ducking(amount(depth)?),
-        ([trim], _) => Picture::Censor(amount(trim)?),
-        _ => return None,
+        MixerReading::Ducking { depth } => Picture::Ducking(amount(depth)?),
+        MixerReading::Censor { trim, .. } => Picture::Censor(amount(trim)?),
     })
-}
-
-fn is_latching(trigger: &Reading) -> bool {
-    trigger.text == "Latching"
-}
-
-fn is_depth(reading: &Reading) -> bool {
-    reading.setting.name() == "duckerDepth"
 }
 
 /// The name of a voice effect where there is little room.
@@ -180,25 +170,28 @@ pub fn summary(pad: &PadReading) -> String {
                 }
             }
         }
-        Function::Mixer { mode, values, .. } => match values.as_slice() {
-            [out, into] => format!("Fade {} / {}", out.text, into.text),
-            [value] => format!("{} {}", mode.text, value.text),
-            _ => "Mixer".into(),
+        Function::Mixer { mode, does, .. } => match does {
+            Some(MixerReading::Fade { out, into, .. }) => {
+                format!("Fade {} / {}", out.text, into.text)
+            }
+            Some(
+                MixerReading::Censor { trim: value, .. } | MixerReading::Ducking { depth: value },
+            ) => format!("{} {}", mode.text, value.text),
+            None => "Mixer".into(),
         },
         Function::Midi {
             custom,
-            message,
-            values,
+            sends,
+            values: [number, ..],
             ..
         } => {
             if custom.is_off() {
                 return format!("CC {}", pad.slot.index());
             }
-            let number = values.first().filter(|number| number.position.is_some());
-            match (message.text.as_str(), number) {
-                ("Note", Some(number)) => format!("Note {}", number.text),
-                ("Control change", Some(number)) => format!("CC {}", number.text),
-                _ => "MIDI".into(),
+            match sends.filter(|_| number.position.is_some()) {
+                Some(Message::Note) => format!("Note {}", number.text),
+                Some(Message::ControlChange) => format!("CC {}", number.text),
+                None => "MIDI".into(),
             }
         }
     }
@@ -206,23 +199,23 @@ pub fn summary(pad: &PadReading) -> String {
 
 /// What a MIDI pad sends with a message of its own. `None` when a part of it is
 /// unavailable.
-fn message_words(message: &Reading, send: &Reading, values: &[Reading]) -> Option<String> {
-    let [number, channel, on, off] = values else {
-        return None;
-    };
+fn message_words(
+    sends: Option<Message>,
+    when: Option<Send>,
+    values: &[Reading; 4],
+) -> Option<String> {
     if values.iter().any(|value| value.position.is_none()) {
         return None;
     }
-    let message = match message.text.as_str() {
-        "Note" => "note",
-        "Control change" => "control change",
-        _ => return None,
+    let [number, channel, on, off] = values;
+    let message = match sends? {
+        Message::Note => "note",
+        Message::ControlChange => "control change",
     };
-    let when = match send.text.as_str() {
-        "Press and release" => "when pressed and released",
-        "Press" => "when pressed",
-        "Release" => "when released",
-        _ => return None,
+    let when = match when? {
+        Send::PressAndRelease => "when pressed and released",
+        Send::Press => "when pressed",
+        Send::Release => "when released",
     };
     Some(format!(
         "Sends {message} {} on channel {} {when}. On is {}, off is {}.",
@@ -507,21 +500,25 @@ impl Oxicaster {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> Option<Div> {
-        let Function::Mixer {
-            mode,
-            values,
-            exclude,
-            plays_own_sound,
-            ..
-        } = &pad.function
-        else {
+        let Function::Mixer { mode, does, .. } = &pad.function else {
             return None;
         };
+        let body = function().child(self.choices(mode, example, color, window, cx));
+        let Some(does) = does else {
+            return Some(body);
+        };
         let picture = mixer_picture(&pad.function, |value| self.drawn(value, window));
-        let is_fade = exclude.is_some();
+        let (values, exclude, words) = match does {
+            MixerReading::Censor { trim, .. } => {
+                (vec![trim], None, "Trim is how loud the tone is.")
+            }
+            MixerReading::Fade { out, into, exclude } => (vec![out, into], Some(exclude), ESTIMATE),
+            MixerReading::Ducking { depth } => (vec![depth], None, ESTIMATE),
+        };
+        let is_fade = matches!(does, MixerReading::Fade { .. });
         let points: Vec<_> = handles(picture)
             .into_iter()
-            .zip(values)
+            .zip(&values)
             .map(|(at, value)| {
                 let setting = value.setting;
                 let moves = move |this: &Self| {
@@ -548,44 +545,26 @@ impl Oxicaster {
                 .iter()
                 .map(|value| self.number(value, None, false, window, cx)),
         )
-        .children(
-            exclude
-                .as_ref()
-                .map(|exclude| self.switch(exclude, color, cx)),
-        );
-        let words = match values.as_slice() {
-            [_, _] => Some(ESTIMATE),
-            [depth] if is_depth(depth) => Some(ESTIMATE),
-            [_] => Some("Trim is how loud the tone is."),
+        .children(exclude.map(|exclude| self.switch(exclude, color, cx)));
+        let note = match does {
+            MixerReading::Ducking { .. } => Some(note(
+                "depth-note",
+                "Depth is the same for all ducking pads. The other sources get quieter while you \
+                 speak.",
+            )),
+            MixerReading::Censor {
+                plays_own_sound: true,
+                ..
+            } => Some(note(
+                "sound-note",
+                "This pad plays a sound of its own. oxicaster cannot change that yet.",
+            )),
             _ => None,
         };
         Some(
-            function()
-                .child(self.choices(mode, example, color, window, cx))
-                .when(!values.is_empty(), |body| {
-                    body.child(self.pictured(
-                        picture,
-                        color,
-                        &self.pictures[0],
-                        points,
-                        numbers,
-                        window,
-                    ))
-                })
-                .children(words.map(caption))
-                .when(values.iter().any(is_depth), |body| {
-                    body.child(note(
-                        "depth-note",
-                        "Depth is the same for all ducking pads. The other sources get quieter \
-                         while you speak.",
-                    ))
-                })
-                .when(*plays_own_sound, |body| {
-                    body.child(note(
-                        "sound-note",
-                        "This pad plays a sound of its own. oxicaster cannot change that yet.",
-                    ))
-                }),
+            body.child(self.pictured(picture, color, &self.pictures[0], points, numbers, window))
+                .child(caption(words))
+                .children(note),
         )
     }
 
@@ -600,6 +579,8 @@ impl Oxicaster {
             custom,
             message,
             send,
+            sends,
+            when,
             values,
             ..
         } = &pad.function
@@ -609,7 +590,7 @@ impl Oxicaster {
         let words = if custom.is_off() {
             Some(("default-note", default_words(pad.slot)))
         } else if custom.is_on() {
-            message_words(message, send, values).map(|words| ("message-note", words))
+            message_words(*sends, *when, values).map(|words| ("message-note", words))
         } else {
             None
         };
@@ -805,4 +786,128 @@ fn example(mode: usize, color: Rgba) -> Option<AnyElement> {
         .w(px(72.0))
         .h(px(26.0))
         .child(graph::draw_small(picture, color))))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::samples::{EFFECT, MIDI, MIXER, set, with_pad};
+    use crate::settings::read_pads;
+    use crate::state::{Node, Value};
+
+    fn read(tree: &Node) -> PadReading {
+        let [_, pad, ..] = read_pads(tree, 2);
+        pad.unwrap()
+    }
+
+    /// A pad with other values than usual.
+    fn pad_with(kind: i32, values: &[(&str, Value)]) -> PadReading {
+        let mut tree = with_pad(kind);
+        for (name, value) in values {
+            set(&mut tree, &[217, 8], name, value.clone());
+        }
+        read(&tree)
+    }
+
+    #[test]
+    fn a_summary_tells_what_a_pad_does() {
+        let mut tree = with_pad(EFFECT);
+        assert_eq!(summary(&read(&tree)), "No effects");
+        set(&mut tree, &[219, 2], "robotOn", Value::Bool(true));
+        assert_eq!(summary(&read(&tree)), "Robot voice 1");
+        set(&mut tree, &[219, 2], "echoOn", Value::Bool(true));
+        assert_eq!(summary(&read(&tree)), "Echo + Robot");
+
+        for (mode, words) in [
+            (0, "Censor -12.0 dB"),
+            (2, "Fade 1.5 s / 1.5 s"),
+            (3, "Mixer"),
+            (4, "Ducking -9.0 dB"),
+        ] {
+            let pad = pad_with(MIXER, &[("padMixerMode", Value::Int(mode))]);
+            assert_eq!(summary(&pad), words);
+        }
+
+        let number = ("padTriggerControl", Value::Int(60));
+        // Without a message of its own, the number does not count.
+        assert_eq!(summary(&pad_with(MIDI, &[number])), "CC 9");
+        for (kind, number, words) in [
+            (0, 60, "CC 60"),
+            (1, 60, "Note 60"),
+            (1, 128, "MIDI"),
+            (2, 60, "MIDI"),
+        ] {
+            let pad = pad_with(
+                MIDI,
+                &[
+                    ("padTriggerCustom", Value::Bool(true)),
+                    ("padTriggerControl", Value::Int(number)),
+                    ("padTriggerType", Value::Int(kind)),
+                ],
+            );
+            assert_eq!(summary(&pad), words);
+        }
+    }
+
+    #[test]
+    fn a_message_is_told_only_as_a_whole() {
+        let told = |name, value| {
+            let Function::Midi {
+                sends,
+                when,
+                values,
+                ..
+            } = pad_with(MIDI, &[(name, Value::Int(value))]).function
+            else {
+                panic!("not a MIDI pad");
+            };
+            message_words(sends, when, &values)
+        };
+        for (send, when) in [
+            (0, "when pressed"),
+            (1, "when released"),
+            (2, "when pressed and released"),
+        ] {
+            let words = format!("Sends control change 9 on channel 1 {when}. On is 127, off is 0.");
+            assert_eq!(told("padTriggerSend", send), Some(words));
+        }
+        let note = told("padTriggerType", 1).unwrap();
+        assert!(note.starts_with("Sends note 9 on channel 1 "), "{note}");
+        for (name, value) in [
+            ("padTriggerSend", 3),
+            ("padTriggerType", 2),
+            ("padTriggerChannel", 17),
+            ("padTriggerOff", -1),
+        ] {
+            assert_eq!(told(name, value), None, "{name}");
+        }
+    }
+
+    #[test]
+    fn a_mixer_pad_has_the_picture_of_its_function() {
+        let picture = |mode, trigger| {
+            let values = [
+                ("padMixerMode", Value::Int(mode)),
+                ("padMixerTriggerMode", Value::Int(trigger)),
+                ("padMixerFadeOutSeconds", Value::Double(0.5)),
+                ("padMixerFadeExcludeHost", Value::Bool(true)),
+            ];
+            mixer_picture(&pad_with(MIXER, &values).function, amount)
+        };
+        assert!(matches!(picture(0, 0), Some(Picture::Censor(-12.0))));
+        assert!(matches!(picture(4, 0), Some(Picture::Ducking(-9.0))));
+        for (trigger, latches) in [(0, false), (1, true)] {
+            let Some(Picture::Fade {
+                out,
+                into,
+                keeps_microphone: true,
+                is_latching,
+            }) = picture(2, trigger)
+            else {
+                panic!("not a fade");
+            };
+            assert_eq!((out, into, is_latching), (0.5, 1.5, latches));
+        }
+        assert!(picture(3, 0).is_none());
+    }
 }

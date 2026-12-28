@@ -23,6 +23,16 @@ const CENSOR: i32 = 0;
 const FADE: i32 = 2;
 const DUCKING: i32 = 4;
 
+const MOMENTARY: i32 = 0;
+const LATCHING: i32 = 1;
+
+const CONTROL_CHANGE: i32 = 0;
+const NOTE_MESSAGE: i32 = 1;
+
+const PRESS: i32 = 0;
+const RELEASE: i32 = 1;
+const BOTH: i32 = 2;
+
 /// The most characters a name was seen with.
 pub const NAME_LENGTH: usize = 40;
 
@@ -202,38 +212,91 @@ pub struct PadReading {
 impl PadReading {
     /// Which of the colors it has. `None` for an unexpected one.
     pub fn color_index(&self) -> Option<usize> {
-        self.color
-            .setting
-            .choices()
-            .position(|name| name == self.color.text)
+        self.color.choice
     }
 }
 
+/// What a press on a pad does over time.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Trigger {
+    /// On while it is held.
+    Momentary,
+    /// Each press turns it on or off.
+    Latching,
+}
+
+pub struct TriggerReading {
+    pub reading: Reading,
+    /// `None` for an unexpected value.
+    pub is: Option<Trigger>,
+}
+
+#[expect(
+    clippy::large_enum_variant,
+    reason = "there are four pads at most, for one frame"
+)]
 pub enum Function {
     Sound,
     Effect {
-        trigger: Reading,
+        trigger: TriggerReading,
         voices: Vec<VoiceReading>,
     },
     Mixer {
-        trigger: Reading,
+        trigger: TriggerReading,
         mode: Reading,
-        values: Vec<Reading>,
-        /// Only for fades.
-        exclude: Option<Reading>,
-        /// Whether it is a censor pad with another sound than the usual one.
-        plays_own_sound: bool,
+        /// `None` for an unexpected mode.
+        does: Option<MixerReading>,
     },
     Midi {
-        trigger: Reading,
+        trigger: TriggerReading,
         custom: Reading,
         message: Reading,
         send: Reading,
+        /// What `message` and `send` stand for. `None` for an unexpected value.
+        sends: Option<Message>,
+        when: Option<Send>,
         /// Control or note, channel, on, off.
-        values: Vec<Reading>,
+        values: [Reading; 4],
     },
     /// Another `padType`, or several nodes for one pad.
     Unknown,
+}
+
+/// What a mixer pad does, with the values it has for that.
+#[expect(
+    clippy::large_enum_variant,
+    reason = "there are four pads at most, for one frame"
+)]
+pub enum MixerReading {
+    Censor {
+        trim: Reading,
+        /// Whether it has another sound than the usual one.
+        plays_own_sound: bool,
+    },
+    Fade {
+        out: Reading,
+        into: Reading,
+        /// Whether the Microphone stays as it is.
+        exclude: Reading,
+    },
+    Ducking {
+        depth: Reading,
+    },
+}
+
+/// What a MIDI pad sends.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Message {
+    ControlChange,
+    Note,
+}
+
+/// When a MIDI pad sends it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Send {
+    PressAndRelease,
+    Press,
+    Release,
 }
 
 pub struct VoiceReading {
@@ -301,10 +364,18 @@ fn read_pad(nodes: &Nodes, slot: Slot) -> Option<PadReading> {
     let node = slot.pads(nodes).next()?;
     let read = |property| slot.setting(property).read(nodes, None);
     let is_true = |name| node.property(name) == Some(&Value::Bool(true));
+    let trigger = |property: &'static Property| TriggerReading {
+        reading: read(property),
+        is: match slot.code(property.name, nodes) {
+            Some(MOMENTARY) => Some(Trigger::Momentary),
+            Some(LATCHING) => Some(Trigger::Latching),
+            _ => None,
+        },
+    };
     let function = match slot.code("padType", nodes) {
         Some(SOUND) => Function::Sound,
         Some(EFFECT) => Function::Effect {
-            trigger: read(&EFFECT_TRIGGER),
+            trigger: trigger(&EFFECT_TRIGGER),
             voices: VOICES
                 .iter()
                 .map(|(voice, switch, values)| VoiceReading {
@@ -317,37 +388,55 @@ fn read_pad(nodes: &Nodes, slot: Slot) -> Option<PadReading> {
                 })
                 .collect(),
         },
-        Some(MIXER) => {
-            let mode = slot.code(MODE.name, nodes);
-            Function::Mixer {
-                trigger: read(&MIXER_TRIGGER),
-                mode: read(&MODE),
-                values: match mode {
-                    Some(CENSOR) => vec![read(&TRIM)],
-                    Some(FADE) => vec![read(&FADE_OUT), read(&FADE_IN)],
-                    Some(DUCKING) => vec![read(&DEPTH)],
-                    _ => Vec::new(),
+        Some(MIXER) => Function::Mixer {
+            trigger: trigger(&MIXER_TRIGGER),
+            mode: read(&MODE),
+            does: match slot.code(MODE.name, nodes) {
+                Some(CENSOR) => Some(MixerReading::Censor {
+                    trim: read(&TRIM),
+                    plays_own_sound: is_true("padMixerCensorCustom"),
+                }),
+                Some(FADE) => Some(MixerReading::Fade {
+                    out: read(&FADE_OUT),
+                    into: read(&FADE_IN),
+                    exclude: read(&EXCLUDE),
+                }),
+                Some(DUCKING) => Some(MixerReading::Ducking {
+                    depth: read(&DEPTH),
+                }),
+                _ => None,
+            },
+        },
+        Some(MIDI) => {
+            let sends = match slot.code(MESSAGE.name, nodes) {
+                Some(CONTROL_CHANGE) => Some(Message::ControlChange),
+                Some(NOTE_MESSAGE) => Some(Message::Note),
+                _ => None,
+            };
+            Function::Midi {
+                trigger: trigger(&MIDI_TRIGGER),
+                custom: read(&CUSTOM),
+                message: read(&MESSAGE),
+                send: read(&SEND),
+                sends,
+                when: match slot.code(SEND.name, nodes) {
+                    Some(BOTH) => Some(Send::PressAndRelease),
+                    Some(PRESS) => Some(Send::Press),
+                    Some(RELEASE) => Some(Send::Release),
+                    _ => None,
                 },
-                exclude: (mode == Some(FADE)).then(|| read(&EXCLUDE)),
-                plays_own_sound: mode == Some(CENSOR) && is_true("padMixerCensorCustom"),
+                values: [
+                    read(if sends == Some(Message::Note) {
+                        &NOTE
+                    } else {
+                        &CONTROL
+                    }),
+                    read(&CHANNEL),
+                    read(&ON),
+                    read(&OFF),
+                ],
             }
         }
-        Some(MIDI) => Function::Midi {
-            trigger: read(&MIDI_TRIGGER),
-            custom: read(&CUSTOM),
-            message: read(&MESSAGE),
-            send: read(&SEND),
-            values: vec![
-                read(if slot.code(MESSAGE.name, nodes) == Some(NOTE_MESSAGE) {
-                    &NOTE
-                } else {
-                    &CONTROL
-                }),
-                read(&CHANNEL),
-                read(&ON),
-                read(&OFF),
-            ],
-        },
         _ => Function::Unknown,
     };
     Some(PadReading {
@@ -531,7 +620,7 @@ const SECONDS: Unit = Unit::Direct {
 /// What a control or a note of MIDI can be.
 const SEVEN_BITS: Unit = Unit::Whole { min: 0, max: 127 };
 
-const TRIGGER: Unit = Unit::Choice(&[("Momentary", 0), ("Latching", 1)]);
+const TRIGGER: Unit = Unit::Choice(&[("Momentary", MOMENTARY), ("Latching", LATCHING)]);
 
 static NAME: Property = pad("Name", "padName", Unit::Name);
 static COLOR: Property = pad(
@@ -584,18 +673,20 @@ static DEPTH: Property = changeable(
     Group::Pads,
 );
 
-const NOTE_MESSAGE: i32 = 1;
-
 static CUSTOM: Property = pad("Custom", "padTriggerCustom", Unit::Switch);
 static MESSAGE: Property = pad(
     "Message",
     "padTriggerType",
-    Unit::Choice(&[("Control change", 0), ("Note", NOTE_MESSAGE)]),
+    Unit::Choice(&[("Control change", CONTROL_CHANGE), ("Note", NOTE_MESSAGE)]),
 );
 static SEND: Property = pad(
     "Send",
     "padTriggerSend",
-    Unit::Choice(&[("Press and release", 2), ("Press", 0), ("Release", 1)]),
+    Unit::Choice(&[
+        ("Press and release", BOTH),
+        ("Press", PRESS),
+        ("Release", RELEASE),
+    ]),
 );
 static CONTROL: Property = pad("Control", "padTriggerControl", SEVEN_BITS);
 static NOTE: Property = pad("Note", "padTriggerControl", SEVEN_BITS);

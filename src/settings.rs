@@ -14,8 +14,9 @@ mod pads;
 mod tests;
 
 pub use pads::{
-    Dot, Function, NAME_LENGTH, PadReading, Slot, Voice, VoiceReading, can_be_in_name, count_banks,
-    device_bank, first_voice, read_dots, read_pads,
+    Dot, Function, Message, MixerReading, NAME_LENGTH, PadReading, Send, Slot, Trigger,
+    TriggerReading, Voice, VoiceReading, can_be_in_name, count_banks, device_bank, first_voice,
+    read_dots, read_pads,
 };
 
 use crate::state::{Change, Node, Path, Value};
@@ -148,6 +149,10 @@ pub struct Reading {
     /// Where a slider for it stands. `None` for any other control and for an
     /// unexpected value.
     pub position: Option<f64>,
+    /// Whether a switch is on. `None` for anything else and for an unexpected value.
+    pub switch: Option<bool>,
+    /// Which of `Setting::choices` it is. `None` like for `switch`.
+    pub choice: Option<usize>,
     /// `None` when the setting cannot be changed.
     pub control: Option<Control>,
 }
@@ -155,13 +160,13 @@ pub struct Reading {
 impl Reading {
     /// Whether this is a switch that is on.
     pub fn is_on(&self) -> bool {
-        self.text == "on"
+        self.switch == Some(true)
     }
 
     /// Whether this is a switch that is off, and not one the device does not have
     /// as expected.
     pub fn is_off(&self) -> bool {
-        self.text == "off"
+        self.switch == Some(false)
     }
 }
 
@@ -591,6 +596,14 @@ impl Setting {
         (position * steps).round() / steps + 0.0
     }
 
+    /// All positions a slider can stop at, from its lower end.
+    pub fn stops(self) -> impl Iterator<Item = f64> {
+        let (min, max) = self.range();
+        let steps = self.property.unit.steps_per_one();
+        let last = ((max - min) * steps).round() as u32;
+        (0..=last).map(move |i| min + f64::from(i) / steps)
+    }
+
     /// The next position above or below that a slider can stop at.
     pub fn step(self, position: f64, up: bool) -> f64 {
         // More than the error of a value in single precision, less than a step.
@@ -788,6 +801,8 @@ impl Setting {
                 .and_then(|v| property.unit.show(v))
                 .unwrap_or_else(|| UNAVAILABLE.into()),
             position: value.and_then(|v| self.position(v)),
+            switch: value.and_then(|v| property.unit.switch(v)),
+            choice: value.and_then(|v| property.unit.chosen(v)),
             control: self.control(nodes),
         }
     }
@@ -855,9 +870,9 @@ impl Setting {
             return None;
         }
         match (&self.property.unit, self.value(nodes)?) {
-            (Unit::Switch | Unit::Link, Value::Bool(on)) => Some(Control::Switch(*on)),
-            (Unit::Bypass, Value::Bool(off)) => Some(Control::Switch(!off)),
-            (unit @ Unit::Coded { .. }, Value::Int(code)) => unit.is_on(*code).map(Control::Switch),
+            (unit @ (Unit::Switch | Unit::Link | Unit::Bypass | Unit::Coded { .. }), value) => {
+                unit.switch(value).map(Control::Switch)
+            }
             // Only the microphones can be selected.
             (Unit::Selected, Value::Int(input)) => self
                 .channel()
@@ -1576,11 +1591,13 @@ impl Unit {
         }
     }
 
-    /// Whether a switch with this number is on. `None` for an unexpected one.
-    fn is_on(&self, code: i32) -> Option<bool> {
-        match self {
-            Self::Coded { on, .. } if code == *on => Some(true),
-            Self::Coded { off, .. } if off.contains(&code) => Some(false),
+    /// Whether a switch is on. `None` for anything else and for an unexpected value.
+    fn switch(&self, value: &Value) -> Option<bool> {
+        match (self, value) {
+            (Self::Switch | Self::Link, Value::Bool(on)) => Some(*on),
+            (Self::Bypass, Value::Bool(off)) => Some(!off),
+            (Self::Coded { on, .. }, Value::Int(code)) if code == on => Some(true),
+            (Self::Coded { off, .. }, Value::Int(code)) if off.contains(code) => Some(false),
             _ => None,
         }
     }
@@ -1598,19 +1615,21 @@ impl Unit {
 
     /// `None` when the value has another type or range than expected.
     fn show(&self, value: &Value) -> Option<String> {
-        let switch = |on: bool| Some(if on { "on" } else { "off" }.to_owned());
+        if let Some(on) = self.switch(value) {
+            let words = match (self, on) {
+                (Self::Link, true) => "linked",
+                (Self::Link, false) => "not linked",
+                (_, true) => "on",
+                (_, false) => "off",
+            };
+            return Some(words.into());
+        }
         match (self, value) {
             (Self::Decibel(_), Value::Int(v)) => Some(format!("{v} dB")),
             (Self::Whole { .. }, Value::Int(v)) => Some(v.to_string()),
             (Self::Name, Value::Text(name)) => Some(name.clone()),
             (Self::Choice(_) | Self::Parts { .. }, value) => {
                 self.names().nth(self.chosen(value)?).map(Into::into)
-            }
-            (Self::Coded { .. }, Value::Int(code)) => switch(self.is_on(*code)?),
-            (Self::Switch, Value::Bool(on)) => switch(*on),
-            (Self::Bypass, Value::Bool(off)) => switch(!off),
-            (Self::Link, Value::Bool(linked)) => {
-                Some(if *linked { "linked" } else { "not linked" }.into())
             }
             (Self::LevelText, Value::Text(text)) => Self::Percent.show_raw(level(text)?),
             (_, Value::Double(raw)) => self.show_raw(*raw),

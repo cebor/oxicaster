@@ -446,9 +446,7 @@ impl Oxicaster {
         let setting = reading.setting;
         let id = setting.id();
         let height = values::number_height(Sizes::new(window).is_low);
-        let chosen = reading
-            .position
-            .map(|position| (position * 3.0).round() as usize);
+        let chosen = reading.position.map(|position| setting.snap(position));
         self.explains(radio_group(reading), setting, cx)
             .flex_1()
             .min_w_0()
@@ -461,21 +459,19 @@ impl Oxicaster {
                     this.restore(&[setting], cx);
                 }
             }))
-            .children((0..4).map(|i| {
-                let is_chosen = chosen == Some(i);
+            .children(setting.stops().enumerate().map(|(i, stop)| {
+                let is_chosen = chosen == Some(stop);
                 let ink = if is_chosen { color } else { theme::unlit() };
-                let position = i as f64 / 3.0;
-                let slope = setting.amount(position);
-                let words = format!("{slope} dB/Oct");
+                let words = setting.show(stop);
                 let shape = Picture::HighPass {
                     frequency: 100.0,
-                    slope,
+                    slope: setting.amount(stop),
                 };
                 pressable(format!("{id}-{i}"), Role::RadioButton)
                     .aria_label(words.clone())
                     .aria_toggled(toggled(is_chosen))
                     .on_click(cx.listener(move |this, _, _, cx| {
-                        this.set_to(setting, position, cx);
+                        this.set_to(setting, stop, cx);
                     }))
                     .flex_1()
                     .min_w_0()
@@ -638,7 +634,8 @@ impl Oxicaster {
             }
             Effect::Exciter => {
                 let (low, high) = (words("aphexBBDrive")?, words("aphexAEMix")?);
-                if low == "0 %" && high == "0 %" {
+                let is_none = |amount: f64| (amount * 100.0).round() == 0.0;
+                if is_none(amount("aphexBBDrive")?) && is_none(amount("aphexAEMix")?) {
                     "Adds nothing: Drive and Harmonics are at 0 %".into()
                 } else {
                     format!("Adds harmonics: {low} in the lows, {high} in the highs")
@@ -975,8 +972,8 @@ fn panned(microphone: &MicrophoneReading) -> Option<String> {
         .effect(Effect::Panning)
         .filter(|panning| panning.switch.is_on())?;
     let pan = panning.value("channelPan")?;
-    (pan.position.is_some() && pan.text != "center")
-        .then(|| format!("Panned {}. Change it in Advanced.", pan.text))
+    let side = pan.setting.snap(pan.position?);
+    (side != pan.setting.neutral()).then(|| format!("Panned {}. Change it in Advanced.", pan.text))
 }
 
 /// One picture of an effect, with the values that are set in it.

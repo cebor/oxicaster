@@ -2,8 +2,8 @@
 //! together by hand here, so that a mistake of the encoder shows.
 
 use super::{
-    ChannelReading, Control, Effect, Function, MicrophoneReading, PadReading, Reading, Setting,
-    Slot, Source, Write, read, read_pads, select,
+    ChannelReading, Control, Effect, Function, MicrophoneReading, MixerReading, PadReading,
+    Reading, Setting, Slot, Source, Write, read, read_pads, select,
 };
 use crate::samples::{EFFECT, MIDI, MIXER, SOUND, add, pad, set, streamer_x, voices, with_pad};
 use crate::state::{Change, Node, Value};
@@ -420,7 +420,7 @@ fn pad_readings(tree: &Node) -> Vec<Reading> {
     let mut readings = vec![pad.name, pad.color];
     match pad.function {
         Function::Effect { trigger, voices } => {
-            readings.push(trigger);
+            readings.push(trigger.reading);
             for voice in voices {
                 readings.push(voice.switch);
                 readings.extend(voice.values);
@@ -429,13 +429,17 @@ fn pad_readings(tree: &Node) -> Vec<Reading> {
         Function::Mixer {
             trigger,
             mode,
-            values,
-            exclude,
-            ..
+            does,
         } => {
-            readings.extend([trigger, mode]);
-            readings.extend(values);
-            readings.extend(exclude);
+            readings.extend([trigger.reading, mode]);
+            match does {
+                Some(MixerReading::Censor { trim, .. }) => readings.push(trim),
+                Some(MixerReading::Fade { out, into, exclude }) => {
+                    readings.extend([out, into, exclude]);
+                }
+                Some(MixerReading::Ducking { depth }) => readings.push(depth),
+                None => {}
+            }
         }
         Function::Midi {
             trigger,
@@ -443,8 +447,9 @@ fn pad_readings(tree: &Node) -> Vec<Reading> {
             message,
             send,
             values,
+            ..
         } => {
-            readings.extend([trigger, custom, message, send]);
+            readings.extend([trigger.reading, custom, message, send]);
             readings.extend(values);
         }
         Function::Sound | Function::Unknown => {}
@@ -740,4 +745,52 @@ fn robot_disguise_and_pitch_exclude_each_other() {
     for name in OTHERS {
         assert!(excluded(name).is_empty(), "{name}");
     }
+}
+
+#[test]
+fn a_locked_switch_or_choice_can_still_be_read() {
+    let mut tree = streamer_x();
+    set(&mut tree, &[28], "hpfOn", Value::Bool(true));
+    let advanced = "channelAdvancedProcessing";
+    set(&mut tree, &[28], advanced, Value::Bool(false));
+    let reading = microphone(&tree, Source::Microphone);
+    let high_pass = &reading.effect(Effect::HighPass).unwrap().switch;
+    assert!(high_pass.control.is_none());
+    assert_eq!(high_pass.switch, Some(true));
+    // The property is true while it is off.
+    let bypass = "channelBypassProcessing";
+    set(&mut tree, &[28], bypass, Value::Bool(true));
+    assert!(microphone(&tree, Source::Microphone).processing.is_off());
+
+    let tree = with_pad(SOUND);
+    let color = read_pad(&tree).color;
+    assert!(color.control.is_none());
+    assert_eq!(color.choice, Some(8));
+}
+
+#[test]
+fn an_unexpected_switch_or_choice_is_neither() {
+    let mut tree = streamer_x();
+    set(&mut tree, &[28], "hpfOn", Value::Int(1));
+    set(&mut tree, &[191], "inputPower", Value::Int(2));
+    let reading = microphone(&tree, Source::Microphone);
+    let high_pass = &reading.effect(Effect::HighPass).unwrap().switch;
+    for switch in [high_pass, reading.phantom.as_ref().unwrap()] {
+        assert_eq!(switch.switch, None, "{}", switch.title);
+        assert!(!switch.is_on() && !switch.is_off(), "{}", switch.title);
+    }
+    // A number is neither, whatever it is.
+    assert_eq!((reading.gain.switch, reading.gain.choice), (None, None));
+
+    let mut tree = with_pad(SOUND);
+    set(&mut tree, &[217, 8], "padColourIndex", Value::Int(12));
+    assert_eq!(read_pad(&tree).color.choice, None);
+}
+
+#[test]
+fn a_slope_has_four_stops() {
+    let slope = effect_setting(&streamer_x(), Source::Microphone, "hpfSlope");
+    let shown: Vec<_> = slope.stops().map(|stop| slope.show(stop)).collect();
+    assert_eq!(shown, ["6 dB/Oct", "12 dB/Oct", "18 dB/Oct", "24 dB/Oct"]);
+    assert!(slope.stops().all(|stop| slope.snap(stop) == stop));
 }

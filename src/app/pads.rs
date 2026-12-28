@@ -16,7 +16,8 @@ use super::parts::{
 };
 use super::{Oxicaster, theme};
 use crate::settings::{
-    self, Control, Dot, Function, Group, PadReading, Reading, Setting, Slot, VoiceReading,
+    self, Control, Dot, Function, Group, PadReading, Reading, Setting, Slot, Trigger,
+    TriggerReading, VoiceReading,
 };
 use crate::state::Node;
 
@@ -298,13 +299,12 @@ impl Oxicaster {
     }
 
     /// What a press on the pad does over time.
-    fn trigger(&self, trigger: &Reading, cx: &mut Context<Self>) -> Div {
+    fn trigger(&self, trigger: &TriggerReading, cx: &mut Context<Self>) -> Div {
         let small = || div().text_size(SMALL).text_color(theme::text_muted());
-        let words = match trigger.text.as_str() {
-            "Latching" => Some("Each press turns it on or off"),
-            "Momentary" => Some("On while it is held"),
-            _ => None,
-        };
+        let words = trigger.is.map(|trigger| match trigger {
+            Trigger::Momentary => "On while it is held",
+            Trigger::Latching => "Each press turns it on or off",
+        });
         div()
             .flex()
             .flex_1()
@@ -320,7 +320,7 @@ impl Oxicaster {
                     .children(words.map(|words| said("trigger-note", words).truncate())),
             )
             .child(small().flex_none().child(text!("Trigger")))
-            .child(self.segments(trigger, cx))
+            .child(self.segments(&trigger.reading, cx))
     }
 
     /// Whether a press on the pad is heard now, and clearing it.
