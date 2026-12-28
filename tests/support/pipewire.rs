@@ -67,6 +67,32 @@ pub struct PipeWire {
     dir: PathBuf,
 }
 
+/// Sound that is being recorded.
+pub struct Recording {
+    _recorder: Process,
+    file: PathBuf,
+}
+
+impl Recording {
+    /// The peaks of all tenths of a second so far, from 0 to 1.
+    pub fn peaks(&self) -> Vec<f32> {
+        const HEADER: usize = 128;
+        let bytes = fs::read(&self.file).unwrap();
+        bytes[HEADER..]
+            .as_chunks::<4>()
+            .0
+            .as_chunks::<9_600>()
+            .0
+            .iter()
+            .map(|part| {
+                part.iter()
+                    .map(|sample| f32::from_le_bytes(*sample).abs())
+                    .fold(0.0, f32::max)
+            })
+            .collect()
+    }
+}
+
 /// A made-up sound card. What is played into it can be recorded from it, like
 /// the stream mix of a Streamer X.
 pub struct Card {
@@ -163,13 +189,94 @@ impl PipeWire {
     /// Plays a tone with a peak of -6 dB into a device until the value is
     /// dropped or a minute is over.
     pub fn play_tone(&self, device: &str) -> Process {
+        self.play(&["--target", device])
+    }
+
+    /// The same as a program does that leaves the choice to the system.
+    pub fn play_tone_anywhere(&self) -> Process {
+        self.play(&[])
+    }
+
+    fn play(&self, options: &[&str]) -> Process {
         let file = self.dir.join("tone.wav");
         fs::write(&file, wav(&tone(), 60)).unwrap();
         spawn(
             command(&self.dir, "pw-cat")
-                .args(["--playback", "--target", device])
+                .arg("--playback")
+                .args(options)
                 .arg(file),
         )
+    }
+
+    /// Records from a microphone until the value is dropped.
+    pub fn record(&self, device: &str) -> Recording {
+        let file = self.dir.join(format!("{device}.wav"));
+        let _ = fs::remove_file(&file);
+        let recorder = spawn(
+            command(&self.dir, "pw-cat")
+                .args(["--record", "--target", device, "--format", "f32"])
+                .args(["--rate", "48000", "--channels", "2"])
+                .arg(&file),
+        );
+        until("nothing is recorded", || {
+            (fs::metadata(&file).ok()?.len() > 48_000).then_some(())
+        });
+        Recording {
+            _recorder: recorder,
+            file,
+        }
+    }
+
+    /// The output the user chose, by name.
+    pub fn chosen_output(&self) -> Option<String> {
+        self.output("default.configured.audio.sink")
+    }
+
+    fn output(&self, key: &str) -> Option<String> {
+        self.objects()
+            .iter()
+            .filter_map(|object| object["metadata"].as_array())
+            .flatten()
+            .find(|entry| entry["key"] == key)
+            .and_then(|entry| Some(entry["value"]["name"].as_str()?.to_owned()))
+    }
+
+    /// Chooses the default output, as the settings of a desktop do.
+    pub fn choose_output(&self, name: &str) {
+        let value = format!("{{\"name\":\"{name}\"}}");
+        let key = "default.configured.audio.sink";
+        let done = command(&self.dir, "pw-metadata")
+            .args(["0", key, &value, "Spa:String:JSON"])
+            .stdout(Stdio::null())
+            .status()
+            .unwrap();
+        assert!(done.success());
+        until("the output is not used", || {
+            (self.output("default.audio.sink")? == name).then_some(())
+        });
+    }
+
+    /// Sets the volume of a device, as volume keys do.
+    pub fn set_volume(&self, name: &str, volume: f32) {
+        let id = self.device(name).unwrap()["id"].to_string();
+        let properties = format!("{{ channelVolumes = [ {volume} {volume} ] }}");
+        let done = command(&self.dir, "pw-cli")
+            .args(["set-param", &id, "Props", &properties])
+            .stdout(Stdio::null())
+            .status()
+            .unwrap();
+        assert!(done.success());
+    }
+
+    /// Whether there is a device with this name.
+    pub fn has(&self, name: &str) -> bool {
+        self.device(name).is_some()
+    }
+
+    fn device(&self, name: &str) -> Option<Value> {
+        self.objects()
+            .into_iter()
+            .find(|object| object["info"]["props"]["node.name"] == name)
     }
 
     fn objects(&self) -> Vec<Value> {

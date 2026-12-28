@@ -51,6 +51,294 @@ fn a_missing_streamer_x_is_not_replaced() {
     app.shows_part("No live displays: PipeWire has no microphone of the Streamer X");
 }
 
+/// The name of System among the devices of PipeWire.
+const SYSTEM: &str = "oxicaster.system";
+
+/// A Streamer X and speakers, which are the output the user chose, and the app
+/// that shows its Virtual sources.
+struct Studio {
+    // Ends first, as the app would without its device.
+    app: App,
+    link: Link,
+    _cards: [support::pipewire::Card; 2],
+    pipewire: PipeWire,
+    device: SimulatedDevice,
+    scratch: Scratch,
+}
+
+impl Studio {
+    fn new() -> Self {
+        let scratch = Scratch::new();
+        let pipewire = PipeWire::start(&scratch);
+        let speakers = pipewire.plug("speakers", "0x1234", "0x5678");
+        let streamer = pipewire.plug("streamer", "0x19f7", "0x0038");
+        pipewire.choose_output("speakers-playback");
+        let device = SimulatedDevice::new(&scratch);
+        let (app, link) = Self::open(&scratch, &device, &pipewire);
+        Self {
+            app,
+            link,
+            _cards: [speakers, streamer],
+            pipewire,
+            device,
+            scratch,
+        }
+    }
+
+    fn open(scratch: &Scratch, device: &SimulatedDevice, pipewire: &PipeWire) -> (App, Link) {
+        let app = listening(scratch, device, pipewire);
+        app.enlarge();
+        app.tap("#connect");
+        let mut link = device.accept();
+        link.send_reports(&streamer_x());
+        app.tap_when_shown("#choose-usb-1");
+        (app, link)
+    }
+
+    fn turn_on(&self) {
+        self.app.tap("#virtual-sources");
+        self.app.reads("virtual-sources", "On");
+        // It is there before it is the default.
+        self.app.reads("system-level", "100 %");
+        assert!(self.pipewire.has(SYSTEM));
+        wait_until(|| self.pipewire.chosen_output().as_deref() == Some(SYSTEM));
+    }
+
+    fn turn_off(&self) {
+        self.app.tap("#virtual-sources");
+        self.app.reads("virtual-sources", "Off");
+        wait_until(|| self.services().is_empty());
+    }
+
+    /// The processes of the service for this PipeWire.
+    fn services(&self) -> Vec<String> {
+        let command = format!("^oxicaster mix {}$", self.pipewire.socket().display());
+        let output = std::process::Command::new("pgrep")
+            .args(["-f", &command])
+            .output()
+            .unwrap();
+        let found = String::from_utf8(output.stdout).unwrap();
+        found.lines().map(str::to_owned).collect()
+    }
+
+    fn kill_service(&self) {
+        for id in self.services() {
+            let killed = std::process::Command::new("kill")
+                .args(["-KILL", &id])
+                .status();
+            assert!(killed.unwrap().success());
+        }
+        wait_until(|| self.services().is_empty());
+    }
+}
+
+fn wait_until(is_so: impl Fn() -> bool) {
+    let end = std::time::Instant::now() + WAIT;
+    while !is_so() {
+        assert!(std::time::Instant::now() < end, "it does not become so");
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+}
+
+fn a_moment() {
+    std::thread::sleep(std::time::Duration::from_secs(1));
+}
+
+#[test]
+fn programs_reach_the_streamer_x_through_system() {
+    let studio = Studio::new();
+    let app = &studio.app;
+    let _program = studio.pipewire.play_tone_anywhere();
+    a_moment();
+    app.shows("silent");
+    app.reads("virtual-sources", "Off");
+    assert!(studio.services().is_empty());
+    assert!(!studio.pipewire.has(SYSTEM));
+
+    studio.turn_on();
+    assert_eq!(studio.services().len(), 1);
+    // As loud as it was played.
+    app.shows("-6 dB");
+    // The device gets nothing for it.
+    let Studio { app, link, .. } = studio;
+    drop(app);
+    assert!(link.received_after_handshake().is_empty());
+}
+
+#[test]
+fn fader_and_mute_of_system_change_what_arrives() {
+    let studio = Studio::new();
+    let app = &studio.app;
+    let _program = studio.pipewire.play_tone_anywhere();
+    studio.turn_on();
+    app.shows("-6 dB");
+    // The volume controls of the desktops use this scale too: 90 % is -2.7 dB.
+    for _ in 0..10 {
+        press(app, "#system-level", "down");
+    }
+    app.reads("system-level", "90 %");
+    app.shows("-9 dB");
+    app.tap("#system-mute");
+    app.reads("system-mute", "Muted");
+    app.shows("silent");
+    app.tap("#system-mute");
+    app.shows("-9 dB");
+
+    // Volume keys do this.
+    studio.pipewire.set_volume(SYSTEM, 0.512);
+    app.reads("system-level", "80 %");
+    app.shows("-12 dB");
+    // Desktops can go beyond the original loudness, oxicaster does not.
+    studio.pipewire.set_volume(SYSTEM, 3.0);
+    app.reads("system-level", "100 %");
+    app.shows("-6 dB");
+}
+
+#[test]
+fn the_fader_of_system_follows_the_hand() {
+    let studio = Studio::new();
+    let app = &studio.app;
+    studio.turn_on();
+    // A click changes nothing.
+    app.tap("#system-level");
+    app.reads("system-level", "100 %");
+    drag(app, "#system-level", -60.0, "4", "100");
+    wait_until(|| !app.tree().contains("text=\"100 %\""));
+    let [x, y, w, h] = place(app, "#system-level");
+    let (x, y) = ((x + w / 2.0).to_string(), y + h / 2.0);
+    let before = level_of(app);
+    app.ctl(&["move", &x, &y.to_string()]);
+    app.ctl(&["down"]);
+    app.ctl(&["move", &x, &(y + 40.0).to_string()]);
+    assert!(level_of(app) < before);
+    app.ctl(&["key", "esc"]);
+    app.ctl(&["up"]);
+    app.reads("system-level", &format!("{before} %"));
+}
+
+fn level_of(app: &App) -> u32 {
+    let tree = app.tree();
+    let line = tree.lines().find(|l| l.contains("id=system-level-text "));
+    let (_, words) = line.unwrap().split_once("text=\"").unwrap();
+    words.split(' ').next().unwrap().parse().unwrap()
+}
+
+#[test]
+fn the_sound_goes_on_without_the_window() {
+    let studio = Studio::new();
+    let _program = studio.pipewire.play_tone_anywhere();
+    studio.turn_on();
+    press(&studio.app, "#system-level", "down");
+    studio.app.reads("system-level", "99 %");
+    studio.app.shows("-6 dB");
+    let recording = studio.pipewire.record("streamer-capture");
+    a_moment();
+    let Studio {
+        mut app,
+        link,
+        device,
+        scratch,
+        pipewire,
+        _cards,
+    } = studio;
+    app.press_close().wait().unwrap();
+    app.host.wait().unwrap();
+    drop((app, link));
+    a_moment();
+    let peaks = recording.peaks();
+    let quietest = peaks[2..].iter().copied().fold(1.0, f32::min);
+    assert!(peaks.len() > 15, "{peaks:?}");
+    assert!(quietest > 0.4, "the sound was interrupted: {peaks:?}");
+
+    let (app, _link) = Studio::open(&scratch, &device, &pipewire);
+    app.reads("virtual-sources", "On");
+    app.reads("system-level", "99 %");
+}
+
+#[test]
+fn turning_it_off_brings_everything_back() {
+    let studio = Studio::new();
+    let _program = studio.pipewire.play_tone_anywhere();
+    studio.turn_on();
+    studio.app.shows("-6 dB");
+    studio.turn_off();
+    studio.app.shows("silent");
+    assert_eq!(
+        studio.pipewire.chosen_output().as_deref(),
+        Some("speakers-playback")
+    );
+    assert!(!studio.pipewire.has(SYSTEM));
+    // The program plays on.
+    let recording = studio.pipewire.record("speakers-capture");
+    a_moment();
+    let peaks = recording.peaks();
+    assert!(peaks[2..].iter().all(|peak| *peak > 0.4), "{peaks:?}");
+}
+
+#[test]
+fn another_output_the_user_chooses_stays() {
+    let studio = Studio::new();
+    studio.turn_on();
+    studio.pipewire.choose_output("streamer-playback");
+    let words = "System does not get the other programs: another default output is chosen.";
+    studio.app.shows(words);
+    studio.turn_off();
+    assert_eq!(
+        studio.pipewire.chosen_output().as_deref(),
+        Some("streamer-playback")
+    );
+    // The next time is a new choice.
+    studio.turn_on();
+    studio.app.loses(words);
+}
+
+#[test]
+fn the_earlier_output_survives_a_crash_of_the_service() {
+    let studio = Studio::new();
+    studio.turn_on();
+    studio.kill_service();
+    studio.app.shows("Off: their service ended.");
+    studio.app.reads("virtual-sources", "Off");
+    assert!(!studio.pipewire.has(SYSTEM));
+    studio.turn_on();
+    studio.turn_off();
+    assert_eq!(
+        studio.pipewire.chosen_output().as_deref(),
+        Some("speakers-playback")
+    );
+}
+
+/// Silence would be no good default output.
+#[test]
+fn without_the_streamer_x_the_default_output_stays() {
+    let scratch = Scratch::new();
+    let pipewire = PipeWire::start(&scratch);
+    let _speakers = pipewire.plug("speakers", "0x1234", "0x5678");
+    pipewire.choose_output("speakers-playback");
+    let device = SimulatedDevice::new(&scratch);
+    let (app, _link) = Studio::open(&scratch, &device, &pipewire);
+    app.tap("#virtual-sources");
+    app.shows("Silent: PipeWire has no playback device of the Streamer X.");
+    let chosen = || pipewire.chosen_output();
+    assert_eq!(chosen().as_deref(), Some("speakers-playback"));
+    // It is wired as soon as it is there.
+    let _streamer = pipewire.plug("streamer", "0x19f7", "0x0038");
+    wait_until(|| chosen().as_deref() == Some(SYSTEM));
+    app.loses("Silent: PipeWire has no playback device of the Streamer X.");
+}
+
+#[test]
+fn a_simulated_device_alone_has_no_virtual_sources() {
+    let (app, _link, _scratch) = real_tree();
+    app.tap("#choose-usb-1");
+    app.shows_part("Unavailable: a simulated device has no PipeWire.");
+    app.hides("id=virtual-sources ");
+    // A microphone brings its effects back.
+    app.hides("Effects of");
+    app.tap("#choose-headset");
+    app.shows("Effects of Headset");
+}
+
 #[test]
 fn another_pipewire_is_only_for_a_simulated_device() {
     let output = oxicaster()

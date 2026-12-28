@@ -8,6 +8,7 @@ use gpui::{
 
 use super::mixer::Sizes;
 use super::parts::{BODY, FONT, TITLE, button, panel, primary_button, scroll, tab};
+use super::sources::Lower;
 use super::{
     Cancel, ChooseHeadset, ChooseMicrophone, ChooseWireless, FocusNext, FocusPrevious, Oxicaster,
     Page, frame, theme,
@@ -263,17 +264,20 @@ impl Oxicaster {
 
     fn console(&self, tree: &Node, window: &Window, cx: &mut Context<Self>) -> Div {
         let channels = settings::read(tree);
-        let effects = channels
-            .iter()
-            .find(|channel| channel.source == self.chosen.source)
-            .and_then(|channel| Some((channel, channel.microphone.as_ref()?)))
-            .map(|(channel, microphone)| self.effects(channel, microphone, window, cx));
+        let lower = match self.lower {
+            Lower::VirtualSources => Some(self.virtual_sources(window, cx)),
+            Lower::Effects => channels
+                .iter()
+                .find(|channel| channel.source == self.chosen.source)
+                .and_then(|channel| Some((channel, channel.microphone.as_ref()?)))
+                .map(|(channel, microphone)| self.effects(channel, microphone, window, cx)),
+        };
         scroll("mixer", &self.scrolls.mixer, |area| {
             area.flex()
                 .flex_col()
                 .gap(Sizes::new(window).gap)
                 .child(self.mixer(&channels, window, cx))
-                .children(effects)
+                .children(lower)
         })
     }
 
@@ -362,7 +366,7 @@ impl Render for Oxicaster {
                 this.choose(Source::Wireless, cx);
             }))
             .on_action(cx.listener(|this, _: &Cancel, window, cx| {
-                if this.drag.is_some() {
+                if this.drag.is_some() || this.mixing.is_held() {
                     this.cancel_drag(cx);
                 } else if this.asking.is_some() {
                     this.dismiss(window, cx);

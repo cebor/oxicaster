@@ -9,6 +9,7 @@ mod mixer;
 mod motion;
 mod pads;
 mod parts;
+mod sources;
 mod theme;
 mod values;
 mod view;
@@ -30,6 +31,7 @@ use gpui::{
 use crate::device::Source;
 use crate::mirror::link::{Update, run_session};
 use crate::mirror::{self, Changed, Mirror, News, What};
+use crate::mix;
 use crate::settings::{self, Effect, Setting, Voice};
 use crate::sound::{self, Feed, Frame};
 use crate::sounds;
@@ -62,6 +64,8 @@ pub struct Options {
     pub sound: Option<Feed>,
     /// Where the sounds of the pads are in transfer mode.
     pub storage: Place,
+    /// The PipeWire for the Virtual sources. `None` for none.
+    pub mix: Option<mix::Place>,
 }
 
 pub fn run(options: Options) {
@@ -166,6 +170,8 @@ enum Page {
 pub struct Oxicaster {
     options: Options,
     page: Page,
+    lower: sources::Lower,
+    mixing: sources::Mixing,
     chosen: motion::Chosen,
     effect: Effect,
     /// The pad that is shown: its bank, its position there and the voice effect.
@@ -250,9 +256,18 @@ impl Oxicaster {
             cx.on_blur(typed, window, |this, _, cx| this.finish_typing(cx))
                 .detach();
         }
-        Self {
+        // Headless, nobody asked for the PipeWire of the user.
+        #[cfg(feature = "remote")]
+        let is_kept_out =
+            gpui_remote::is_headless() && matches!(options.mix, Some(mix::Place::User));
+        #[cfg(not(feature = "remote"))]
+        let is_kept_out = false;
+        let place = options.mix.clone().filter(|_| !is_kept_out);
+        let mut app = Self {
             options,
             page: Page::Mixer,
+            lower: sources::Lower::Effects,
+            mixing: sources::Mixing::new(place),
             chosen: motion::Chosen::new(settings::Source::Microphone),
             effect: Effect::Equalizer,
             bank: 0,
@@ -301,7 +316,9 @@ impl Oxicaster {
             next_recent: 0,
             hidden: HashSet::new(),
             show_hidden: false,
-        }
+        };
+        app.resume_mixing(cx);
+        app
     }
 
     fn connect(&mut self, window: &mut Window, cx: &mut Context<Self>) {

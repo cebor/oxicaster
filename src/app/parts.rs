@@ -44,6 +44,7 @@ assets![
     "icons/copy.svg",
     "icons/guitar.svg",
     "icons/headset.svg",
+    "icons/laptop.svg",
     "icons/layout-grid.svg",
     "icons/link.svg",
     "icons/mic.svg",
@@ -57,6 +58,8 @@ assets![
     "icons/unlink.svg",
     "icons/usb.svg",
     "icons/venetian-mask.svg",
+    "icons/volume-2.svg",
+    "icons/volume-x.svg",
     "icons/x.svg",
 ];
 

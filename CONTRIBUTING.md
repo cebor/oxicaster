@@ -13,6 +13,8 @@ GPL-licensed projects such as AccessCaster; reading them for facts is fine.
 - The development packages of GPUI's Linux platform, e.g. on Debian/Ubuntu
   `libxkbcommon-x11-dev libwayland-dev libfontconfig-dev libx11-xcb-dev
   libxcb1-dev`.
+- The development package of PipeWire and clang, for its bindings:
+  `libpipewire-0.3-dev clang`.
 
 ## Checks
 

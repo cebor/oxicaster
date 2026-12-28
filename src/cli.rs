@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 
 use crate::app;
 use crate::device::Source;
+use crate::mix;
 use crate::session::Session;
 use crate::sound::Feed;
 use crate::storage::Place;
@@ -25,8 +26,8 @@ Streamer X as JSON.
   --sound FILE     take the sound for the live displays from a file: stereo,
                    48 kHz, 32-bit little-endian float, without a header
   --pipewire SOCKET
-                   use the PipeWire with this socket instead of none; the live
-                   displays look for a Streamer X there without --sound
+                   use the PipeWire with this socket instead of none, for the
+                   Virtual sources and, without --sound, the live displays
   --storage DIR    use a directory as the drive with the sounds of the pads; it
                    needs a directory `pads`";
 
@@ -77,6 +78,10 @@ pub fn parse(args: impl Iterator<Item = OsString>) -> Result<Command, String> {
         .map(std::path::absolute)
         .transpose()
         .map_err(|e| format!("--pipewire: {e}"))?;
+    let mix = match (&simulate, &pipewire) {
+        (None, _) => Some(mix::Place::User),
+        (Some(_), socket) => socket.clone().map(mix::Place::Private),
+    };
     // The real sound belongs to the real device.
     let sound = match (&simulate, sound) {
         (None, _) => Some(Feed::StreamerX(None)),
@@ -96,6 +101,7 @@ pub fn parse(args: impl Iterator<Item = OsString>) -> Result<Command, String> {
             source,
             sound,
             storage,
+            mix,
         })
     })
 }

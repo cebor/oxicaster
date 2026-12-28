@@ -81,11 +81,15 @@ device, and never while the app is open.
 |`src/settings/pads.rs`|settings of the pads, which pads can be changed, clearing and making them, and giving them sounds|
 |`src/sounds.rs`|sound files on the computer: which can be loaded, and where old ones are kept|
 |`src/storage.rs`|the drive with the sounds in transfer mode: mounting it through UDisks2, and its files|
-| `src/backup.rs` | the dump saved before anything can be changed |
+|`src/mix.rs`|the Virtual sources: what the app and their service say to each other, and starting it|
+|`src/mix/service.rs`|the service, a process of its own that works only with PipeWire (`docs/adr/0004-mix-in-a-service-that-never-opens-the-device.md`)|
+|`src/mix/graph.rs`|its connection to PipeWire: the virtual device, the wires to the Streamer X, the default output|
+|`src/mix/saved.rs`|what the Virtual sources remember; only the service writes it|
+|`src/backup.rs`|the dump saved before anything can be changed|
 | `src/cli.rs` | arguments, `dump` |
 | `src/sound.rs` | the stream mix from PipeWire, its levels and spectrum |
 | `src/curves.rs` | what the effects do to a sound, computed |
-| `src/app/` | the app: `mod.rs` state of the view, `controls.rs` hands on controls, `view.rs` the window, `mixer.rs` and `effects.rs` the mixer page, `pads.rs` the page of the pads, `pads/functions.rs` what a pad does as pictures, points and numbers, `frame.rs` shadow, edges and title bar of the window, `graph.rs` pictures of effects, `values.rs` values as points and numbers, `motion.rs` motor faders, `inspector.rs` the device page, `parts.rs` shared parts, `theme.rs` colors |
+| `src/app/` | the app: `mod.rs` state of the view, `controls.rs` hands on controls, `view.rs` the window, `mixer.rs` and `effects.rs` the mixer page, `pads.rs` the page of the pads, `pads/functions.rs` what a pad does as pictures, points and numbers, `frame.rs` shadow, edges and title bar of the window, `graph.rs` pictures of effects, `values.rs` values as points and numbers, `motion.rs` motor faders, `sources.rs` the Virtual sources, `inspector.rs` the device page, `parts.rs` shared parts, `theme.rs` colors |
 | `packaging/` | icon, desktop files, udev rule and the scripts that build the packages, run by `.github/workflows/` |
 | `docs/images/take.sh` | takes the pictures of the README again, headless; run it when the mixer page looks different |
 |`tests/support/`|simulated Streamer X and message encoder, and a private PipeWire with made-up sound cards|
@@ -104,8 +108,10 @@ The live displays listen to the user's microphone. Tests and experiments give
 them a file with `--sound` instead (stereo, 48 kHz, f32, no header); with
 `--simulate` and without `--sound` there is no sound. `--pipewire SOCKET` names
 another PipeWire than the user's, such as that of `tests/support/pipewire.rs`, which
-has made-up sound cards; an agent never uses that of the user. Ask Felix before
-listening to the real microphone, and never save its sound.
+has made-up sound cards; an agent never uses that of the user. The service of the
+Virtual sources belongs to one PipeWire and outlives the app: it ends when that
+PipeWire ends or the switch is turned off. Ask Felix before listening to the real
+microphone, and never save its sound.
 
 ## Stack
 
