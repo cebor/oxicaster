@@ -210,10 +210,20 @@ impl PipeWire {
 
     /// Records from a microphone until the value is dropped.
     pub fn record(&self, device: &str) -> Recording {
+        self.record_with(device, "{}")
+    }
+
+    /// Records what is played into a device, as OBS does.
+    pub fn record_output(&self, device: &str) -> Recording {
+        self.record_with(device, "{ stream.capture.sink = true }")
+    }
+
+    fn record_with(&self, device: &str, properties: &str) -> Recording {
         let file = self.dir.join(format!("{device}.wav"));
         let _ = fs::remove_file(&file);
         let recorder = spawn(
             command(&self.dir, "pw-cat")
+                .env("PIPEWIRE_PROPS", properties)
                 .args(["--record", "--target", device, "--format", "f32"])
                 .args(["--rate", "48000", "--channels", "2"])
                 .arg(&file),
@@ -266,6 +276,21 @@ impl PipeWire {
             .status()
             .unwrap();
         assert!(done.success());
+    }
+
+    /// The devices in the menus of desktops and programs, by the name shown there.
+    pub fn shown_outputs(&self) -> Vec<String> {
+        let objects = self.objects();
+        let properties = objects.iter().map(|object| &object["info"]["props"]);
+        let mut outputs: Vec<_> = properties
+            .filter(|properties| properties["media.class"] == "Audio/Sink")
+            .map(|properties| {
+                let name = properties["node.description"].as_str();
+                name.unwrap_or_else(|| panic!("{properties}")).to_owned()
+            })
+            .collect();
+        outputs.sort();
+        outputs
     }
 
     /// Whether there is a device with this name.

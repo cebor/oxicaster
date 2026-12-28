@@ -11,7 +11,7 @@ use super::parts::{
     BODY, LARGE, SMALL, any, icon, knob, lit, panel, pressable, said, tab, toggled,
 };
 use super::{Oxicaster, theme};
-use crate::mix::{self, Level, News, Order, Place, State};
+use crate::mix::{self, Level, News, Order, Place, State, VirtualSource};
 use crate::settings::Source;
 
 /// What the panel below the mixer shows.
@@ -21,7 +21,7 @@ pub enum Lower {
     VirtualSources,
 }
 
-#[derive(Clone, Copy, PartialEq)]
+#[derive(PartialEq)]
 enum Phase {
     Off,
     /// The service has not said yet how it is.
@@ -32,6 +32,8 @@ enum Phase {
 
 /// The fader in the hand.
 struct Pull {
+    /// The key of its Virtual source.
+    key: String,
     from: Pixels,
     travel: Pixels,
     start: f64,
@@ -66,11 +68,17 @@ impl Mixing {
         self.pull.is_some()
     }
 
-    fn state(&self) -> Option<State> {
-        match self.phase {
+    fn state(&self) -> Option<&State> {
+        match &self.phase {
             Phase::On(state) => Some(state),
             _ => None,
         }
+    }
+
+    fn level(&self, key: &str) -> Option<Level> {
+        let sources = &self.state()?.sources;
+        let source = sources.iter().find(|source| source.key == key)?;
+        Some(source.level)
     }
 
     fn fail(&mut self, why: String) {
@@ -88,6 +96,15 @@ fn snap(position: f64) -> f64 {
 
 fn percent(position: f64) -> String {
     format!("{:.0} %", position * 100.0)
+}
+
+fn icon_of(key: &str) -> &'static str {
+    match key {
+        "game" => "gamepad-2",
+        "chat" => "message-circle",
+        "music" => "music",
+        _ => "laptop",
+    }
 }
 
 /// Above this height, the fader is drawn larger.
@@ -190,26 +207,30 @@ impl Oxicaster {
         }
     }
 
-    fn slide_system(&mut self, position: f64, cx: &mut Context<Self>) {
-        if let Phase::On(state) = &mut self.mixing.phase {
-            // It says the same in a moment.
-            state.system.position = position;
-            self.order(Order::Slide(position));
+    fn slide(&mut self, key: String, position: f64, cx: &mut Context<Self>) {
+        if let Phase::On(state) = &mut self.mixing.phase
+            && let Some(source) = state.sources.iter_mut().find(|source| source.key == key)
+        {
+            // The service says the same in a moment.
+            source.level.position = position;
+            self.order(Order::Slide(key, position));
             cx.notify();
         }
     }
 
-    fn mute_system(&mut self, cx: &mut Context<Self>) {
-        if let Some(state) = self.mixing.state() {
-            self.order(Order::Mute(!state.system.is_muted));
+    fn flip_mute(&mut self, key: &str, cx: &mut Context<Self>) {
+        if let Some(level) = self.mixing.level(key) {
+            self.order(Order::Mute(key.into(), !level.is_muted));
             cx.notify();
         }
     }
 
-    fn nudge_system(&mut self, up: bool, cx: &mut Context<Self>) {
-        if let Some(state) = self.mixing.state().filter(|_| self.mixing.pull.is_none()) {
+    fn nudge_level(&mut self, key: &str, up: bool, cx: &mut Context<Self>) {
+        if self.mixing.pull.is_none()
+            && let Some(level) = self.mixing.level(key)
+        {
             let by = if up { 0.01 } else { -0.01 };
-            self.slide_system(snap(snap(state.system.position) + by), cx);
+            self.slide(key.into(), snap(snap(level.position) + by), cx);
         }
     }
 
@@ -222,7 +243,8 @@ impl Oxicaster {
         let position = snap(pull.start + f64::from((pull.from - to) / pull.travel));
         if pull.position.unwrap_or_else(|| snap(pull.start)) != position {
             pull.position = Some(position);
-            self.slide_system(position, cx);
+            let key = pull.key.clone();
+            self.slide(key, position, cx);
         }
     }
 
@@ -236,7 +258,7 @@ impl Oxicaster {
     pub(super) fn cancel_pull(&mut self, cx: &mut Context<Self>) {
         if let Some(pull) = self.mixing.pull.take() {
             if pull.position.is_some() {
-                self.slide_system(pull.start, cx);
+                self.slide(pull.key, pull.start, cx);
             }
             cx.notify();
         }
@@ -295,13 +317,13 @@ impl Oxicaster {
                     })
                     .child(div().flex_1().min_w_0().child(self.mixing_hint())),
             )
-            .child(match mixing.phase {
-                Phase::On(state) => div().flex().gap_2().h(height).child(self.system(
-                    state.system,
-                    height,
-                    window,
-                    cx,
-                )),
+            .child(match &mixing.phase {
+                Phase::On(state) => div().flex().gap_2().h(height).children(
+                    state
+                        .sources
+                        .iter()
+                        .map(|source| self.virtual_source(source, height, window, cx)),
+                ),
                 _ => explanation(height),
             })
     }
@@ -332,14 +354,16 @@ impl Oxicaster {
 
     /// The most important thing to know now.
     fn mixing_hint(&self) -> AnyElement {
+        let quiet = |words: String| {
+            any(said("hint", words)
+                .text_size(px(13.0))
+                .text_color(theme::text_muted())
+                .truncate())
+        };
         let warning = if self.mixing.place.is_none() {
-            return any(said(
-                "hint",
-                "Unavailable: a simulated device has no PipeWire. --pipewire names one.",
-            )
-            .text_size(px(13.0))
-            .text_color(theme::text_muted())
-            .truncate());
+            return quiet(
+                "Unavailable: a simulated device has no PipeWire. --pipewire names one.".into(),
+            );
         } else if let Some(why) = &self.mixing.trouble {
             format!("Off: {why}.")
         } else {
@@ -351,7 +375,25 @@ impl Oxicaster {
                     "System does not get the other programs: another default output is chosen."
                         .into()
                 }
-                _ => return any(div()),
+                Some(state) => {
+                    let muted: Vec<_> = state
+                        .sources
+                        .iter()
+                        .filter(|source| source.level.is_muted)
+                        .map(|source| source.name.as_str())
+                        .collect();
+                    return match muted[..] {
+                        [] => any(div()),
+                        [name] => quiet(format!(
+                            "{name} is muted here. A recording of it still has its sound."
+                        )),
+                        _ => quiet(format!(
+                            "Muted here: {}. Recordings of them still have their sound.",
+                            muted.join(", ")
+                        )),
+                    };
+                }
+                None => return any(div()),
             }
         };
         any(said("hint", warning)
@@ -359,13 +401,14 @@ impl Oxicaster {
             .truncate())
     }
 
-    fn system(
+    fn virtual_source(
         &self,
-        level: Level,
+        source: &VirtualSource,
         height: Pixels,
         window: &Window,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
+        let VirtualSource { key, name, level } = source;
         let color = theme::source(Source::Usb1);
         let ink = if level.is_muted {
             theme::unlit()
@@ -373,12 +416,13 @@ impl Oxicaster {
             color
         };
         div()
-            .id("system")
-            .accessibility_id("system")
+            .id(gpui::SharedString::from(key.clone()))
+            .accessibility_id(key.clone())
             .role(Role::Group)
-            .aria_label("System")
-            .w(relative(0.25))
-            .flex_none()
+            .aria_label(name.clone())
+            .flex_1()
+            .flex_basis(relative(0.0))
+            .min_w_0()
             .h(height)
             .p_2()
             .flex()
@@ -393,15 +437,15 @@ impl Oxicaster {
                     .gap(px(6.0))
                     .h(px(26.0))
                     .px_1()
-                    .child(icon("laptop", ink))
+                    .child(icon(icon_of(key), ink))
                     .child(
-                        said("system-name", "System")
+                        said(format!("{key}-name"), name.clone())
                             .flex_1()
                             .min_w_0()
                             .truncate()
                             .font_weight(FontWeight::SEMIBOLD),
                     )
-                    .child(self.system_mute(level.is_muted, cx)),
+                    .child(mute(source, cx)),
             )
             .child(
                 div()
@@ -409,11 +453,15 @@ impl Oxicaster {
                     .min_h_0()
                     .flex()
                     .gap_2()
-                    .child(self.system_fader(level, height - px(50.0), window, cx))
+                    .child(self.level_fader(source, height - px(50.0), window, cx))
                     .child(
                         said(
-                            "system-what",
-                            "Gets every program that has no sound card of its own.",
+                            format!("{key}-what"),
+                            if key == mix::SYSTEM {
+                                "Gets every program that has no sound card of its own.".into()
+                            } else {
+                                format!("Gets programs that have {name} chosen as their output.")
+                            },
                         )
                         .flex_1()
                         .min_w_0()
@@ -424,41 +472,15 @@ impl Oxicaster {
             )
     }
 
-    fn system_mute(&self, is_muted: bool, cx: &mut Context<Self>) -> Stateful<Div> {
-        pressable("system-mute", Role::Switch)
-            .aria_label("Mute System")
-            .aria_toggled(toggled(is_muted))
-            .size(px(26.0))
-            .flex()
-            .items_center()
-            .justify_center()
-            .rounded_md()
-            .border_1()
-            .border_color(gpui::transparent_black())
-            .hover(|s| s.bg(theme::raised_pressed()))
-            .on_click(cx.listener(|this, _, _, cx| this.mute_system(cx)))
-            .child(
-                div()
-                    .id("face")
-                    .accessibility_id("system-mute-text")
-                    .role(Role::Label)
-                    .aria_label(if is_muted { "Muted" } else { "Not muted" })
-                    .child(if is_muted {
-                        icon("volume-x", theme::alarm())
-                    } else {
-                        icon("volume-2", theme::text_muted())
-                    }),
-            )
-    }
-
-    fn system_fader(
+    fn level_fader(
         &self,
-        level: Level,
+        source: &VirtualSource,
         height: Pixels,
         window: &Window,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
-        // A large window gives the room to a larger fader, not to emptiness.
+        let VirtualSource { key, name, level } = source;
+        // A large window gives the room to larger faders, not to emptiness.
         let is_big = height > ROOMY;
         let color = theme::source(Source::Usb1);
         let look = Look {
@@ -474,20 +496,23 @@ impl Oxicaster {
         };
         let cap = px(if is_big { 22.0 } else { 14.0 });
         let travel = look.track - cap;
-        let held = self.mixing.pull.as_ref().and_then(|pull| pull.position);
+        let pull = self.mixing.pull.as_ref().filter(|pull| pull.key == *key);
+        let held = pull.and_then(|pull| pull.position);
         let position = held.unwrap_or(level.position);
         let drawn = self
             .motors
-            .drive("system-level".into(), position, held.is_some(), window);
+            .drive(format!("{key}-level"), position, held.is_some(), window);
         let nudge = |up| {
             let this = cx.weak_entity();
+            let key = key.clone();
             move |_: Option<&accesskit::ActionData>, _: &mut Window, cx: &mut gpui::App| {
                 // The app may be closing.
-                let _ = this.update(cx, |this, cx| this.nudge_system(up, cx));
+                let _ = this.update(cx, |this, cx| this.nudge_level(&key, up, cx));
             }
         };
-        pressable("system-level", Role::Slider)
-            .aria_label("Level of System")
+        let (pressed, pulled) = (key.clone(), key.clone());
+        pressable(format!("{key}-level"), Role::Slider)
+            .aria_label(format!("Level of {name}"))
             .aria_min_numeric_value(0.0)
             .aria_max_numeric_value(100.0)
             .aria_numeric_value((position * 100.0).round())
@@ -495,7 +520,7 @@ impl Oxicaster {
             .aria_orientation(accesskit::Orientation::Vertical)
             .on_a11y_action(accesskit::Action::Increment, nudge(true))
             .on_a11y_action(accesskit::Action::Decrement, nudge(false))
-            .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
+            .on_key_down(cx.listener(move |this, event: &KeyDownEvent, _, cx| {
                 let up = match event.keystroke.key.as_str() {
                     "right" | "up" => true,
                     "left" | "down" => false,
@@ -503,7 +528,7 @@ impl Oxicaster {
                 };
                 if !event.keystroke.modifiers.modified() {
                     cx.stop_propagation();
-                    this.nudge_system(up, cx);
+                    this.nudge_level(&pressed, up, cx);
                 }
             }))
             .w(look.width)
@@ -519,18 +544,19 @@ impl Oxicaster {
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |this, event: &MouseDownEvent, _, _| {
-                    if let Some(state) = this.mixing.state() {
+                    if let Some(level) = this.mixing.level(&pulled) {
                         this.mixing.pull = Some(Pull {
+                            key: pulled.clone(),
                             from: event.position.y,
                             travel,
-                            start: state.system.position,
+                            start: level.position,
                             position: None,
                         });
                     }
                 }),
             )
             .child(
-                said("system-level-text", percent(position))
+                said(format!("{key}-level-text"), percent(position))
                     .h(px(20.0))
                     .text_size(if is_big { LARGE } else { BODY })
                     .font_weight(if is_big {
@@ -541,6 +567,36 @@ impl Oxicaster {
             )
             .child(track(Some(drawn as f32), 0.0, cap, true, &look))
     }
+}
+
+fn mute(source: &VirtualSource, cx: &mut Context<Oxicaster>) -> Stateful<Div> {
+    let VirtualSource { key, name, level } = source;
+    let is_muted = level.is_muted;
+    let pressed = key.clone();
+    pressable(format!("{key}-mute"), Role::Switch)
+        .aria_label(format!("Mute {name}"))
+        .aria_toggled(toggled(is_muted))
+        .size(px(26.0))
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded_md()
+        .border_1()
+        .border_color(gpui::transparent_black())
+        .hover(|s| s.bg(theme::raised_pressed()))
+        .on_click(cx.listener(move |this, _, _, cx| this.flip_mute(&pressed, cx)))
+        .child(
+            div()
+                .id("face")
+                .accessibility_id(format!("{key}-mute-text"))
+                .role(Role::Label)
+                .aria_label(if is_muted { "Muted" } else { "Not muted" })
+                .child(if is_muted {
+                    icon("volume-x", theme::alarm())
+                } else {
+                    icon("volume-2", theme::text_muted())
+                }),
+        )
 }
 
 /// In place of the Virtual sources while they are off.
@@ -563,14 +619,14 @@ fn explanation(height: Pixels) -> Div {
                 .justify_center()
                 .gap_2()
                 .child(
-                    said("why", "A fader for what this computer plays")
+                    said("why", "A fader each for games, chat and music")
                         .text_size(LARGE)
                         .font_weight(FontWeight::SEMIBOLD),
                 )
                 .child(muted(
                     "what",
-                    "Programs then play into System, and it reaches the Streamer X as USB 1. \
-                     That goes on when this window is closed.",
+                    "Programs then play into one of these places, and all of them reach the \
+                     Streamer X as USB 1. That goes on when this window is closed.",
                 ))
                 .child(muted(
                     "consequence",
@@ -580,19 +636,25 @@ fn explanation(height: Pixels) -> Div {
         )
         .child(
             div()
-                .w(relative(0.25))
-                .flex_none()
+                .flex_1()
                 .flex()
-                .flex_col()
-                .items_center()
-                .justify_center()
                 .gap_2()
-                .rounded_lg()
-                .border_1()
-                .border_dashed()
-                .border_color(theme::edge())
-                .text_color(theme::text_muted())
-                .child(icon("laptop", theme::text_muted()))
-                .child(said("later-system", "System")),
+                .children(mix::first_sources().into_iter().map(|source| {
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .flex()
+                        .flex_col()
+                        .items_center()
+                        .justify_center()
+                        .gap_2()
+                        .rounded_lg()
+                        .border_1()
+                        .border_dashed()
+                        .border_color(theme::edge())
+                        .text_color(theme::text_muted())
+                        .child(icon(icon_of(&source.key), theme::text_muted()))
+                        .child(said(format!("later-{}", source.key), source.name))
+                })),
         )
 }

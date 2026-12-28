@@ -15,13 +15,13 @@ use pipewire::channel::{self, Sender};
 
 use super::graph::Graph;
 use super::saved::Saved;
-use super::{Level, News, Order, PATIENCE, Place, State, VERSION, hear, say};
+use super::{News, Order, PATIENCE, Place, State, VERSION, hear, say};
 
 /// How long PipeWire may take until something is said about it.
 const START: Duration = Duration::from_secs(1);
 
 /// How long the programs get to move to the earlier default output before the
-/// virtual device goes.
+/// virtual devices go.
 const HANDOVER: Duration = Duration::from_secs(1);
 
 /// How long a level stays before it is saved.
@@ -79,7 +79,7 @@ impl Service {
         }
         let door = Door::open(&self.place, calls.clone()).map_err(|e| e.to_string())?;
 
-        let mut graph = Graph::open(&self.place, saved.system)?;
+        let mut graph = Graph::open(&self.place, &saved.sources)?;
         let main = graph.main.clone();
         let waiting = Rc::new(RefCell::new(Vec::new()));
         let queue = waiting.clone();
@@ -97,22 +97,20 @@ impl Service {
             graph.turn(until.map(|until| until.saturating_duration_since(Instant::now())))?;
 
             for call in waiting.take() {
-                let level = graph.level();
                 match call {
                     Call::Joined(app) => self.welcome(app, calls),
-                    Call::Order(Order::Slide(position)) => graph.set_level(Level {
-                        position: position.clamp(0.0, 1.0),
-                        ..level
-                    }),
-                    Call::Order(Order::Mute(is_muted)) => {
-                        graph.set_level(Level { is_muted, ..level });
+                    Call::Order(Order::Slide(key, position)) => {
+                        graph.change_level(&key, |level| level.position = position.clamp(0.0, 1.0));
+                    }
+                    Call::Order(Order::Mute(key, is_muted)) => {
+                        graph.change_level(&key, |level| level.is_muted = is_muted);
                     }
                     Call::Order(Order::Stop) => {
                         // Nobody shall join a service that ends.
                         drop(door);
                         saved.is_on = false;
                         saved.is_claimed = false;
-                        saved.system = level;
+                        saved.sources = graph.sources().cloned().collect();
                         let written = saved.write(&self.place);
                         hand_over(&mut graph, saved.before.take())?;
                         return written;
@@ -132,8 +130,8 @@ impl Service {
                 graph.choose_system();
             }
 
-            if graph.level() != saved.system {
-                saved.system = graph.level();
+            if !graph.sources().eq(&saved.sources) {
+                saved.sources = graph.sources().cloned().collect();
                 unsaved = Some(Instant::now());
             } else if unsaved.is_some_and(|since| since.elapsed() >= REST) {
                 unsaved = None;
@@ -142,13 +140,13 @@ impl Service {
             }
 
             let state = State {
-                system: graph.level(),
+                sources: saved.sources.clone(),
                 arrives: graph.arrives(),
                 is_replaced: saved.is_claimed && graph.knows_default() && !graph.is_chosen(),
             };
             let is_settled = state.arrives && graph.knows_default() || start.elapsed() >= START;
-            if self.told != Some(state) && (is_settled || self.told.is_some()) {
-                self.told = Some(state);
+            if self.told.as_ref() != Some(&state) && (is_settled || self.told.is_some()) {
+                self.told = Some(state.clone());
                 self.tell(&News::State(state));
             }
         }
@@ -159,8 +157,8 @@ impl Service {
         let begins = || {
             app.set_write_timeout(Some(PATIENCE))?;
             say(&app, &News::Hello { version: VERSION })?;
-            if let Some(state) = self.told {
-                say(&app, &News::State(state))?;
+            if let Some(state) = &self.told {
+                say(&app, &News::State(state.clone()))?;
             }
             app.try_clone()
         };
