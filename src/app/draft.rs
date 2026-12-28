@@ -112,6 +112,9 @@ const ICONS: [&str; 6] = [
     "audio-lines",
 ];
 
+/// Above this height, faders and programs are drawn larger.
+const ROOMY: Pixels = px(340.0);
+
 thread_local!(static ORDERS: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) });
 
 /// `draft WORDS` over the control socket, for the pictures.
@@ -270,7 +273,7 @@ fn small(words: impl Into<gpui::SharedString>, id: impl Into<gpui::SharedString>
 }
 
 /// One bar beside a fader.
-fn level_bar(level: f32, color: Rgba, height: Pixels) -> impl IntoElement {
+fn level_bar(level: f32, color: Rgba, height: Pixels, is_big: bool) -> impl IntoElement {
     canvas(
         |_, _, _| {},
         move |bounds, (), window, _| {
@@ -300,7 +303,7 @@ fn level_bar(level: f32, color: Rgba, height: Pixels) -> impl IntoElement {
             }
         },
     )
-    .w(px(6.0))
+    .w(px(if is_big { 14.0 } else { 6.0 }))
     .h(height)
     .flex_none()
 }
@@ -443,18 +446,20 @@ impl Oxicaster {
         height: Pixels,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
+        // A large window gives the room to larger faders, not to emptiness.
+        let is_big = height > ROOMY;
         let track_height = height - px(24.0);
         let look = Look {
             color: if is_lit { color } else { theme::unlit() },
             track: track_height,
             width: px(44.0),
-            is_big: false,
+            is_big,
             mark: None,
         };
         pressable(id.clone(), Role::Slider)
             .aria_label(id.clone())
             .aria_numeric_value(f64::from(level))
-            .w(px(48.0))
+            .w(px(if is_big { 84.0 } else { 48.0 }))
             .flex()
             .flex_col()
             .items_center()
@@ -485,7 +490,7 @@ impl Oxicaster {
             .child(
                 said(format!("{id}-text"), format!("{:.0} %", level * 100.0))
                     .h(px(20.0))
-                    .text_size(BODY)
+                    .text_size(if is_big { LARGE } else { BODY })
                     .font_weight(FontWeight::MEDIUM)
                     .when(!is_usable, |s| s.text_color(theme::text_muted())),
             )
@@ -493,8 +498,15 @@ impl Oxicaster {
                 div()
                     .flex()
                     .gap_1()
-                    .child(track(Some(level), 0.0, px(14.0), is_usable, &look))
-                    .child(level_bar(sound, color, track_height)),
+                    .when(is_big, |s| s.gap_2())
+                    .child(track(
+                        Some(level),
+                        0.0,
+                        px(if is_big { 22.0 } else { 14.0 }),
+                        is_usable,
+                        &look,
+                    ))
+                    .child(level_bar(sound, color, track_height, is_big)),
             )
     }
 
@@ -799,7 +811,7 @@ impl Oxicaster {
                                     list.children(
                                         programs
                                             .into_iter()
-                                            .map(|i| self.chip(i, px(150.0), window, cx)),
+                                            .map(|i| self.chip(i, px(400.0), window, cx)),
                                     )
                                 }
                             }),
@@ -812,6 +824,8 @@ impl Oxicaster {
         let program = &self.draft.programs[index];
         let (name, is_playing) = (program.name, program.is_playing);
         let row = program.place.unwrap_or(0);
+        let sizes = Sizes::new(window);
+        let is_big = program.place.is_some() && sizes.tiles + sizes.effects + px(8.0) > ROOMY;
         div()
             .flex_none()
             .max_w(widest)
@@ -823,13 +837,13 @@ impl Oxicaster {
                     ))
                     .track_focus(&self.draft.chips[index])
                     .w_full()
-                    .h(px(26.0))
-                    .px(px(6.0))
+                    .h(px(if is_big { 36.0 } else { 26.0 }))
+                    .px(px(if is_big { 12.0 } else { 6.0 }))
                     .flex()
                     .items_center()
                     .rounded_md()
                     .border_1()
-                    .text_size(px(13.0))
+                    .text_size(if is_big { BODY } else { px(13.0) })
                     .map(|chip| {
                         if is_playing {
                             chip.bg(theme::raised_pressed())
