@@ -72,6 +72,18 @@ _Avoid_: action pad
 A **Pad** that sends a MIDI message to the computer.
 _Avoid_: trigger pad
 
+**Pad storage**:
+The part of the device that holds the files of the **Sound pads**.
+_Avoid_: drive, SD card, memory
+
+**Transfer mode**:
+The state in which the device leaves its **Pad storage** to the computer.
+_Avoid_: upload mode, storage mode
+
+**Load**:
+To put a sound file from the computer on a **Sound pad**.
+_Avoid_: upload, import
+
 **Voice effect**:
 What an **Effect pad** does to a voice: reverb, echo, megaphone, robot, pitch shift or voice disguise. Not part of **Processing**.
 _Avoid_: effect (alone; that is part of Processing), FX

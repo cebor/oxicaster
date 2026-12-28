@@ -9,7 +9,9 @@ mod samples;
 mod session;
 mod settings;
 mod sound;
+mod sounds;
 mod state;
+mod storage;
 
 use std::process::ExitCode;
 

@@ -1,9 +1,12 @@
 //! What every setting reads and writes, without a window. The messages are put
 //! together by hand here, so that a mistake of the encoder shows.
 
+use std::path::Path;
+
 use super::{
     ChannelReading, Control, Effect, Function, Kind, MicrophoneReading, MixerReading, PadReading,
-    Reading, Setting, Slot, Source, Write, read, read_pads, select,
+    Reading, STORAGE, Setting, Slot, Source, Write, in_storage, is_in_transfer_mode, is_remounted,
+    read, read_pads, remount, select, transfer_mode,
 };
 use crate::samples::{EFFECT, MIDI, MIXER, SOUND, add, pad, set, streamer_x, voices, with_pad};
 use crate::state::{Change, Message, Node, Value};
@@ -452,7 +455,13 @@ fn pad_readings(tree: &Node) -> Vec<Reading> {
             readings.extend([trigger.reading, custom, message, send]);
             readings.extend(values);
         }
-        Function::Sound | Function::Unknown => {}
+        Function::Sound {
+            mode,
+            repeats,
+            replay,
+            ..
+        } => readings.extend([mode, repeats, replay]),
+        Function::Unknown => {}
     }
     readings
 }
@@ -482,6 +491,7 @@ fn every_choice_of_a_pad_has_its_code() {
         (MIDI, "padTriggerMode", &[0, 1]),
         (MIDI, "padTriggerSend", &[2, 0, 1]),
         (MIDI, "padTriggerType", &[0, 1]),
+        (SOUND, "padPlayMode", &[0, 1, 2]),
     ] {
         let tree = with_pad(kind);
         let setting = pad_setting(&tree, name);
@@ -586,6 +596,14 @@ fn every_value_of_a_pad_goes_to_its_own_property() {
         sent(pad_setting(&tree, exclude).switch(&tree, true)),
         expected(&PAD, exclude, &Value::Bool(true))
     );
+
+    let tree = with_pad(SOUND);
+    for name in ["padLoop", "padReplay"] {
+        assert_eq!(
+            sent(pad_setting(&tree, name).switch(&tree, true)),
+            expected(&PAD, name, &Value::Bool(true))
+        );
+    }
 
     let mut tree = with_pad(MIDI);
     let custom = "padTriggerCustom";
@@ -708,7 +726,7 @@ fn a_name_has_a_limit() {
 #[test]
 fn clearing_takes_only_pads_that_are_off() {
     let slot = Slot::new(2, 1);
-    for kind in [EFFECT, MIXER, MIDI] {
+    for kind in [SOUND, EFFECT, MIXER, MIDI] {
         let clear = slot.clear(&with_pad(kind));
         assert_eq!(sent(clear), [4, 1, 1, 1, 0xd9, 1, 8]);
     }
@@ -717,7 +735,8 @@ fn clearing_takes_only_pads_that_are_off() {
         set(&mut tree, &[217, 8], name, Value::Bool(true));
         assert!(slot.clear(&tree).is_none(), "{name}");
     }
-    assert!(slot.clear(&with_pad(SOUND)).is_none());
+    // The file has to go too.
+    assert!(slot.clear(&with_sound()).is_none());
     assert!(slot.clear(&streamer_x()).is_none());
     let mut tree = with_pad(EFFECT);
     add(&mut tree, &[217], 9, pad(9, EFFECT));
@@ -762,7 +781,8 @@ fn a_locked_switch_or_choice_can_still_be_read() {
     set(&mut tree, &[28], bypass, Value::Bool(true));
     assert!(microphone(&tree, Source::Microphone).processing.is_off());
 
-    let tree = with_pad(SOUND);
+    let mut tree = with_pad(SOUND);
+    set(&mut tree, &[217, 8], "padType", Value::Int(5));
     let color = read_pad(&tree).color;
     assert!(color.control.is_none());
     assert_eq!(color.choice, Some(8));
@@ -893,10 +913,13 @@ fn sets(path: &[u8], properties: &[(&str, Value)]) -> Vec<Vec<u8>> {
         .collect()
 }
 
+/// The kinds that need no file.
+const MADE: [Kind; 3] = [Kind::Effect, Kind::Mixer, Kind::Midi];
+
 /// The messages that make a pad on `place`.
 #[track_caller]
 fn made(tree: &Node, kind: Kind) -> Vec<Vec<u8>> {
-    let writes = place().make(tree, kind).expect("cannot be made");
+    let writes = place().make(tree, kind, None).expect("cannot be made");
     let asking = writes.iter().position(Write::asks_for_state);
     assert_eq!(asking, Some(writes.len() - 1));
     writes.into_iter().map(|write| sent(Some(write))).collect()
@@ -983,7 +1006,7 @@ fn with_left_voices() -> Node {
 #[test]
 fn left_voice_effects_are_set_to_their_defaults_first() {
     let tree = with_left_voices();
-    for kind in Kind::ALL {
+    for kind in MADE {
         let messages = made(&tree, kind);
         let left = [
             ("reverbOn", Value::Bool(false)),
@@ -1010,9 +1033,16 @@ fn left_voice_effects_are_set_to_their_defaults_first() {
 #[test]
 fn a_pad_is_only_made_where_everything_is_as_expected() {
     let is_open = |tree: &Node, slot: Slot| {
-        let made = Kind::ALL.map(|kind| slot.make(tree, kind).is_some());
-        assert!(made.iter().all(|is_made| *is_made == made[0]));
-        made[0]
+        let is_open = slot.can_make(tree);
+        for kind in Kind::ALL {
+            let is_made = slot.make(tree, kind, None).is_some();
+            assert_eq!(is_made, is_open && kind != Kind::Sound);
+        }
+        let new = slot
+            .load(tree, NEW, "New", None)
+            .filter(|_| !slot.is_taken(tree));
+        assert_eq!(new.is_some(), is_open);
+        is_open
     };
     let empty = {
         let mut tree = streamer_x();
@@ -1056,19 +1086,22 @@ fn a_pad_is_only_made_where_everything_is_as_expected() {
 
 #[test]
 fn only_a_pad_that_can_be_cleared_and_made_changes_its_type() {
-    let codes = [EFFECT, MIXER, MIDI];
+    let folder = Path::new("/sounds");
+    let codes = [SOUND, EFFECT, MIXER, MIDI];
     for (now, code) in Kind::ALL.into_iter().zip(codes) {
         let tree = with_pad(code);
         for kind in Kind::ALL {
-            let question = place().change_question(&tree, kind);
-            assert_eq!(question.is_some(), kind != now, "{now:?} to {kind:?}");
+            let can_become = place().can_become(&tree, kind);
+            assert_eq!(can_become, kind != now, "{now:?} to {kind:?}");
+            let question = place().change_question(&tree, kind, folder);
+            // That one has a file in it.
+            assert_eq!(question.is_some(), can_become && kind != Kind::Sound);
         }
     }
     let is_locked = |tree: &Node, slot: Slot| {
         let mut kinds = Kind::ALL.into_iter();
-        kinds.all(|kind| slot.change_question(tree, kind).is_none())
+        kinds.all(|kind| !slot.can_become(tree, kind))
     };
-    assert!(is_locked(&with_pad(SOUND), place()));
     for name in ["padActive", "padMixerCensorCustom"] {
         let mut tree = with_pad(MIXER);
         set(&mut tree, &[217, 8], name, Value::Bool(true));
@@ -1081,6 +1114,219 @@ fn only_a_pad_that_can_be_cleared_and_made_changes_its_type() {
     assert!(is_locked(&tree, place()));
 }
 
+const OLD: &str = "/Application/emmc-data/pads/10/sound.wav";
+const NEW: &str = "/Application/emmc-data/pads/10/sound-2.wav";
+
+/// A sound pad on `place` that plays `OLD`.
+fn with_sound() -> Node {
+    let mut tree = with_pad(SOUND);
+    set(&mut tree, &PAD_PATH, "padFilePath", text(OLD));
+    tree
+}
+
+const PAD_PATH: [usize; 2] = [217, 8];
+
+fn messages(writes: Vec<Write>) -> Vec<Vec<u8>> {
+    writes.into_iter().map(|write| sent(Some(write))).collect()
+}
+
+/// Whether only the last of the writes asks for the state.
+fn asks_at_the_end(writes: &[Write]) -> bool {
+    writes.iter().position(Write::asks_for_state) == Some(writes.len() - 1)
+}
+
+#[test]
+fn transfer_mode_is_written_like_in_the_rodecaster_app() {
+    let mut tree = streamer_x();
+    let mode = |mode| expected(&[15], "transferModeType", &Value::Int(mode));
+    assert_eq!(sent(transfer_mode(&tree, true)), mode(2));
+    assert_eq!(sent(transfer_mode(&tree, false)), mode(0));
+    let again = expected(&[15], "remountPadStorage", &Value::Bool(true));
+    assert_eq!(sent(remount(&tree)), again);
+
+    assert!(!is_in_transfer_mode(&tree) && is_remounted(&tree));
+    for mode in [1, 2, 3] {
+        set(&mut tree, &[15], "transferModeType", Value::Int(mode));
+        assert!(is_in_transfer_mode(&tree));
+    }
+    set(&mut tree, &[15], "remountPadStorage", Value::Bool(true));
+    assert!(!is_remounted(&tree));
+
+    // Another type, and two nodes.
+    set(&mut tree, &[15], "transferModeType", Value::Bool(true));
+    set(&mut tree, &[15], "remountPadStorage", Value::Int(0));
+    assert!(transfer_mode(&tree, false).is_none() && remount(&tree).is_none());
+    let mut tree = streamer_x();
+    let system = tree.at(&[15]).unwrap().clone();
+    add(&mut tree, &[], 16, system);
+    assert!(transfer_mode(&tree, true).is_none() && remount(&tree).is_none());
+}
+
+#[test]
+fn a_sound_pad_is_made_like_in_the_rodecaster_app() {
+    let writes = place().load(&streamer_x(), NEW, "Alarm01", None).unwrap();
+    assert!(asks_at_the_end(&writes));
+    let messages = messages(writes);
+    let mut wanted = vec![ADD_PAD.to_vec()];
+    wanted.extend(sets(&PAD, &recorded_pad()));
+    wanted.push(ADD_VOICES.to_vec());
+    wanted.extend(sets(&VOICES, &recorded_voices()));
+    // With the name and the file at once, which the other app sets later.
+    let own = [
+        ("padType", Value::Int(SOUND)),
+        ("padEnvStop", Value::Double(1.0)),
+        ("padEnvFadeOut", Value::Double(1.0)),
+        ("padName", text("Alarm01")),
+        ("padColourIndex", Value::Int(9)),
+        ("padFilePath", text(NEW)),
+    ];
+    wanted.extend(sets(&PAD, &own));
+    assert_eq!(messages, wanted);
+
+    let tree = after(streamer_x(), &messages);
+    let pad = read_pad(&tree);
+    assert!(matches!(
+        pad.function,
+        Function::Sound { has_file: true, .. }
+    ));
+    assert_eq!(place().file(&tree).as_deref(), Some(NEW));
+}
+
+#[test]
+fn a_sound_is_replaced_in_three_writes() {
+    let sets = |name, value| expected(&PAD, name, &text(value));
+    let wanted = [
+        sets("padFilePath", ""),
+        sets("padFilePath", NEW),
+        sets("padName", "Ring01"),
+    ];
+    // With and without a sound before.
+    for tree in [with_sound(), with_pad(SOUND)] {
+        let writes = place().load(&tree, NEW, "Ring01", None).unwrap();
+        assert!(asks_at_the_end(&writes));
+        assert_eq!(messages(writes), wanted);
+    }
+    // Another pad is cleared first.
+    assert!(place().can_load(&with_pad(MIDI)));
+    assert!(place().load(&with_pad(MIDI), NEW, "Ring01", None).is_none());
+    assert!(
+        place()
+            .load(&with_sound(), "/etc/passwd", "x", None)
+            .is_none()
+    );
+}
+
+#[test]
+fn a_pad_with_a_sound_is_cleared_without_its_file() {
+    let writes = place().clear_sound(&with_sound()).unwrap();
+    assert!(asks_at_the_end(&writes));
+    let wanted = [
+        expected(&PAD, "padFilePath", &text("")),
+        vec![4, 1, 1, 1, 0xd9, 1, 8],
+    ];
+    assert_eq!(messages(writes), wanted);
+    assert!(place().clear_sound(&with_pad(SOUND)).is_none());
+}
+
+#[test]
+fn a_sound_in_an_unexpected_place_is_left_alone() {
+    let is_open = |tree: &Node| {
+        let can_load = place().can_load(tree);
+        assert_eq!(place().load(tree, NEW, "New", None).is_some(), can_load);
+        assert_eq!(place().clear_sound(tree).is_some(), can_load);
+        assert_eq!(place().can_clear(tree), can_load);
+        can_load
+    };
+    assert!(is_open(&with_sound()));
+    for (name, value) in [
+        ("padActive", Value::Bool(true)),
+        ("padIsInternal", Value::Bool(true)),
+        ("padFilePath", text("redacted")),
+        ("padFilePath", text("/Application/emmc-data/sound.wav")),
+        ("padFilePath", text("/Application/emmc-data/pads/../a.wav")),
+        ("padFilePath", text("/Application/emmc-data/pads/10/..")),
+        ("padFilePath", text("/Application/emmc-data/pads/10/a/b")),
+        ("padFilePath", text("/Application/emmc-data/pads/a.wav")),
+    ] {
+        let mut tree = with_sound();
+        set(&mut tree, &PAD_PATH, name, value.clone());
+        assert!(!is_open(&tree), "{name} {value}");
+    }
+    assert_eq!(in_storage(OLD), Some("10/sound.wav"));
+    assert_eq!(in_storage(STORAGE), None);
+}
+
+#[test]
+fn a_file_is_in_use_whatever_its_letters() {
+    let mut tree = with_sound();
+    assert!(Slot::uses_file(&tree, &OLD.to_uppercase()));
+    assert!(!Slot::uses_file(&tree, NEW));
+    set(&mut tree, &[217, 0], "padMixerCensorFilePath", text(NEW));
+    assert!(Slot::uses_file(&tree, NEW));
+}
+
+#[test]
+fn questions_name_where_the_old_sound_goes() {
+    let folder = Path::new("/state/sounds");
+    let saved = " Its sound is saved in /state/sounds first.";
+    let slot = place();
+    let (sound, midi) = (with_sound(), with_pad(MIDI));
+    let load = |tree: &Node| slot.load_question(tree, "a.wav", folder);
+    for (question, start, is_saved) in [
+        (
+            load(&sound),
+            "Replace the sound of \u{201c}Mine\u{201d} on bank 3 with \u{201c}a.wav\u{201d}?",
+            true,
+        ),
+        (
+            load(&with_pad(SOUND)),
+            "Replace the sound of \u{201c}Mine\u{201d} on bank 3 with \u{201c}a.wav\u{201d}?",
+            false,
+        ),
+        (
+            load(&midi),
+            "Change \u{201c}Mine\u{201d} on bank 3 to a sound pad with \u{201c}a.wav\u{201d}?",
+            false,
+        ),
+        (
+            slot.clear_question(&sound, folder),
+            "Clear \u{201c}Mine\u{201d} on bank 3?",
+            true,
+        ),
+        (
+            slot.clear_question(&midi, folder),
+            "Clear \u{201c}Mine\u{201d} on bank 3?",
+            false,
+        ),
+        (
+            slot.change_question(&sound, Kind::Midi, folder),
+            "Change \u{201c}Mine\u{201d} on bank 3 to a MIDI pad?",
+            true,
+        ),
+    ] {
+        let text = question.unwrap().text;
+        assert!(text.starts_with(start), "{text}");
+        assert_eq!(text.ends_with(saved), is_saved, "{text}");
+    }
+    assert!(load(&streamer_x()).is_none());
+}
+
+#[test]
+fn a_sound_that_is_not_toggled_starts_from_its_beginning() {
+    let mut tree = with_pad(SOUND);
+    let follows = |tree: &Node| {
+        let mode = pad_setting(tree, "padPlayMode");
+        [0, 1, 2].map(|index| mode.follows(tree, index).map(|write| sent(Some(write))))
+    };
+    let replay = expected(&PAD, "padReplay", &Value::Bool(true));
+    assert_eq!(follows(&tree), [None, Some(replay.clone()), Some(replay)]);
+    set(&mut tree, &PAD_PATH, "padReplay", Value::Bool(true));
+    assert_eq!(follows(&tree), [None, None, None]);
+    // Only this choice.
+    let trigger = pad_setting(&with_pad(MIDI), "padTriggerMode");
+    assert!(trigger.follows(&with_pad(MIDI), 1).is_none());
+}
+
 #[test]
 fn the_colors_of_new_pads_start_again_after_the_last() {
     for (bank, position, color) in [(0, 0, 0), (2, 3, 11), (3, 0, 0), (4, 1, 5)] {
@@ -1089,7 +1335,7 @@ fn the_colors_of_new_pads_start_again_after_the_last() {
         while !tree.at(&[217]).unwrap().children.is_empty() {
             assert!(tree.apply(&[217], Change::ChildRemoved { index: 0 }));
         }
-        let writes = slot.make(&tree, Kind::Mixer).unwrap();
+        let writes = slot.make(&tree, Kind::Mixer, None).unwrap();
         assert_eq!(
             sent(writes.last().cloned()),
             expected(&[217, 0], "padColourIndex", &Value::Int(color))

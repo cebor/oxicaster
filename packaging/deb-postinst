@@ -4,4 +4,7 @@ set -e
 if [ "$1" = configure ] && [ -d /run/udev ]; then
     udevadm control --reload || true
     udevadm trigger --action=change --subsystem-match=hidraw || true
+    # Its drive with the sounds of the pads, which the desktop shall not open.
+    udevadm trigger --action=change --subsystem-match=block \
+        --property-match=ID_VENDOR_ID=19f7 || true
 fi

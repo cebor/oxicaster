@@ -13,6 +13,11 @@ finish-args:
   - --device=all
   # pw-dump and pw-cat for the live displays.
   - --filesystem=xdg-run/pipewire-0
+  # The sounds of the pads are on a drive that the Streamer X shows while one is
+  # loaded. UDisks2 mounts it, below one of these two.
+  - --system-talk-name=org.freedesktop.UDisks2
+  - --filesystem=/run/media
+  - --filesystem=/media
 modules:
   - name: oxicaster
     buildsystem: simple

@@ -31,10 +31,10 @@ physical faders, and RØDE makes the RØDECaster App only for Windows and macOS.
 |Selected microphone|yes|yes|
 |Mute|yes|no|
 |Phantom power (P48) and instrument input of Microphone, with the gain for instruments|yes|yes|
-| Effect, mixer and MIDI pads that exist | yes | yes |
-| Sound pads | name, color | not yet; loading sounds comes last |
-| Clearing effect, mixer and MIDI pads | – | yes |
-| Making effect, mixer and MIDI pads, and changing their type | – | yes |
+|Pads that exist: name, color and the values of their type|yes|yes|
+|Loading WAV and MP3 files on pads, and exporting sounds|–|yes|
+|Clearing and making pads, and changing their type|–|yes|
+|Trim, fades and gain of sound pads, the own sound of censor|–|no|
 
 Out of scope: firmware updates (they can brick the device) and UNIFY/multitrack.
 
@@ -85,9 +85,8 @@ Fixed decisions:
   `bcdDevice` 0x0121
   ([ADR 0001](docs/adr/0001-write-mix-levels-by-position.md)).
 - **Only approved groups** (`APPROVED` in `src/device.rs`) reach the real device:
-  mix levels, gain, effects, selection, input, pads. Of the pads, only effect, mixer
-  and MIDI pads: changing, clearing and making them on every bank since the tests on
-  bank 3.
+  mix levels, gain, effects, selection, input, pads, and transfer mode for their
+  sounds.
 - **Nodes are removed and added only for pads**: "child removed" clears one, "child
   added" makes one. All other changes are "property changed". What is sent for a new pad
   are the constants of the recording ([4.7](#47-pads)), only when all pads and effect
@@ -125,24 +124,37 @@ Fixed decisions:
 - Choosing a microphone in the app selects it on the device, and the app follows
   when it is selected there.
 - The page of the pads shows a bank without changing the one on the device, and
-  choosing an effect pad leaves it off. `GUI.selectedBank` and
-  `SYSTEM.transferModeType` are never written, `padEffectInput` and `padActive` (only as
-  `false`) only while a pad is made.
+  choosing an effect pad leaves it off. `GUI.selectedBank` is never written,
+  `padEffectInput` and `padActive` (only as `false`) only while a pad is made.
 - A name of a pad is sent once, when the user leaves the field, with at most 40
   characters. The numbers of a MIDI pad can be typed too: they are sent once, with Enter
   or when the user leaves the field, and are brought into their range; Escape discards
   them. Turning Custom of a MIDI pad off asks first, because the device then sets
   its default message ([4.7](#47-pads)).
-- "Clear pad" asks first. It is offered only for a pad that is off and plays no sound
-  of its own, because the recording shows no other case. Then oxicaster reads the
-  whole state again
+- "Clear pad" asks first. It is offered only for a pad that is off, not for a mixer pad
+  with a sound of its own, and for a sound pad only when its file is on the pad
+  storage; the recording shows no other case. Then oxicaster reads the whole state again
   ([ADR 0002](docs/adr/0002-read-the-state-again-after-clearing-or-making-a-pad.md)).
-- An empty place shows three tiles: effect, mixer and MIDI pad. One click makes the pad,
-  with the values of the RØDECaster App. oxicaster then reads the state again and
-  compares the pad with what it sent; it reports a difference and repairs nothing.
+- An empty place shows four tiles: sound, effect, mixer and MIDI pad. One click makes the
+  pad, with the values of the RØDECaster App; a sound pad needs a file first. oxicaster
+  then reads the state again and compares the pad with what it sent; it reports a
+  difference and repairs nothing.
+- A sound is chosen in a dialog or dropped on a pad. Only WAV (not compressed) and MP3
+  are taken, by their content, and copied unchanged. The pad is named after the file;
+  its color and how it plays stay. Where there is something already, the app asks first
+  and names the folder for the old sound.
+- Transfer mode is on only while a sound is loaded, exported or cleared
+  ([ADR 0003](docs/adr/0003-load-the-new-sound-before-the-old-one-goes.md)). Meanwhile
+  the pads are locked and the window closes only after it. When it is on for another
+  reason, the pads are locked too, and the app offers to end it but never does so by
+  itself.
+- Old sounds are saved in `sounds/` beside the backups, named by date and pad, readable
+  only by the user. oxicaster never deletes them.
 - The type of a pad can be changed where "Clear pad" is offered and pads can be made. It
-  asks first, because everything of the old pad is lost. The new pad is made only when
+  asks first, because the name and the values of the old pad are lost. The new one gets
+  its color, unlike in the RØDECaster App. The new pad is made only when
   the state shows that the old one is gone.
+- Going from Toggle to Hold or One shot also turns Replay on, like in the RØDECaster App.
 - When nodes move in the state tree, a held fader is dropped.
 - A change made on the device moves the control in the app, except while the user
   holds it.
@@ -485,12 +497,14 @@ reached again with oxicaster.
 
 ### 4.7 Pads
 
-oxicaster changes the values of effect, mixer and MIDI pads, clears them and makes them.
-The device takes all of this with `transferModeType` 0 (own dumps of 2026-12-27 and, for
-making pads and changing their type, of 2026-12-28).
+oxicaster changes the values of pads, clears them, makes them and loads sounds on them.
+The device takes the values of effect, mixer and MIDI pads, and making and clearing these,
+with `transferModeType` 0 (own dumps of 2026-12-27 and, for making pads and changing their
+type, of 2026-12-28).
 Recorded on 2026-12-27: the RØDECaster App made one pad on bank 3 an effect, mixer and
-MIDI pad in turn and moved every control. Sound pads and the custom sound of censor were
-left out.
+MIDI pad in turn and moved every control. Recorded on 2026-12-28: it made sound pads on
+bank 3, loaded, replaced and cleared sounds, and moved every control of them. The custom
+sound of censor was left out.
 
 **Place.** `GUI.selectedBank`, int, is the bank, from 0. With pads on banks 1 to 3, the
 arrows of the device go on to an empty bank 4 and then to bank 1 (seen by Felix). So
@@ -581,6 +595,40 @@ between the ends of reverb and echo, so those conversions are unknown.
 > `padMixerMode` 3, the back channel, reset a Streamer X (reported: CasterManager).
 > The app does not offer it.
 
+**Sound pad.**
+
+|Property|Type|Values|
+|---|---|---|
+|`padFilePath`|string|`/Application/emmc-data/pads/<padIdx + 1>/<file>`, empty without a sound|
+|`padPlayMode`|int|0 Toggle, 1 Hold, 2 One Shot|
+|`padLoop`|bool|does nothing in One Shot|
+|`padReplay`|bool|`true` Replay, `false` Continue; counts only in Toggle. Going to Hold also sent `true` when it was `false`|
+|`padEnvStop`, `padEnvFadeOut`|double|1 in every sound pad, 0 in others|
+|`padProgress`|double|0 to 1 while it plays|
+
+The sound pads the device comes with have no effect block.
+
+**Pad storage.** The files are on a FAT32 file system on the whole drive (interface 5, a
+mass storage; no partition table, no label, 1.97 GB), in the folder `pads/<padIdx + 1>/`.
+The drive has a medium only in transfer mode. The RØDECaster App always writes
+`sound.wav`, unchanged (22 kHz stayed 22 kHz). The factory sounds have other names
+(`pads/1/Airhorn.wav`), so any name works.
+
+|Step|What the RØDECaster App does|
+|---|---|
+|Enter, leave|`SYSTEM.transferModeType` 2, 0. The medium is there 0.3 to 0.8 s later; Linux had it mounted 1.5 s later (own test)|
+|New file|written, then `SYSTEM.remountPadStorage` `true`. The device sets it back to `false` after 0.23 to 0.27 s. Then `padFilePath` and `padName`. The drive stays mounted on the computer|
+|New sound pad|as for the other types, then `padType` 1, `padEnvStop` 1, `padEnvFadeOut` 1, `padName`, `padColourIndex`|
+|Replace|`padFilePath` empty, the old file deleted, the new one written, remount, `padFilePath`, `padName`|
+|Other type|`padFilePath` empty, the file and the empty folder deleted, `PAD` removed, a new one added, remount|
+
+The microphone and the pads stay audible in transfer mode, and a pad plays its new sound
+in it. The order of oxicaster differs
+([ADR 0003](docs/adr/0003-load-the-new-sound-before-the-old-one-goes.md)): it sets
+`padFilePath` from the empty text to another file name. On a Pro II, 1 and 3 of
+`transferModeType` mean other things (reported: OpenStentor). The device trusts the
+extension of a file (reported: AccessCaster 1dd8fe8).
+
 **MIDI pad.** All int, except `padTriggerCustom`:
 
 |Property|Values|New|
@@ -629,6 +677,9 @@ Take this into account when comparing dumps around a session of that app.
 |Values of an effect, mixer and MIDI pad on bank 3, changed with oxicaster in two rounds|the dumps after them differed from the ones before in 25 and 16 values: only of these three pads, the effect block of the first, and `duckerDepth`. The second has a new name, the excluded Microphone, and the MIDI message, channel and values|
 |An effect pad and a mixer pad made on bank 3, the second then changed to a MIDI pad|the dump after it differed from the one before only in these two pads, their effect blocks, which had the values sent, and the selected bank|
 |An effect pad cleared with oxicaster, then the color of the mixer pad behind it|the dump after it differed from the one before only in the missing `PAD` and that color|
+|USB recording of the RØDECaster App with sound pads on bank 3, with the traffic of the drive|the table of [4.7](#47-pads)|
+|All sounds read from Linux in transfer mode, the drive mounted read-only|six files, all of them play; 0 of 3296 entries differed afterwards|
+|Sounds loaded, replaced, exported and cleared with oxicaster on bank 3, from WAV and MP3 files, every play setting changed, and types changed from and to sound|all of it worked, says Felix; the dump after it differed from the one before only in the three new pads, two values of an effect block that were set to their defaults, and the color of a pad on bank 3 that Felix thinks he changed; `transferModeType` was 0|
 |Live displays|tested with Felix's voice|
 
 Raw dumps and the HID packets of the recording (`rode-app.pcap`) are only in the
@@ -647,6 +698,8 @@ and conversion, and is done when a fresh dump has the written value.
 - Is the gain of Wireless in dB?
 - Do mix levels follow the dB table of the Pro II?
 - What is the HID interface of `19f7:0051` for?
+- Do sounds load in the Flatpak: does it see the mounted drive, and files that are dropped
+  on it? Not tested yet.
 - Does the device show another empty bank once bank 4 has a pad?
 - What does `padEffectInput` 7 mean, and does an effect pad act on Headset and Wireless?
 - How do the cuts, delay and decay of reverb and echo convert between their ends?

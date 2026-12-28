@@ -64,7 +64,7 @@ Architecture: amd64
 Maintainer: Felix Itzenplitz <felix@stkn.org>
 Installed-Size: $(du -sk "$deb/usr" | cut -f1)
 Depends: $depends, libvulkan1, libegl1, libwayland-client0
-Recommends: mesa-vulkan-drivers, pipewire-bin
+Recommends: mesa-vulkan-drivers, pipewire-bin, udisks2
 Section: sound
 Priority: optional
 Homepage: https://github.com/cebor/oxicaster

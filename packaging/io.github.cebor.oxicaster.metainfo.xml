@@ -14,7 +14,7 @@
       <li>gain of Microphone, Headset and Wireless, phantom power and instrument input</li>
       <li>mix levels of all seven sources, for the stream and for the headphones</li>
       <li>high-pass filter, de-esser, noise gate, compressor, equalizer, exciter and panning, with the live sound in their pictures</li>
-      <li>effect, mixer and MIDI pads: name, color and what they do</li>
+      <li>pads: their sounds, name, color and what they do</li>
     </ul>
     <p>oxicaster is not affiliated with, endorsed by or supported by RØDE. It never touches the firmware. The device needs a udev rule before your user may open it; the app shows it when it is missing.</p>
   </description>

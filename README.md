@@ -39,8 +39,9 @@ machine, no browser, no account.
   curve.
 - **See what you hear.** The sound runs live through the pictures of the effects:
   what the gate shuts out, what the compressor takes away.
-- **Set your pads.** Name, color and every value of effect, mixer and MIDI pads. Each
-  shows a picture of what it does: drag the repeats of an echo or the end of a fade.
+- **Set your pads.** Drop a WAV or MP3 file on a pad and play it. Set name, color and
+  every value of effect, mixer and MIDI pads: drag the repeats of an echo or the end of
+  a fade in the picture of what the pad does.
 - **Stay in sync.** Turn the dial on the device and the fader in the app moves.
 - **Look inside.** The Device page shows the whole state of the Streamer X and
   every change as it happens.
@@ -71,10 +72,9 @@ Punch set the effects for you.
 | Selected microphone | ✅ | ✅ |
 | Phantom power (P48) and instrument input of Microphone | ✅ | ✅ |
 | Mute | ✅ | – |
-| Effect, mixer and MIDI pads that exist | ✅ | ✅ |
-| Sound pads | name and color | – |
-| Clearing effect, mixer and MIDI pads | – | ✅ |
-| Making effect, mixer and MIDI pads, and changing their type | – | ✅ |
+| Pads: name, color and values | ✅ | ✅ |
+| Loading sounds on pads and exporting them | – | ✅ |
+| Making and clearing pads, and changing their type | – | ✅ |
 
 Out of scope: firmware updates and the multitrack mode.
 
@@ -95,16 +95,22 @@ brings its own glibc.
 The live displays also need PipeWire, and outside the Flatpak its tools `pw-cat`
 and `pw-dump`.
 
+Loading sounds on pads needs UDisks2, which nearly every desktop has.
+
 The Flatpak may use all devices, because Flatpak has no narrower permission for
-the control interface of the Streamer X.
+the control interface of the Streamer X. For the sounds of the pads it may also
+talk to UDisks2 and use drives that are mounted in `/run/media` and `/media`.
 
 ### The udev rule
 
-Without it, only root may talk to the device:
+Without its first line, only root may talk to the device. The second keeps the
+desktop from opening the drive with the sounds while one is loaded:
 
 ```sh
-echo 'KERNEL=="hidraw*", SUBSYSTEM=="hidraw", ATTRS{idVendor}=="19f7", ATTRS{idProduct}=="0038", TAG+="uaccess"' \
-    | sudo tee /etc/udev/rules.d/70-oxicaster.rules
+sudo tee /etc/udev/rules.d/70-oxicaster.rules <<'EOF'
+KERNEL=="hidraw*", SUBSYSTEM=="hidraw", ATTRS{idVendor}=="19f7", ATTRS{idProduct}=="0038", TAG+="uaccess"
+SUBSYSTEM=="block", ENV{ID_VENDOR_ID}=="19f7", ENV{ID_MODEL_ID}=="0038", ENV{UDISKS_AUTO}="0"
+EOF
 sudo udevadm control --reload
 ```
 
@@ -159,6 +165,15 @@ Faders move only when you drag them or use the keyboard. A click or the mouse
 wheel never changes a value by accident. A double click on a value of an effect
 sets it to the default of the device.
 
+### Sounds on pads
+
+Drop a WAV or MP3 file on a pad, or press **Load sound**. The file is copied as it
+is. For that moment the Streamer X shows its storage as a drive: do not unplug it
+until the app is done. Before a sound is replaced or cleared, oxicaster saves it on
+your computer, in `~/.local/state/oxicaster/sounds/` (the Flatpak: in
+`~/.var/app/io.github.cebor.oxicaster/.local/state/oxicaster/sounds/`). It never
+deletes anything there.
+
 ### About the live displays
 
 The Streamer X does not report levels. oxicaster therefore listens to the stream
@@ -191,8 +206,8 @@ device. No one can promise you anything here, but these rules are built in:
 - **Only what is there.** It writes a value only if your device already has it, in
   the same type. If the device looks different than expected, the control is
   locked.
-- **Unknown firmware, fewer controls.** The mix levels can only be changed on the
-  firmware release they were tested on.
+- **Unknown firmware, fewer controls.** The mix levels can only be changed, and pads
+  only be made or get sounds, on the firmware release this was tested on.
 - **A backup first.** Each time you connect, it saves the state of the device to
   `~/.local/state/oxicaster/` (the Flatpak: in
   `~/.var/app/io.github.cebor.oxicaster/.local/state/oxicaster/`), readable only by you. The last ten stay. They are
@@ -214,6 +229,13 @@ process while the device is plugged in.
 
 The udev rule is missing or not active yet. Add [the rule](#the-udev-rule), and do
 not forget to unplug the device.
+</details>
+
+<details>
+<summary><b>"The Streamer X is in transfer mode"</b></summary>
+
+Something left its storage open: oxicaster that was ended while it loaded a sound,
+or RØDE's app. If no other program is using it, press **End transfer mode**.
 </details>
 
 <details>

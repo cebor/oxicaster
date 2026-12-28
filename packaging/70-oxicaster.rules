@@ -1,1 +1,2 @@
 KERNEL=="hidraw*", SUBSYSTEM=="hidraw", ATTRS{idVendor}=="19f7", ATTRS{idProduct}=="0038", TAG+="uaccess"
+SUBSYSTEM=="block", ENV{ID_VENDOR_ID}=="19f7", ENV{ID_MODEL_ID}=="0038", ENV{UDISKS_AUTO}="0"

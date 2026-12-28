@@ -12,12 +12,14 @@ use crate::device::{Access, Source, Writer};
 use crate::session::{Dump, Error, Event, Session};
 use crate::settings::{Group, Write};
 use crate::state::Message;
+use crate::storage::Done;
 
 /// Shortest time between two values of a setting, as in the RØDECaster App.
 const PACE: Duration = Duration::from_millis(20);
 
-/// Time between two messages that make a pad. The RØDECaster App leaves 1 to
-/// 100 ms; bursts made nodes twice (reported: CasterManager c01b150).
+/// Time between two messages that make a pad or change its sound. The RØDECaster
+/// App leaves 1 to 100 ms; bursts made nodes twice (reported: CasterManager
+/// c01b150).
 const STEP: Duration = Duration::from_millis(5);
 
 /// What the session thread tells the app.
@@ -34,6 +36,8 @@ pub enum Update {
     Event(Event),
     /// A change could not be sent, and why. None is sent after it.
     WriteFailed(String),
+    /// A job on the drive with the sounds is done, or why not.
+    Storage(Result<Done, String>),
     Ended(Error),
 }
 
@@ -103,7 +107,7 @@ fn send_changes(mut writer: Writer, changes: &mpsc::Receiver<Write>, app: &Sende
                 if change.asks_for_state() {
                     std::thread::sleep(SETTLE);
                     writer.ask_for_state()?;
-                } else if change.group() == Group::MakePads {
+                } else if matches!(change.group(), Group::MakePads | Group::Sounds) {
                     std::thread::sleep(STEP);
                 }
                 Ok(())
@@ -170,7 +174,7 @@ mod tests {
             reports(vec![clear(), level(0.1), clear()])
         );
         // Some properties of a new pad are written twice.
-        let make = || Slot::new(2, 0).make(&tree, Kind::Effect).unwrap();
+        let make = || Slot::new(2, 0).make(&tree, Kind::Effect, None).unwrap();
         assert_eq!(sent(make()), reports(make()));
     }
 }

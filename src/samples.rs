@@ -1,7 +1,8 @@
 //! State trees for the tests in the crate.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
+use std::sync::atomic::{AtomicU32, Ordering};
 
 use crate::device::Source;
 use crate::session::Session;
@@ -11,6 +12,41 @@ pub const SOUND: i32 = 1;
 pub const EFFECT: i32 = 2;
 pub const MIXER: i32 = 3;
 pub const MIDI: i32 = 4;
+
+/// A directory that goes away with the test.
+pub struct Scratch(PathBuf);
+
+impl Scratch {
+    pub fn new() -> Self {
+        static NEXT: AtomicU32 = AtomicU32::new(0);
+        let id = NEXT.fetch_add(1, Ordering::Relaxed);
+        let name = format!("oxicaster-unit-{}-{id}", std::process::id());
+        let path = std::env::temp_dir().join(name);
+        std::fs::create_dir_all(&path).unwrap();
+        Self(path)
+    }
+
+    pub fn path(&self, name: &str) -> PathBuf {
+        self.0.join(name)
+    }
+}
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        // Only a directory is left behind if this fails.
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// A short WAV file with this format tag: 1 is not compressed.
+pub fn wav(tag: u16) -> Vec<u8> {
+    let mut file = b"RIFF\x2c\0\0\0WAVEfmt \x10\0\0\0".to_vec();
+    file.extend(tag.to_le_bytes());
+    // Mono, 44.1 kHz, 16 bits.
+    file.extend(b"\x01\0\x44\xac\0\0\x88\x58\x01\0\x02\0\x10\0");
+    file.extend(b"data\x08\0\0\0\0\0\0\x10\0\0\0\xf0");
+    file
+}
 
 /// Read only once: the thread that reads a recording never ends.
 static TREE: LazyLock<Node> = LazyLock::new(|| {
@@ -60,8 +96,15 @@ pub fn pad(index: i32, kind: i32) -> Node {
     let properties = vec![
         ("padColourIndex", Value::Int(8)),
         ("padActive", Value::Bool(false)),
+        ("padLoop", Value::Bool(false)),
+        ("padReplay", Value::Bool(false)),
         ("padType", Value::Int(kind)),
         ("padName", Value::Text("Mine".into())),
+        ("padProgress", Value::Double(0.0)),
+        ("padFilePath", Value::Text(String::new())),
+        ("padPlayMode", Value::Int(0)),
+        ("padMixerCensorFilePath", Value::Text(String::new())),
+        ("padIsInternal", Value::Bool(false)),
         ("padMixerMode", Value::Int(0)),
         ("padMixerTriggerMode", Value::Int(0)),
         ("padMixerCensorCustom", Value::Bool(false)),

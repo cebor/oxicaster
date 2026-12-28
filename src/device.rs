@@ -33,6 +33,7 @@ const APPROVED: &[Group] = &[
     Group::Pads,
     Group::ClearPads,
     Group::MakePads,
+    Group::Sounds,
 ];
 
 const VENDOR: &str = "000019F7";
@@ -121,7 +122,7 @@ impl fmt::Display for OpenError {
             ),
             Self::NoAccess(node) => write!(
                 f,
-                "No access to {}. Put this line into /etc/udev/rules.d/70-oxicaster.rules, \
+                "No access to {}. Put these lines into /etc/udev/rules.d/70-oxicaster.rules, \
                  run `sudo udevadm control --reload`, then unplug the device and plug it in \
                  again:\n{}",
                 node.display(),
@@ -136,6 +137,15 @@ impl fmt::Display for OpenError {
     }
 }
 
+/// The USB device of the plugged in Streamer X, a directory in `/sys`. `None` also
+/// when `NO_USB` is set.
+pub fn usb_device() -> Option<PathBuf> {
+    if std::env::var_os(NO_USB).is_some() {
+        return None;
+    }
+    find().ok()?.usb_device().map(Path::to_owned)
+}
+
 /// The control interface of a plugged in Streamer X.
 #[derive(Debug, PartialEq)]
 struct Found {
@@ -143,6 +153,13 @@ struct Found {
     /// The kernel's name for this plug, such as `0003:19F7:0038.000D`; never used twice.
     plug: PathBuf,
     is_known_release: bool,
+}
+
+impl Found {
+    /// It is above the interface, which is above the plug.
+    fn usb_device(&self) -> Option<&Path> {
+        self.plug.parent()?.parent()
+    }
 }
 
 fn find() -> Result<Found, OpenError> {
@@ -206,14 +223,17 @@ pub struct Device {
 #[derive(Clone, Debug, Default)]
 pub struct Access {
     pub groups: Vec<Group>,
-    /// Mix levels or new pads are approved, but not for the firmware of this device.
+    /// Mix levels, new pads or sounds are approved, but not for the firmware of this
+    /// device.
     pub unknown_release: bool,
 }
 
 impl Access {
     fn new(approved: &[Group], is_known_release: bool) -> Self {
         let is_usable = |group: &Group| {
-            is_known_release || !matches!(group, Group::MixLevels | Group::MakePads)
+            let needs_known_release =
+                matches!(group, Group::MixLevels | Group::MakePads | Group::Sounds);
+            is_known_release || !needs_known_release
         };
         Self {
             groups: approved.iter().copied().filter(is_usable).collect(),
@@ -545,6 +565,7 @@ mod tests {
         let found = Sys::new(&[other, sound, CONTROL]).find().unwrap();
         assert_eq!(found.node, Path::new("/dev/hidraw2"));
         assert!(found.plug.ends_with("0003:19F7:0038.0002"));
+        assert!(found.usb_device().unwrap().ends_with("devices/1-2"));
         assert!(found.is_known_release);
     }
 
@@ -602,7 +623,7 @@ mod tests {
     }
 
     #[test]
-    fn an_unknown_release_locks_mix_levels_and_new_pads() {
+    fn an_unknown_release_locks_mix_levels_new_pads_and_sounds() {
         let known = Access::new(APPROVED, true);
         assert_eq!(known.groups, APPROVED);
         assert!(!known.unknown_release);
@@ -611,7 +632,7 @@ mod tests {
         let others: Vec<_> = APPROVED
             .iter()
             .copied()
-            .filter(|group| ![Group::MixLevels, Group::MakePads].contains(group))
+            .filter(|group| ![Group::MixLevels, Group::MakePads, Group::Sounds].contains(group))
             .collect();
         assert_eq!(unknown.groups, others);
         assert!(unknown.unknown_release);

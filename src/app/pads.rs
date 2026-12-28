@@ -4,19 +4,21 @@
 mod functions;
 
 use gpui::{
-    AnyElement, Context, Div, FontWeight, Pixels, Rgba, Role, SharedString, Stateful, Window, div,
-    prelude::*, px, text,
+    AnyElement, Context, Div, ExternalPaths, FontWeight, Pixels, Rgba, Role, SharedString,
+    Stateful, Window, div, prelude::*, px, text,
 };
 
 use self::functions::{Face, short_name, summary, value_words};
 use super::controls::Asked;
 use super::mixer::Sizes;
 use super::parts::{
-    SMALL, any, heading, icon, lit, panel, pressable, quiet_button, said, scroll, tab, toggled,
+    SMALL, any, button, heading, icon, lit, panel, pressable, quiet_button, said, scroll, tab,
+    toggled,
 };
 use super::{Oxicaster, theme};
+use crate::mirror::Task;
 use crate::settings::{
-    self, Control, Dot, Function, Group, Kind, PadReading, Reading, Setting, Slot, Trigger,
+    self, Control, Dot, Function, Group, Kind, PadReading, Play, Reading, Setting, Slot, Trigger,
     TriggerReading, VoiceReading,
 };
 use crate::state::Node;
@@ -33,26 +35,58 @@ impl Oxicaster {
             .max(self.bank + 1)
             .max(device_bank.map_or(0, |bank| bank + 1));
         let dots = settings::read_dots(tree, banks);
+        let slot = Slot::new(self.bank, self.position);
+        let transfer = self
+            .mirror
+            .transfer()
+            .and_then(|transfer| transfer.on(slot));
+        let right = panel().id("pad-panel").flex_1().min_w_0().gap_3();
+        let right = self.takes_sounds(right, slot, cx);
         div()
             .flex()
             .flex_1()
             .min_h_0()
             .gap_3()
             .child(self.bank(&pads, &dots, device_bank, cx))
-            .child(
-                panel()
-                    .flex_1()
-                    .min_w_0()
-                    .gap_3()
-                    .map(|panel| match &pads[self.position] {
-                        Some(pad) => self.pad(panel, pad, device_bank, window, cx),
-                        None => panel.child(heading("Empty pad")).child(self.empty_place(
-                            tree,
-                            Slot::new(self.bank, self.position),
-                            cx,
-                        )),
-                    }),
-            )
+            .child(match (transfer, &pads[self.position]) {
+                (Some(task), _) => right.child(stand_in(
+                    "audio-lines",
+                    "pad-hint",
+                    match task {
+                        Task::Load { .. } => "Loading the sound. Do not unplug the Streamer X.",
+                        Task::Export { .. } => "Exporting the sound. Do not unplug the Streamer X.",
+                        _ => "Clearing the pad. Do not unplug the Streamer X.",
+                    },
+                )),
+                (None, Some(pad)) => self.pad(right, pad, device_bank, window, cx),
+                (None, None) => right
+                    .child(heading("Empty pad"))
+                    .child(self.empty_place(tree, slot, cx)),
+            })
+    }
+
+    /// Lets a file be dropped on what stands for this place, if it can get a sound.
+    fn takes_sounds(
+        &self,
+        element: Stateful<Div>,
+        slot: Slot,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        if !self.mirror.can_load(slot) {
+            return element;
+        }
+        element
+            .can_drop(|dropped, _, _| {
+                dropped
+                    .downcast_ref::<ExternalPaths>()
+                    .is_some_and(|files| files.paths().len() == 1)
+            })
+            .drag_over::<ExternalPaths>(|style, _, _, _| style.bg(theme::raised_hover()))
+            .on_drop(cx.listener(move |this, files: &ExternalPaths, window, cx| {
+                if let [path] = files.paths() {
+                    this.drop_sound(slot, path, window, cx);
+                }
+            }))
     }
 
     /// What an empty place can become, or why nothing.
@@ -83,7 +117,12 @@ impl Oxicaster {
                     .w_full()
                     .max_w(px(640.0))
                     .gap_2()
-                    .children(Kind::ALL.map(|kind| make_tile(slot, kind, cx))),
+                    .children(
+                        Kind::ALL
+                            .into_iter()
+                            .filter(|kind| *kind != Kind::Sound || self.mirror.can_load(slot))
+                            .map(|kind| make_tile(slot, kind, cx)),
+                    ),
             )
     }
 
@@ -219,6 +258,7 @@ impl Oxicaster {
         .justify_end()
         .rounded_lg()
         .on_click(cx.listener(move |this, _, _, cx| this.show_pad(bank, position, cx)));
+        let button = self.takes_sounds(button, slot, cx);
         let state = |words: String| {
             said(format!("{}-state", slot.id()), words)
                 .truncate()
@@ -270,14 +310,14 @@ impl Oxicaster {
     /// whether it can be tried out.
     fn pad(
         &self,
-        panel: Div,
+        panel: Stateful<Div>,
         pad: &PadReading,
         device_bank: Option<usize>,
         window: &Window,
         cx: &mut Context<Self>,
-    ) -> Div {
+    ) -> Stateful<Div> {
         let (title, trigger) = match &pad.function {
-            Function::Sound => ("Sound pad", None),
+            Function::Sound { .. } => ("Sound pad", None),
             Function::Effect { trigger, .. } => ("Effect pad", Some(trigger)),
             Function::Mixer { trigger, .. } => ("Mixer pad", Some(trigger)),
             Function::Midi { trigger, .. } => ("MIDI pad", Some(trigger)),
@@ -306,13 +346,9 @@ impl Oxicaster {
                     )
                     .children(trigger.map(|trigger| self.trigger(trigger, cx))),
             );
-        let locked = match pad.function {
-            Function::Sound => Some(("audio-lines", "Sound pads can only be looked at for now.")),
-            Function::Unknown => Some(("layout-grid", "oxicaster does not know this pad.")),
-            _ => None,
-        };
-        if let Some((icon, words)) = locked {
-            return panel.child(stand_in(icon, "pad-hint", words));
+        if let Function::Unknown = pad.function {
+            let words = "oxicaster does not know this pad.";
+            return panel.child(stand_in("layout-grid", "pad-hint", words));
         }
         let color = color(pad);
         panel
@@ -328,23 +364,94 @@ impl Oxicaster {
                         )
                     }
                     Function::Mixer { .. } => area.children(self.mixer_pad(pad, color, window, cx)),
+                    Function::Sound { .. } => area.children(self.sound_pad(pad, color, cx)),
                     _ => area.children(self.midi_pad(pad, color, window, cx)),
                 }
             }))
             .child(self.footer(pad, color, device_bank, cx))
     }
 
+    /// The sound of a pad, and how it plays.
+    fn sound_pad(&self, pad: &PadReading, color: Rgba, cx: &mut Context<Self>) -> Option<Div> {
+        let Function::Sound {
+            mode,
+            play,
+            repeats,
+            replay,
+            has_file,
+        } = &pad.function
+        else {
+            return None;
+        };
+        let slot = pad.slot;
+        let words = match play {
+            Some(Play::Toggle) if replay.is_on() => {
+                "A press starts it, the next one stops it. Then it starts from the beginning."
+            }
+            Some(Play::Toggle) if replay.is_off() => {
+                "A press starts it, the next one stops it. Then it goes on where it stopped."
+            }
+            Some(Play::Toggle) => "A press starts it, the next one stops it.",
+            Some(Play::Hold) => "Plays while the pad is held.",
+            Some(Play::OneShot) => "A press plays it to the end, another one starts it again.",
+            None => "oxicaster does not know what a press does.",
+        };
+        let row = || div().flex().flex_none().items_center().gap_3();
+        let (can_load, can_export) = (self.mirror.can_load(slot), self.mirror.can_export(slot));
+        let files = row()
+            .gap_2()
+            .when(can_load, |row| {
+                row.child(button("load-sound", "Load sound").on_click(
+                    cx.listener(move |this, _, window, cx| this.choose_sound(slot, window, cx)),
+                ))
+            })
+            .when(can_export, |row| {
+                row.child(button("export-sound", "Export").on_click(
+                    cx.listener(move |this, _, window, cx| this.export_sound(slot, window, cx)),
+                ))
+            });
+        Some(
+            div()
+                .flex()
+                .flex_col()
+                .gap_4()
+                .when(can_load || can_export, |body| body.child(files))
+                .child(
+                    row()
+                        .child(
+                            div()
+                                .text_size(SMALL)
+                                .text_color(theme::text_muted())
+                                .child(text!(id = "Press", "Press")),
+                        )
+                        .child(self.segments(mode, cx))
+                        // It does nothing in One shot.
+                        .when(*play != Some(Play::OneShot), |row| {
+                            row.child(self.switch(repeats, color, cx))
+                        })
+                        .when(*play == Some(Play::Toggle), |row| {
+                            row.child(self.switch(replay, color, cx))
+                        }),
+                )
+                .child(note(
+                    "play-note",
+                    if *has_file {
+                        words
+                    } else {
+                        "This pad has no sound yet."
+                    },
+                )),
+        )
+    }
+
     /// The types the pad can have. `None` when it cannot get another one now.
     fn kind_choice(&self, slot: Slot, cx: &mut Context<Self>) -> Option<AnyElement> {
         let tree = self.mirror.tree()?;
         let now = slot.kind(tree)?;
-        let is_possible = [Group::ClearPads, Group::MakePads]
+        let is_possible = Kind::ALL
             .into_iter()
-            .all(|group| self.mirror.may(group))
-            && Kind::ALL
-                .into_iter()
-                .filter(|kind| *kind != now)
-                .all(|kind| slot.change_question(tree, kind).is_some());
+            .filter(|kind| *kind != now)
+            .all(|kind| self.mirror.can_change(slot, kind));
         is_possible.then(|| {
             any(div()
                 .id("pad-kind")
@@ -361,7 +468,11 @@ impl Oxicaster {
                         .aria_toggled(toggled(is_chosen))
                         .when(!is_chosen, |radio| {
                             radio.on_click(cx.listener(move |this, _, window, cx| {
-                                this.ask(Asked::Change(slot, kind), window, cx);
+                                if kind == Kind::Sound {
+                                    this.choose_sound(slot, window, cx);
+                                } else {
+                                    this.ask(Asked::Change(slot, kind), window, cx);
+                                }
                             }))
                         });
                     let radio = segment(radio, is_chosen);
@@ -408,11 +519,7 @@ impl Oxicaster {
         cx: &mut Context<Self>,
     ) -> Div {
         let slot = pad.slot;
-        let can_clear = self.mirror.may(Group::ClearPads)
-            && self
-                .mirror
-                .tree()
-                .is_some_and(|tree| slot.clear(tree).is_some());
+        let can_clear = self.mirror.can_clear(slot);
         let words = if pad.is_active {
             "On now".into()
         } else if device_bank.is_some_and(|bank| bank != slot.bank()) {
@@ -770,6 +877,7 @@ fn ring(is_chosen: bool, element: Stateful<Div>) -> Div {
 /// Makes a pad of this kind when it is pressed.
 fn make_tile(slot: Slot, kind: Kind, cx: &mut Context<Oxicaster>) -> Stateful<Div> {
     let (picture, does) = match kind {
+        Kind::Sound => ("audio-lines", "Plays a WAV or MP3 file"),
         Kind::Effect => ("venetian-mask", "Changes your voice"),
         Kind::Mixer => ("activity", "Censors, fades or ducks"),
         Kind::Midi => ("piano", "Sends a MIDI message"),
@@ -791,7 +899,13 @@ fn make_tile(slot: Slot, kind: Kind, cx: &mut Context<Oxicaster>) -> Stateful<Di
         .bg(theme::raised())
         .hover(|s| s.bg(theme::raised_hover()))
         .active(|s| s.bg(theme::raised_pressed()))
-        .on_click(cx.listener(move |this, _, _, cx| this.make(slot, kind, cx)))
+        .on_click(cx.listener(move |this, _, window, cx| {
+            if kind == Kind::Sound {
+                this.choose_sound(slot, window, cx);
+            } else {
+                this.make(slot, kind, cx);
+            }
+        }))
         .child(icon(picture, theme::text()).size(px(40.0)).mb_2())
         .child(div().font_weight(FontWeight::SEMIBOLD).child(text!(
             id = SharedString::from(format!("{id}-name")),

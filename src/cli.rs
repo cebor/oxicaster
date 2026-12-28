@@ -9,9 +9,10 @@ use crate::app;
 use crate::device::Source;
 use crate::session::Session;
 use crate::sound::Feed;
+use crate::storage::Place;
 
 pub const USAGE: &str = "\
-usage: oxicaster [--simulate PATH [--sound FILE]]
+usage: oxicaster [--simulate PATH [--sound FILE] [--storage DIR]]
        oxicaster dump [--raw FILE] [--simulate PATH]
 
 Without a command, the app starts. `dump` prints the state tree of the
@@ -21,7 +22,9 @@ Streamer X as JSON.
   --simulate PATH  use saved reports, or a socket with a simulated device,
                    instead of the Streamer X
   --sound FILE     take the sound for the live displays from a file: stereo,
-                   48 kHz, 32-bit little-endian float, without a header";
+                   48 kHz, 32-bit little-endian float, without a header
+  --storage DIR    use a directory as the drive with the sounds of the pads; it
+                   needs a directory `pads`";
 
 pub enum Command {
     App(app::Options),
@@ -38,6 +41,7 @@ pub fn parse(args: impl Iterator<Item = OsString>) -> Result<Command, String> {
     let mut simulate = None;
     let mut raw = None;
     let mut sound = None;
+    let mut storage = None;
     while let Some(arg) = args.next() {
         let mut path = || {
             args.next()
@@ -49,22 +53,35 @@ pub fn parse(args: impl Iterator<Item = OsString>) -> Result<Command, String> {
             Some("--simulate") => simulate = Some(path()?),
             Some("--raw") if dump => raw = Some(path()?),
             Some("--sound") if !dump => sound = Some(path()?),
+            Some("--storage") if !dump => storage = Some(path()?),
             _ => return Err(format!("unknown argument {}", arg.display())),
         }
     }
     if sound.is_some() && simulate.is_none() {
         return Err("--sound needs --simulate".into());
     }
+    if storage.is_some() && simulate.is_none() {
+        return Err("--storage needs --simulate".into());
+    }
     // The real sound belongs to the real device.
     let sound = match &simulate {
         None => Some(Feed::StreamerX),
         Some(_) => sound.map(Feed::File),
     };
+    let storage = match (&simulate, storage) {
+        (None, _) => Place::Usb,
+        (Some(_), Some(directory)) => Place::Directory(directory),
+        (Some(_), None) => Place::None,
+    };
     let source = simulate.map_or(Source::Usb, Source::Simulated);
     Ok(if dump {
         Command::Dump { source, raw }
     } else {
-        Command::App(app::Options { source, sound })
+        Command::App(app::Options {
+            source,
+            sound,
+            storage,
+        })
     })
 }
 

@@ -38,7 +38,9 @@ impl Oxicaster {
             .reset
             // It says that it is on its way.
             .filter(|_| {
-                self.usable(&microphone.advanced).is_some() || self.mirror.resetting().is_some()
+                let is_free =
+                    self.usable(&microphone.advanced).is_some() && self.mirror.transfer().is_none();
+                is_free || self.mirror.resetting().is_some()
             });
         let shows_advanced = self.shows_advanced(channel, microphone);
         let hint = self.hint(microphone, shows_advanced, window, cx);

@@ -21,17 +21,20 @@ use std::time::{Duration, Instant};
 
 use async_channel::Receiver;
 use gpui::{
-    App, Bounds, Context, FocusHandle, KeyBinding, KeyDownEvent, Pixels, ScrollHandle, Size, Task,
-    TitlebarOptions, UniformListScrollHandle, Window, WindowBackgroundAppearance, WindowBounds,
-    WindowDecorations, WindowOptions, actions, prelude::*, px, size,
+    AnyWindowHandle, App, Bounds, Context, FocusHandle, KeyBinding, KeyDownEvent, Pixels,
+    ScrollHandle, Size, Task, TitlebarOptions, UniformListScrollHandle, Window,
+    WindowBackgroundAppearance, WindowBounds, WindowDecorations, WindowOptions, actions,
+    prelude::*, px, size,
 };
 
 use crate::device::Source;
 use crate::mirror::link::{Update, run_session};
-use crate::mirror::{Changed, Mirror, News, What};
+use crate::mirror::{self, Changed, Mirror, News, What};
 use crate::settings::{self, Effect, Setting, Voice};
 use crate::sound::{self, Feed, Frame};
+use crate::sounds;
 use crate::state::{Node, Path, Shift, Value};
+use crate::storage::{self, Place};
 
 actions!(
     oxicaster,
@@ -57,6 +60,8 @@ pub struct Options {
     pub source: Source,
     /// Where the live displays get the sound from. `None` for no displays.
     pub sound: Option<Feed>,
+    /// Where the sounds of the pads are in transfer mode.
+    pub storage: Place,
 }
 
 pub fn run(options: Options) {
@@ -182,9 +187,16 @@ pub struct Oxicaster {
     sound_failed: Option<String>,
     mirror: Mirror,
     link: Option<Link>,
-    /// Goes on with what the mirror waits for: the next steps of a reset, or the
-    /// end of the time for the state after a pad was cleared.
+    /// Goes on with the next steps of a reset.
     waiting: Option<Task<()>>,
+    /// The wait of the mirror for the device, by its number, and the end of its time.
+    turn: Option<u64>,
+    patience: Option<Task<()>>,
+    /// Why a file was not taken as a sound.
+    refused: Option<String>,
+    window: AnyWindowHandle,
+    /// Whether the window closes when the transfer is over.
+    closes: bool,
     drag: Option<controls::Drag>,
     /// Whether the last drag moved something.
     has_moved: bool,
@@ -226,6 +238,12 @@ impl Oxicaster {
         // The faders of another microphone or effect are others.
         cx.on_focus_lost(window, |this, window, cx| window.focus(&this.focus, cx))
             .detach();
+        let this = cx.weak_entity();
+        window.on_window_should_close(cx, move |_, cx| {
+            // The window may close when the app is gone.
+            this.update(cx, |this, cx| this.may_close(cx))
+                .unwrap_or(true)
+        });
         let name_focus = cx.focus_handle().tab_stop(true);
         let number_focus = std::array::from_fn(|_| cx.focus_handle().tab_stop(true));
         for typed in std::iter::once(&name_focus).chain(&number_focus) {
@@ -257,6 +275,11 @@ impl Oxicaster {
             mirror: Mirror::default(),
             link: None,
             waiting: None,
+            turn: None,
+            patience: None,
+            refused: None,
+            window: window.window_handle(),
+            closes: false,
             drag: None,
             has_moved: false,
             pointed: None,
@@ -295,8 +318,12 @@ impl Oxicaster {
             return;
         }
         let (changes, to_send) = mpsc::channel();
-        self.mirror.connect(changes);
+        let (jobs, to_do) = mpsc::channel();
+        // Without a folder there is no backup either, and nothing can be changed.
+        let folder = sounds::folder(&self.options.source).unwrap_or_default();
+        self.mirror.connect(changes, jobs, folder);
         self.waiting = None;
+        self.refused = None;
         self.drag = None;
         self.asking = None;
         self.typing = None;
@@ -308,6 +335,8 @@ impl Oxicaster {
         let previous = self.link.take().map(|link| link.updates);
         let (sender, updates) = async_channel::unbounded();
         let source = self.options.source.clone();
+        let (place, app) = (self.options.storage.clone(), sender.clone());
+        std::thread::spawn(move || storage::run(&place, &to_do, &app));
         std::thread::spawn(move || {
             if let Err(e) = run_session(&source, previous, to_send, &sender) {
                 drop(sender.send_blocking(Update::Ended(e)));
@@ -324,6 +353,7 @@ impl Oxicaster {
                         this.mirror.take(update);
                         this.catch_up();
                     }
+                    this.watch(cx);
                     this.listen(cx);
                     this.unmark_later(cx);
                     cx.notify();
@@ -399,9 +429,47 @@ impl Oxicaster {
     fn act<R>(&mut self, cx: &mut Context<Self>, what: impl FnOnce(&mut Mirror) -> R) -> R {
         let result = what(&mut self.mirror);
         self.catch_up();
+        self.watch(cx);
         self.unmark_later(cx);
         cx.notify();
         result
+    }
+
+    /// Gives the device its time for an answer, and closes the window when that had to
+    /// wait.
+    fn watch(&mut self, cx: &mut Context<Self>) {
+        let turn = self.mirror.turn();
+        if turn != self.turn {
+            self.turn = turn;
+            self.patience = turn.map(|turn| {
+                cx.spawn(async move |this, cx| {
+                    cx.background_executor().timer(mirror::STATE).await;
+                    // Fails only when the app is gone.
+                    let _ = this.update(cx, |this, cx| {
+                        this.act(cx, |mirror| mirror.state_is_late(turn));
+                    });
+                })
+            });
+        }
+        if self.closes && self.mirror.transfer().is_none() {
+            let window = self.window;
+            cx.spawn(async move |_, cx| {
+                // The end of transfer mode is still on its way to the device.
+                cx.background_executor().timer(mirror::SETTLE).await;
+                // Fails only when the window is gone.
+                let _ = window.update(cx, |_, window, _| window.remove_window());
+            })
+            .detach();
+        }
+    }
+
+    /// Whether the window may close now. During a transfer it closes after it.
+    fn may_close(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.mirror.transfer().is_some() {
+            self.closes = true;
+            cx.notify();
+        }
+        !self.closes
     }
 
     /// Takes over what happened in the mirror.

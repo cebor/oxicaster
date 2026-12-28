@@ -3805,10 +3805,12 @@ dependencies = [
  "gpui",
  "gpui_platform",
  "gpui_remote",
+ "jiff",
  "realfft",
  "rustix",
  "serde",
  "serde_json",
+ "zbus 6.8.0",
 ]
 
 [[package]]

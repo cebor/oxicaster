@@ -12,7 +12,7 @@ use super::{
     Cancel, ChooseHeadset, ChooseMicrophone, ChooseWireless, FocusNext, FocusPrevious, Oxicaster,
     Page, frame, theme,
 };
-use crate::mirror::{PadTrouble, Status};
+use crate::mirror::{Mirror, PadTrouble, Status};
 use crate::settings::{self, Group, Source};
 use crate::state::Node;
 
@@ -120,7 +120,7 @@ impl Oxicaster {
             .on_click(cx.listener(|this, _, window, cx| this.connect(window, cx)))
     }
 
-    fn notices(&self) -> Option<Div> {
+    fn notices(&self, cx: &mut Context<Self>) -> Option<Div> {
         let failed = match self.mirror.status() {
             Status::Failed(why) => Some(why.clone()),
             _ => None,
@@ -154,12 +154,16 @@ impl Oxicaster {
                     slot.name()
                 ),
             }),
+            self.mirror.sound_trouble().map(Into::into),
+            self.refused.clone(),
+            self.closes
+                .then(|| "oxicaster closes when the transfer is over.".into()),
             trouble.backup.as_ref().map(|why| {
                 format!("Nothing can be changed without a backup, and it could not be saved: {why}")
             }),
             self.mirror.unknown_release().then(|| {
-                "The mix levels are read-only and no pads can be made: oxicaster does not know \
-                 this firmware."
+                "The mix levels are read-only, and pads cannot be made or get sounds: oxicaster \
+                 does not know this firmware."
                     .into()
             }),
             self.sound_failed
@@ -171,7 +175,8 @@ impl Oxicaster {
         .into_iter()
         .flatten()
         .collect();
-        (!notices.is_empty()).then(|| {
+        let is_left = self.mirror.is_left_in_transfer_mode();
+        (is_left || !notices.is_empty()).then(|| {
             div()
                 .flex()
                 .flex_col()
@@ -184,6 +189,27 @@ impl Oxicaster {
                         .enumerate()
                         .map(|(i, words)| text!(id = ("notice", i), words)),
                 )
+                .when(is_left, |notices| {
+                    notices.child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_3()
+                            .child(text!(
+                                "The Streamer X is in transfer mode, so its pads are locked. \
+                                 Another program may be using it."
+                            ))
+                            .when(self.mirror.can_end_transfer_mode(), |notice| {
+                                notice.child(
+                                    button("end-transfer", "End transfer mode")
+                                        .text_color(theme::text())
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.act(cx, Mirror::end_transfer_mode);
+                                        })),
+                                )
+                            }),
+                    )
+                })
         })
     }
 
@@ -358,7 +384,7 @@ impl Render for Oxicaster {
             .text_size(BODY)
             .line_height(relative(1.4))
             .child(self.header(window, cx))
-            .children(self.notices())
+            .children(self.notices(cx))
             .child(page)
             .child(Self::drag_listener(cx))
             .children(self.question(window, cx));

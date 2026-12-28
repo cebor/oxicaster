@@ -1,10 +1,13 @@
-//! The settings of the pads, clearing them and making them. A pad never gets
-//! another `padType`: to change its type, it is cleared and a new one is made.
+//! The settings of the pads, clearing them, making them and giving them sounds. A
+//! pad never gets another `padType`: to change its type, it is cleared and a new
+//! one is made.
 //!
-//! Source: the USB recording of the RØDECaster App of 2026-12-27, see `SPEC.md`
-//! 4.7. A pad and its voice effects are found by `padIdx` and `effectsIdx`.
+//! Source: the USB recordings of the RØDECaster App of 2026-12-27 and 28, see
+//! `SPEC.md` 4.7. A pad and its voice effects are found by `padIdx` and
+//! `effectsIdx`.
 
 use std::mem::discriminant;
+use std::path::Path;
 
 use super::{
     Control, Edit, Group, Nodes, Owner, Place, Property, Question, Reading, Setting, Spot, Unit,
@@ -35,6 +38,21 @@ const PRESS: i32 = 0;
 const RELEASE: i32 = 1;
 const BOTH: i32 = 2;
 
+/// Where the device has the files of the pads. In transfer mode, the computer sees
+/// it as the folder `pads` of a drive.
+pub const STORAGE: &str = "/Application/emmc-data/pads/";
+
+const FILE: &str = "padFilePath";
+
+/// The part of a path below `STORAGE`, such as `9/sound.wav`. `None` when the path
+/// is not that of a file in a folder there.
+pub fn in_storage(path: &str) -> Option<&str> {
+    let below = path.strip_prefix(STORAGE)?;
+    let is_name = |name: &str| !matches!(name, "" | "." | "..") && !name.contains('/');
+    let (folder, file) = below.split_once('/')?;
+    (is_name(folder) && is_name(file)).then_some(below)
+}
+
 /// The most characters a name was seen with.
 pub const NAME_LENGTH: usize = 40;
 
@@ -47,16 +65,19 @@ pub fn can_be_in_name(c: char) -> bool {
 /// What a pad can be made as.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Kind {
+    /// It needs a file: `Slot::load`.
+    Sound,
     Effect,
     Mixer,
     Midi,
 }
 
 impl Kind {
-    pub const ALL: [Self; 3] = [Self::Effect, Self::Mixer, Self::Midi];
+    pub const ALL: [Self; 4] = [Self::Sound, Self::Effect, Self::Mixer, Self::Midi];
 
     pub fn name(self) -> &'static str {
         match self {
+            Self::Sound => "Sound pad",
             Self::Effect => "Effect pad",
             Self::Mixer => "Mixer pad",
             Self::Midi => "MIDI pad",
@@ -66,6 +87,7 @@ impl Kind {
     /// Also the word in the name of a new pad.
     pub fn short(self) -> &'static str {
         match self {
+            Self::Sound => "Sound",
             Self::Effect => "Effect",
             Self::Mixer => "Mixer",
             Self::Midi => "MIDI",
@@ -75,6 +97,7 @@ impl Kind {
     /// For the elements of the app.
     pub fn id(self) -> &'static str {
         match self {
+            Self::Sound => "sound",
             Self::Effect => "effect",
             Self::Mixer => "mixer",
             Self::Midi => "midi",
@@ -83,6 +106,7 @@ impl Kind {
 
     fn code(self) -> i32 {
         match self {
+            Self::Sound => SOUND,
             Self::Effect => EFFECT,
             Self::Mixer => MIXER,
             Self::Midi => MIDI,
@@ -255,14 +279,45 @@ impl Slot {
 
     /// Whether anything of the pad may be changed.
     pub(super) fn is_open(self, nodes: &Nodes) -> bool {
-        matches!(self.code("padType", nodes), Some(EFFECT | MIXER | MIDI))
+        matches!(
+            self.code("padType", nodes),
+            Some(SOUND | EFFECT | MIXER | MIDI)
+        )
     }
 
-    /// The write that clears the pad: its node goes away, the voice effects stay,
-    /// like in the RØDECaster App. `None` for a pad that cannot be changed, and
-    /// where the recording shows no such case: a pad that is active or plays a
-    /// sound of its own.
-    pub fn clear(self, tree: &Node) -> Option<Write> {
+    /// The path of the sound of a sound pad on the device. `None` when it has none.
+    pub fn file(self, tree: &Node) -> Option<String> {
+        let nodes = Nodes::new(tree);
+        let (_, node) = self.node(&Place::Pad, &nodes)?;
+        let is_sound = node.property("padType") == Some(&Value::Int(SOUND));
+        match node.property(FILE)? {
+            Value::Text(path) if is_sound && !path.is_empty() => Some(path.clone()),
+            _ => None,
+        }
+    }
+
+    /// The same if the computer sees the file in transfer mode.
+    pub fn known_file(self, tree: &Node) -> Option<String> {
+        self.file(tree).filter(|_| self.has_known_file(tree))
+    }
+
+    /// Whether the sound of the pad is where the computer sees it, if it has one.
+    fn has_known_file(self, tree: &Node) -> bool {
+        let nodes = Nodes::new(tree);
+        let is_internal = self
+            .node(&Place::Pad, &nodes)
+            .is_some_and(|(_, node)| node.property("padIsInternal") == Some(&Value::Bool(true)));
+        !is_internal
+            && self
+                .file(tree)
+                .is_none_or(|path| in_storage(&path).is_some())
+    }
+
+    /// The write that takes the pad away: its node goes away, the voice effects
+    /// stay, like in the RØDECaster App. `None` for a pad that cannot be changed,
+    /// and where the recording shows no such case: a pad that is active, or a mixer
+    /// pad that plays a sound of its own.
+    fn take_away(self, tree: &Node) -> Option<Write> {
         let nodes = Nodes::new(tree);
         let (spot, node) = self.node(&Place::Pad, &nodes)?;
         let is_off = |name| node.property(name) == Some(&Value::Bool(false));
@@ -273,27 +328,160 @@ impl Slot {
         Write::new(Group::ClearPads, vec![spot.index], Edit::Remove { index })
     }
 
-    /// What to ask before the pad is cleared.
-    pub fn clear_question(self, tree: &Node) -> Option<Question> {
-        self.clear(tree)?;
+    /// The write that clears the pad. `None` also for one with a sound, whose file
+    /// has to go too: `clear_sound`.
+    pub fn clear(self, tree: &Node) -> Option<Write> {
+        self.take_away(tree).filter(|_| self.file(tree).is_none())
+    }
+
+    /// The writes that clear a pad with a sound. They leave the file. `None` when
+    /// the file is not where it is expected, and like in `clear`.
+    pub fn clear_sound(self, tree: &Node) -> Option<Vec<Write>> {
+        self.known_file(tree)?;
+        let clear = self.take_away(tree)?;
+        Some(vec![self.set_text(tree, FILE, "")?, clear])
+    }
+
+    /// Whether the pad can be cleared, with or without a sound.
+    pub fn can_clear(self, tree: &Node) -> bool {
+        self.clear(tree).is_some() || self.clear_sound(tree).is_some()
+    }
+
+    /// The write that sets a text of a sound pad. `None` when it has no such text.
+    fn set_text(self, tree: &Node, name: &'static str, text: &str) -> Option<Write> {
+        let (spot, node) = self.node(&Place::Pad, &Nodes::new(tree))?;
+        let Some(Value::Text(_)) = node.property(name) else {
+            return None;
+        };
+        let value = Value::Text(text.to_owned());
+        Write::new(Group::Sounds, spot.path(), Edit::Set { name, value })
+    }
+
+    /// What to ask before the pad is cleared. Its sound goes to `folder`.
+    pub fn clear_question(self, tree: &Node, folder: &Path) -> Option<Question> {
+        self.can_clear(tree).then_some(())?;
         Some(Question {
             text: format!(
                 "Clear {} on bank {}? Its name, color and values are lost. oxicaster cannot \
-                 bring them back.",
-                self.called(tree)?,
-                self.bank() + 1
+                 bring them back.{}",
+                self.quoted(tree),
+                self.bank() + 1,
+                self.keeping(tree, folder)
             ),
             confirm: "Clear pad",
         })
     }
 
-    /// The pad in a question: its name in quotes, if it has one.
-    fn called(self, tree: &Node) -> Option<String> {
-        let pad = read_pad(&Nodes::new(tree), self)?;
-        Some(match pad.name.text.as_str() {
-            "" => "this pad".into(),
-            name => format!("\u{201c}{name}\u{201d}"),
+    /// The end of a question about a pad whose sound goes away.
+    fn keeping(self, tree: &Node, folder: &Path) -> String {
+        self.file(tree)
+            .map(|_| format!(" Its sound is saved in {} first.", folder.display()))
+            .unwrap_or_default()
+    }
+
+    /// Whether a sound can be loaded here: on an empty place, or on a pad, which may
+    /// become a sound pad by that.
+    pub fn can_load(self, tree: &Node) -> bool {
+        match self.kind(tree) {
+            None => self.can_make(tree),
+            Some(Kind::Sound) => self.replace_sound(tree, "", "").is_some(),
+            Some(_) => self.clear(tree).is_some() && self.why_closed(tree).is_none(),
+        }
+    }
+
+    /// The writes that give an empty place or a sound pad the file with this path on
+    /// the device. `None` where that is not possible; other pads are cleared first.
+    /// `color` is like in `make`; a sound pad keeps its own.
+    pub fn load(
+        self,
+        tree: &Node,
+        path: &str,
+        name: &str,
+        color: Option<usize>,
+    ) -> Option<Vec<Write>> {
+        in_storage(path)?;
+        if self.is_taken(tree) {
+            return self.replace_sound(tree, path, name);
+        }
+        self.add_pad(
+            tree,
+            vec![
+                ("padType", Value::Int(SOUND)),
+                ("padEnvStop", Value::Double(1.0)),
+                ("padEnvFadeOut", Value::Double(1.0)),
+                (NAME.name, Value::Text(name.to_owned())),
+                (COLOR.name, self.new_color(color)),
+                (FILE, Value::Text(path.to_owned())),
+            ],
+        )
+    }
+
+    fn replace_sound(self, tree: &Node, path: &str, name: &str) -> Option<Vec<Write>> {
+        let (_, node) = self.node(&Place::Pad, &Nodes::new(tree))?;
+        let can_change = self.kind(tree) == Some(Kind::Sound)
+            && node.property("padActive") == Some(&Value::Bool(false))
+            && self.has_known_file(tree);
+        if !can_change {
+            return None;
+        }
+        let mut writes = vec![
+            self.set_text(tree, FILE, "")?,
+            self.set_text(tree, FILE, path)?,
+            self.set_text(tree, NAME.name, name)?,
+        ];
+        writes.last_mut()?.asks_for_state = true;
+        Some(writes)
+    }
+
+    /// What to ask before `file` replaces what the pad has. `None` on an empty
+    /// place, and where nothing can be loaded.
+    pub fn load_question(self, tree: &Node, file: &str, folder: &Path) -> Option<Question> {
+        let kind = self.kind(tree).filter(|_| self.can_load(tree))?;
+        let called = self.quoted(tree);
+        let bank = self.bank() + 1;
+        Some(if kind == Kind::Sound {
+            Question {
+                text: format!(
+                    "Replace the sound of {called} on bank {bank} with \u{201c}{file}\u{201d}? \
+                     It gets the name of the file.{}",
+                    self.keeping(tree, folder)
+                ),
+                confirm: "Replace sound",
+            }
+        } else {
+            Question {
+                text: format!(
+                    "Change {called} on bank {bank} to a sound pad with \
+                     \u{201c}{file}\u{201d}? It keeps its color. Its name and values are lost; \
+                     oxicaster cannot bring them back."
+                ),
+                confirm: "Change pad",
+            }
         })
+    }
+
+    /// Whether any pad plays this file. The drive makes no difference between small
+    /// and capital letters.
+    pub fn uses_file(tree: &Node, path: &str) -> bool {
+        let path = path.to_lowercase();
+        Nodes::new(tree)
+            .named("SOUNDPADS")
+            .flat_map(|(_, pads)| &pads.children)
+            .flat_map(|pad| [FILE, "padMixerCensorFilePath"].map(|name| pad.property(name)))
+            .any(|used| matches!(used, Some(Value::Text(used)) if used.to_lowercase() == path))
+    }
+
+    /// The name of the pad. `None` when it has none.
+    pub fn called(self, tree: &Node) -> Option<String> {
+        self.setting(&NAME)
+            .text(tree)
+            .filter(|name| !name.is_empty())
+    }
+
+    /// The pad in a question: its name in quotes, if it has one.
+    fn quoted(self, tree: &Node) -> String {
+        self.called(tree)
+            .map_or("this pad".into(), |name| format!("\u{201c}{name}\u{201d}"))
     }
 
     /// What the pad is, if it is one that can be made.
@@ -348,8 +536,39 @@ impl Slot {
     }
 
     /// The writes that make a pad on this empty place, in the order of the
-    /// RØDECaster App. `None` where none can be made.
-    pub fn make(self, tree: &Node, kind: Kind) -> Option<Vec<Write>> {
+    /// RØDECaster App. `None` where none can be made, and for a sound pad. `color` is
+    /// that of the pad it replaces; without one, it gets the usual one of the place.
+    pub fn make(self, tree: &Node, kind: Kind, color: Option<usize>) -> Option<Vec<Write>> {
+        let mut own = match kind {
+            Kind::Sound => return None,
+            Kind::Effect => vec![
+                ("padEffectInput", Value::Int(7)),
+                (EFFECT_TRIGGER.name, Value::Int(LATCHING)),
+            ],
+            Kind::Mixer | Kind::Midi => Vec::new(),
+        };
+        let name = format!("{}{}", kind.short(), self.0 + 1);
+        own.extend([
+            ("padType", Value::Int(kind.code())),
+            (NAME.name, Value::Text(name)),
+            (COLOR.name, self.new_color(color)),
+        ]);
+        self.add_pad(tree, own)
+    }
+
+    fn new_color(self, color: Option<usize>) -> Value {
+        Value::Int(color.unwrap_or(self.0 % 12) as i32)
+    }
+
+    /// Which of the colors the pad has. `None` for an unexpected one.
+    pub fn color(self, tree: &Node) -> Option<usize> {
+        let (_, node) = self.node(&Place::Pad, &Nodes::new(tree))?;
+        COLOR.unit.chosen(node.property(COLOR.name)?)
+    }
+
+    /// The writes that add a pad on this empty place: what all new pads have, then
+    /// its own properties.
+    fn add_pad(self, tree: &Node, own: Vec<(&'static str, Value)>) -> Option<Vec<Write>> {
         if !self.can_make(tree) {
             return None;
         }
@@ -383,19 +602,6 @@ impl Slot {
             writes.extend(add(voices, "EFFECTS_PARAMETERS", new_voices(index))?);
         }
 
-        let mut own = match kind {
-            Kind::Effect => vec![
-                ("padEffectInput", Value::Int(7)),
-                (EFFECT_TRIGGER.name, Value::Int(LATCHING)),
-            ],
-            Kind::Mixer | Kind::Midi => Vec::new(),
-        };
-        let name = format!("{}{}", kind.short(), index + 1);
-        own.extend([
-            ("padType", Value::Int(kind.code())),
-            (NAME.name, Value::Text(name)),
-            (COLOR.name, Value::Int(index % 12)),
-        ]);
         let pad = [pads.0, pads.1.children.len()];
         for property in own {
             writes.push(set(&pad, property)?);
@@ -404,42 +610,52 @@ impl Slot {
         Some(writes)
     }
 
+    /// Whether the pad can be replaced by a new one of this other kind.
+    pub fn can_become(self, tree: &Node, kind: Kind) -> bool {
+        self.kind(tree).is_some_and(|now| now != kind)
+            && match kind {
+                Kind::Sound => self.can_load(tree),
+                _ => self.can_clear(tree) && self.why_closed(tree).is_none(),
+            }
+    }
+
     /// What to ask before the pad is replaced by a new one of this kind. `None`
-    /// where that cannot be done.
-    pub fn change_question(self, tree: &Node, kind: Kind) -> Option<Question> {
-        self.clear(tree)?;
-        if self.why_closed(tree).is_some() || self.kind(tree) == Some(kind) {
-            return None;
-        }
+    /// where that cannot be done, and for a sound pad: `load_question`.
+    pub fn change_question(self, tree: &Node, kind: Kind, folder: &Path) -> Option<Question> {
+        self.can_become(tree, kind).then_some(())?;
         let new = match kind {
+            Kind::Sound => return None,
             Kind::Effect => "an effect pad",
             Kind::Mixer => "a mixer pad",
             Kind::Midi => "a MIDI pad",
         };
         Some(Question {
             text: format!(
-                "Change {} on bank {} to {new}? Its name, color and values are lost. oxicaster \
-                 cannot bring them back.",
-                self.called(tree)?,
-                self.bank() + 1
+                "Change {} on bank {} to {new}? It keeps its color. Its name and values are lost; \
+                 oxicaster cannot bring them back.{}",
+                self.quoted(tree),
+                self.bank() + 1,
+                self.keeping(tree, folder)
             ),
             confirm: "Change pad",
         })
     }
 
     /// Whether `tree` has the pad and its voice effects with the values they have
-    /// in `made`. Somebody may be pressing the pad, so `padActive` does not count.
+    /// in `made`. Somebody may be pressing the pad, so what that changes does not
+    /// count.
     pub fn is_as_made(self, made: &Node, tree: &Node) -> bool {
         let (made, tree) = (Nodes::new(made), Nodes::new(tree));
         [Place::Pad, Place::Voice].iter().all(|place| {
-            let (Some((_, made)), Some((_, node))) =
-                (self.node(place, &made), self.node(place, &tree))
-            else {
-                return false;
+            let (made, node) = match (self.node(place, &made), self.node(place, &tree)) {
+                (Some((_, made)), Some((_, node))) => (made, node),
+                // The sound pads the device comes with have no voice effects.
+                (None, None) => return matches!(place, Place::Voice),
+                _ => return false,
             };
             made.properties
                 .iter()
-                .filter(|(name, _)| name != "padActive")
+                .filter(|(name, _)| !["padActive", "padProgress"].contains(&name.as_str()))
                 .all(|(name, value)| node.property(name) == Some(value))
         })
     }
@@ -520,7 +736,15 @@ pub struct TriggerReading {
     reason = "there are four pads at most, for one frame"
 )]
 pub enum Function {
-    Sound,
+    Sound {
+        mode: Reading,
+        /// What `mode` stands for. `None` for an unexpected value.
+        play: Option<Play>,
+        repeats: Reading,
+        /// Whether the sound starts from its beginning again. Counts only in Toggle.
+        replay: Reading,
+        has_file: bool,
+    },
     Effect {
         trigger: TriggerReading,
         voices: Vec<VoiceReading>,
@@ -566,6 +790,14 @@ pub enum MixerReading {
     Ducking {
         depth: Reading,
     },
+}
+
+/// What a press does to the sound of a pad.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Play {
+    Toggle,
+    Hold,
+    OneShot,
 }
 
 /// What a MIDI pad sends.
@@ -657,7 +889,18 @@ fn read_pad(nodes: &Nodes, slot: Slot) -> Option<PadReading> {
         },
     };
     let function = match slot.code("padType", nodes) {
-        Some(SOUND) => Function::Sound,
+        Some(SOUND) => Function::Sound {
+            mode: read(&PLAY_MODE),
+            play: match slot.code(PLAY_MODE.name, nodes) {
+                Some(TOGGLE) => Some(Play::Toggle),
+                Some(HOLD) => Some(Play::Hold),
+                Some(ONE_SHOT) => Some(Play::OneShot),
+                _ => None,
+            },
+            repeats: read(&LOOP),
+            replay: read(&REPLAY),
+            has_file: matches!(node.property(FILE), Some(Value::Text(path)) if !path.is_empty()),
+        },
         Some(EFFECT) => Function::Effect {
             trigger: trigger(&EFFECT_TRIGGER),
             voices: VOICES
@@ -801,6 +1044,24 @@ impl Setting {
         })
     }
 
+    /// The write that follows after one of the choices was taken: like the RØDECaster
+    /// App, a sound that is not toggled always starts from its beginning.
+    pub fn follows(self, tree: &Node, index: usize) -> Option<Write> {
+        let Owner::Pad(slot) = self.owner else {
+            return None;
+        };
+        let Unit::Choice(choices) = &self.property.unit else {
+            return None;
+        };
+        if self.property.name != PLAY_MODE.name || choices.get(index)?.1 == TOGGLE {
+            return None;
+        }
+        let replay = slot.setting(&REPLAY);
+        (replay.value(&Nodes::new(tree)) == Some(&Value::Bool(false)))
+            .then(|| replay.switch(tree, true))
+            .flatten()
+    }
+
     /// A name as the state tree has it.
     pub fn text(self, tree: &Node) -> Option<String> {
         match self.value(&Nodes::new(tree))? {
@@ -903,6 +1164,19 @@ const SECONDS: Unit = Unit::Direct {
 
 /// What a control or a note of MIDI can be.
 const SEVEN_BITS: Unit = Unit::Whole { min: 0, max: 127 };
+
+const TOGGLE: i32 = 0;
+const HOLD: i32 = 1;
+const ONE_SHOT: i32 = 2;
+
+/// Of a sound pad, like the next two.
+static PLAY_MODE: Property = pad(
+    "Press",
+    "padPlayMode",
+    Unit::Choice(&[("Toggle", TOGGLE), ("Hold", HOLD), ("One shot", ONE_SHOT)]),
+);
+static LOOP: Property = pad("Loop", "padLoop", Unit::Switch);
+static REPLAY: Property = pad("Replay", "padReplay", Unit::Switch);
 
 const TRIGGER: Unit = Unit::Choice(&[("Momentary", MOMENTARY), ("Latching", LATCHING)]);
 

@@ -20,8 +20,15 @@ fn pad(index: i32, kind: i32) -> N {
     let props = vec![
         ("padColourIndex", V::Int(8)),
         ("padActive", V::Bool(false)),
+        ("padLoop", V::Bool(false)),
+        ("padReplay", V::Bool(false)),
         ("padType", V::Int(kind)),
         ("padName", V::Text("Mine")),
+        ("padProgress", V::Double(0.0)),
+        ("padFilePath", V::Text("")),
+        ("padPlayMode", V::Int(0)),
+        ("padMixerCensorFilePath", V::Text("")),
+        ("padIsInternal", V::Bool(false)),
         ("padMixerMode", V::Int(0)),
         ("padMixerTriggerMode", V::Int(0)),
         ("padMixerCensorCustom", V::Bool(false)),
@@ -312,19 +319,25 @@ fn shows_the_banks_with_pads_and_an_empty_one() {
 }
 
 #[test]
-fn sound_pads_and_empty_places_can_only_be_looked_at() {
+fn a_sound_where_the_computer_cannot_see_it_stays() {
     let (app, mut link, _scratch) = with_pad(1);
-    app.shows("Sound pads can only be looked at for now.");
-    app.reads("pad-9-padColourIndex", "Blue");
-    app.tap("#pad-9-padColourIndex-text");
-    app.tap("#pad-name-text");
-    app.ctl(&["type", "x"]);
-    app.ctl(&["key", "enter"]);
-    app.tap("#pad-8");
-    app.shows("What should this pad do?");
-    app.ctl(&["type", "x"]);
-    app.ctl(&["key", "enter"]);
-    assert_eq!(link.changes(), NOTHING);
+    app.shows("This pad has no sound yet.");
+    app.ctl(&["wait-for", "#clear-pad"]);
+    app.ctl(&["wait-for", "#load-sound"]);
+    app.hides("id=export-sound ");
+    link.send(&set("padFilePath", V::Text("redacted")));
+    app.ctl(&["wait-gone", "#clear-pad"]);
+    for id in ["load-sound", "export-sound", "pad-kind"] {
+        app.hides(&format!("id={id} "));
+    }
+    // How it looks and plays can be set.
+    app.tap("#pad-9-padColourIndex-3");
+    app.tap("#pad-9-padLoop");
+    let changes = [
+        set("padColourIndex", V::Int(3)),
+        set("padLoop", V::Bool(true)),
+    ];
+    assert_eq!(link.changes(), changes);
 }
 
 #[test]
@@ -515,9 +528,20 @@ fn with_new_pad(kind: i32, name: &'static str) -> N {
     tree
 }
 
+/// The same with another color of the new pad.
+fn colored(mut tree: N, color: i32) -> N {
+    let pad = tree.children[1].children.last_mut().unwrap();
+    for (name, value) in &mut pad.props {
+        if *name == "padColourIndex" {
+            *value = V::Int(color);
+        }
+    }
+    tree
+}
+
 /// Takes the messages that make a pad in `two_pads(false)`, and the question for
 /// the state after them.
-fn expect_new_pad(link: &mut Link, kind: i32, name: &'static str) {
+fn expect_new_pad(link: &mut Link, kind: i32, name: &'static str, color: i32) {
     let set = |name, v| property_changed(&[1, 1], name, v);
     // The voice effects that are not at their defaults.
     for _ in 0..6 {
@@ -535,7 +559,7 @@ fn expect_new_pad(link: &mut Link, kind: i32, name: &'static str) {
         [
             set("padType", V::Int(kind)),
             set("padName", V::Text(name)),
-            set("padColourIndex", V::Int(9)),
+            set("padColourIndex", V::Int(color)),
         ]
     );
     link.expect_handshake();
@@ -549,7 +573,7 @@ fn makes_a_pad_and_reads_the_state_again() {
         app.tap("#pad-9");
         app.shows("What should this pad do?");
         app.tap("#make-mixer");
-        expect_new_pad(&mut link, MIXER, "Mixer10");
+        expect_new_pad(&mut link, MIXER, "Mixer10", 9);
         app.tap("#pad-8");
         app.shows("Waiting for the Streamer X.");
         app.hides("id=make-mixer ");
@@ -580,7 +604,7 @@ fn a_pad_changes_its_type() {
     app.tap("#pad-kind-effect");
     app.hides("id=confirm ");
     app.tap("#pad-kind-midi");
-    app.shows_part("on bank 3 to a MIDI pad? Its name, color and values are lost.");
+    app.shows_part("on bank 3 to a MIDI pad? It keeps its color. Its name and values are lost;");
     app.tap("#cancel");
     app.ctl(&["wait-gone", "#cancel"]);
     assert_eq!(link.changes(), NOTHING);
@@ -591,8 +615,8 @@ fn a_pad_changes_its_type() {
     link.expect_handshake();
     assert_eq!(link.changes(), NOTHING);
     link.send(&full_sync(&two_pads(false)));
-    expect_new_pad(&mut link, MIDI, "MIDI10");
-    link.send(&full_sync(&with_new_pad(MIDI, "MIDI10")));
+    expect_new_pad(&mut link, MIDI, "MIDI10", 8);
+    link.send(&full_sync(&colored(with_new_pad(MIDI, "MIDI10"), 8)));
     app.ctl(&["wait-for", "#clear-pad"]);
     app.shows("MIDI pad");
     app.shows("MIDI10");
@@ -672,7 +696,7 @@ fn only_pads_that_are_off_and_can_be_changed_are_cleared() {
     app.hides("id=clear-pad ");
     link.send(&set("padMixerCensorCustom", V::Bool(false)));
     app.ctl(&["wait-for", "#clear-pad"]);
-    link.send(&set("padType", V::Int(1)));
+    link.send(&set("padType", V::Int(5)));
     app.ctl(&["wait-gone", "#clear-pad"]);
     link.send(&set("padType", V::Int(EFFECT)));
     app.ctl(&["wait-for", "#clear-pad"]);
@@ -786,6 +810,359 @@ fn a_name_is_sent_once_and_to_the_pad_it_was_typed_for() {
     app.tap("#page-mixer");
     let second = property_changed(&[217, 9], "padName", V::Text("Mine2"));
     assert_eq!(link.changes(), [second]);
+}
+
+/// `two_pads`, with what transfer mode needs at `SYSTEM`.
+fn with_transfer_mode(mut tree: N, mode: i32) -> N {
+    let props = vec![
+        ("transferModeType", V::Int(mode)),
+        ("remountPadStorage", V::Bool(false)),
+    ];
+    tree.children.push(n("SYSTEM", props, vec![]));
+    tree
+}
+
+const SYSTEM: [i32; 1] = [3];
+const OLD: &str = "/Application/emmc-data/pads/10/sound.wav";
+const NEW: &str = "/Application/emmc-data/pads/10/sound-2.wav";
+
+fn transfer_mode(mode: i32) -> Vec<u8> {
+    property_changed(&SYSTEM, "transferModeType", V::Int(mode))
+}
+
+/// A short WAV file: mono, 44.1 kHz, 16 bits.
+const WAV: &[u8] = b"RIFF\x2c\0\0\0WAVEfmt \x10\0\0\0\x01\0\x01\0\x44\xac\0\0\x88\x58\x01\0\
+    \x02\0\x10\0data\x08\0\0\0\0\0\0\x10\0\0\0\xf0";
+
+/// The app with this tree on the pads, a drive with the old sound of pad 9, and a
+/// new sound on the computer.
+struct Studio {
+    app: App,
+    link: Link,
+    _device: SimulatedDevice,
+    scratch: Scratch,
+}
+
+impl Studio {
+    fn new(tree: &N) -> Self {
+        let scratch = Scratch::new();
+        let device = SimulatedDevice::new(&scratch);
+        std::fs::create_dir_all(scratch.path("drive/pads/10")).unwrap();
+        std::fs::write(scratch.path("drive/pads/10/sound.wav"), "old").unwrap();
+        std::fs::write(scratch.path("Air horn.wav"), WAV).unwrap();
+        let path = |name: &str| scratch.path(name).to_str().unwrap().to_owned();
+        let simulated = device.path().to_str().unwrap().to_owned();
+        let args = ["--simulate", &simulated, "--storage", &path("drive")];
+        let app = App::start(&scratch, &args);
+        app.enlarge();
+        let link = app.connect(&device, tree);
+        app.tap("#page-pads");
+        app.tap("#pad-9");
+        app.ctl(&["wait-idle"]);
+        Self {
+            app,
+            link,
+            _device: device,
+            scratch,
+        }
+    }
+
+    /// Drops a file on the pad 9.
+    fn drops(&self, name: &str) {
+        self.app.tap("#pad-9");
+        let path = self.scratch.path(name);
+        self.app.ctl(&["drop", path.to_str().unwrap()]);
+    }
+
+    fn expects(&mut self, message: Vec<u8>) {
+        assert_eq!(self.link.next_change(), message);
+    }
+
+    /// The device looks at the files again.
+    fn remounts(&mut self) {
+        let again = |on| property_changed(&SYSTEM, "remountPadStorage", V::Bool(on));
+        self.expects(again(true));
+        self.link.send(&again(false));
+    }
+
+    /// The end of every transfer that changed files.
+    fn ends(&mut self) {
+        self.remounts();
+        self.expects(transfer_mode(0));
+        self.app.ctl(&["wait-gone", "~Do not unplug"]);
+        assert_eq!(self.link.changes(), NOTHING);
+    }
+
+    fn drive(&self, folder: &str) -> Vec<String> {
+        names(&self.scratch.path("drive").join(folder))
+    }
+
+    fn kept(&self) -> Vec<String> {
+        names(&self.scratch.path("state/oxicaster/simulated/sounds"))
+    }
+}
+
+fn names(folder: &std::path::Path) -> Vec<String> {
+    let Ok(entries) = std::fs::read_dir(folder) else {
+        return Vec::new();
+    };
+    let mut names: Vec<_> = entries
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .collect();
+    names.sort();
+    names
+}
+
+/// `two_pads(true)`, but the pad 9 plays this sound.
+fn with_sound(path: &'static str, name: &'static str) -> N {
+    let mut tree = with_transfer_mode(two_pads(true), 2);
+    for (property, value) in &mut tree.children[1].children[0].props {
+        match *property {
+            "padType" => *value = V::Int(1),
+            "padFilePath" => *value = V::Text(path),
+            "padName" => *value = V::Text(name),
+            _ => {}
+        }
+    }
+    tree
+}
+
+/// The same outside transfer mode.
+fn at_rest(mut tree: N) -> N {
+    tree.children[3].props[0].1 = V::Int(0);
+    tree
+}
+
+/// The state with the sound pad oxicaster makes in `two_pads(false)`.
+fn with_new_sound(path: &'static str) -> N {
+    let mut tree = with_transfer_mode(with_new_pad(1, "Air horn"), 2);
+    for (property, value) in &mut tree.children[1].children[1].props {
+        match *property {
+            "padFilePath" => *value = V::Text(path),
+            "padEnvStop" | "padEnvFadeOut" => *value = V::Double(1.0),
+            _ => {}
+        }
+    }
+    tree
+}
+
+/// Takes the messages that make a sound pad in `two_pads(false)`.
+fn expect_new_sound(link: &mut Link, path: &'static str) {
+    let set = |name, v| property_changed(&[1, 1], name, v);
+    // Voice effects, the node and its 47 properties.
+    for _ in 0..54 {
+        link.next_change();
+    }
+    for message in [
+        set("padType", V::Int(1)),
+        set("padEnvStop", V::Double(1.0)),
+        set("padEnvFadeOut", V::Double(1.0)),
+        set("padName", V::Text("Air horn")),
+        set("padColourIndex", V::Int(9)),
+        set("padFilePath", V::Text(path)),
+    ] {
+        assert_eq!(link.next_change(), message);
+    }
+    link.expect_handshake();
+}
+
+#[test]
+fn a_sound_is_dropped_on_an_empty_place() {
+    let mut studio = Studio::new(&with_transfer_mode(two_pads(false), 0));
+    for kind in ["sound", "effect", "mixer", "midi"] {
+        studio.app.ctl(&["wait-for", &format!("#make-{kind}")]);
+    }
+    // No sound.
+    studio.drops("drive/pads/10/sound.wav");
+    studio
+        .app
+        .shows("\u{201c}sound.wav\u{201d} is neither a WAV nor an MP3 file.");
+    assert_eq!(studio.link.changes(), NOTHING);
+
+    std::fs::remove_dir_all(studio.scratch.path("drive/pads/10")).unwrap();
+    studio.drops("Air horn.wav");
+    studio.expects(transfer_mode(2));
+    studio
+        .app
+        .shows("Loading the sound. Do not unplug the Streamer X.");
+    studio.app.hides("is neither a WAV");
+    studio.remounts();
+    expect_new_sound(&mut studio.link, OLD);
+    studio.link.send(&full_sync(&with_new_sound(OLD)));
+    studio.ends();
+    studio.app.shows("Sound pad");
+    studio.app.shows("Air horn");
+    studio.app.hides("not as oxicaster made it");
+    let on_drive = std::fs::read(studio.scratch.path("drive/pads/10/sound.wav"));
+    assert_eq!(on_drive.unwrap(), WAV);
+    assert_eq!(studio.kept(), [""; 0]);
+}
+
+#[test]
+fn a_dropped_sound_replaces_the_old_one() {
+    let mut studio = Studio::new(&at_rest(with_sound(OLD, "Mine")));
+    studio.drops("Air horn.wav");
+    studio.app.shows_part("Replace the sound of");
+    studio
+        .app
+        .shows_part("state/oxicaster/simulated/sounds first.");
+    studio.app.tap("#cancel");
+    studio.app.ctl(&["wait-gone", "#cancel"]);
+    assert_eq!(studio.link.changes(), NOTHING);
+
+    studio.drops("Air horn.wav");
+    studio.app.tap_when_shown("#confirm");
+    studio.expects(transfer_mode(2));
+    studio.remounts();
+    let set = |name, v| property_changed(&[1, 0], name, V::Text(v));
+    studio.expects(set("padFilePath", ""));
+    studio.expects(set("padFilePath", NEW));
+    studio.expects(set("padName", "Air horn"));
+    studio.link.expect_handshake();
+    // The old one is there until the pad plays the new one.
+    assert_eq!(studio.drive("pads/10"), ["sound-2.wav", "sound.wav"]);
+    studio.link.send(&full_sync(&with_sound(NEW, "Air horn")));
+    studio.ends();
+    assert_eq!(studio.drive("pads/10"), ["sound-2.wav"]);
+    let kept = studio.kept();
+    assert!(
+        kept.len() == 1 && kept[0].ends_with(" Mine.wav"),
+        "{kept:?}"
+    );
+}
+
+#[test]
+fn a_sound_pad_is_cleared_with_its_file() {
+    let mut studio = Studio::new(&at_rest(with_sound(OLD, "Mine")));
+    studio.app.ctl(&["wait-for", "#export-sound"]);
+    studio.app.tap("#clear-pad");
+    studio.app.shows_part("simulated/sounds first.");
+    studio.app.tap("#confirm");
+    studio.expects(transfer_mode(2));
+    studio.expects(property_changed(&[1, 0], "padFilePath", V::Text("")));
+    studio.expects(child_removed(&[1], 0));
+    studio.link.expect_handshake();
+    let cleared = with_transfer_mode(two_pads(false), 2);
+    studio.link.send(&full_sync(&cleared));
+    studio.ends();
+    studio.app.shows("Empty pad");
+    assert_eq!(studio.drive("pads"), [""; 0]);
+    assert_eq!(studio.kept().len(), 1);
+}
+
+#[test]
+fn pads_change_from_and_to_sounds() {
+    let mut studio = Studio::new(&at_rest(with_sound(OLD, "Mine")));
+    studio.app.tap("#pad-kind-midi");
+    studio.app.tap_when_shown("#confirm");
+    studio.expects(transfer_mode(2));
+    studio.expects(property_changed(&[1, 0], "padFilePath", V::Text("")));
+    studio.expects(child_removed(&[1], 0));
+    studio.link.expect_handshake();
+    let cleared = with_transfer_mode(two_pads(false), 2);
+    studio.link.send(&full_sync(&cleared));
+    expect_new_pad(&mut studio.link, MIDI, "MIDI10", 8);
+    let made = with_transfer_mode(colored(with_new_pad(MIDI, "MIDI10"), 8), 2);
+    studio.link.send(&full_sync(&made));
+    studio.ends();
+    studio.app.shows("MIDI pad");
+    assert_eq!(studio.drive("pads"), [""; 0]);
+
+    // Now the pad is behind the other one, and its voice effects are the defaults.
+    studio.drops("Air horn.wav");
+    studio
+        .app
+        .shows_part("to a sound pad with \u{201c}Air horn.wav\u{201d}?");
+    studio.app.tap("#confirm");
+    studio.expects(transfer_mode(2));
+    studio.remounts();
+    studio.expects(child_removed(&[1], 1));
+    studio.link.expect_handshake();
+    let mut cleared = with_transfer_mode(with_new_pad(MIDI, "MIDI10"), 2);
+    cleared.children[1].children.pop();
+    studio.link.send(&full_sync(&cleared));
+    let writes = studio.link.next_change();
+    assert_eq!(writes, child_added(&[1], 1, &n("PAD", vec![], vec![])));
+    for _ in 0..53 {
+        studio.link.next_change();
+    }
+    studio.link.expect_handshake();
+    studio
+        .link
+        .send(&full_sync(&colored(with_new_sound(OLD), 8)));
+    studio.ends();
+    studio.app.shows("Sound pad");
+    studio.app.reads("pad-9-padColourIndex", "Blue");
+    studio.app.hides("not as oxicaster made it");
+}
+
+#[test]
+fn a_press_on_a_sound_pad_can_be_set() {
+    let mut studio = Studio::new(&at_rest(with_sound(OLD, "Mine")));
+    let set = |name, v| property_changed(&[1, 0], name, v);
+    let on = |name| set(name, V::Bool(true));
+    studio
+        .app
+        .shows("A press starts it, the next one stops it. Then it goes on where it stopped.");
+    studio.app.tap("#pad-9-padPlayMode-1");
+    let hold = [set("padPlayMode", V::Int(1)), on("padReplay")];
+    assert_eq!(studio.link.changes(), hold);
+    studio.app.shows("Plays while the pad is held.");
+    studio.app.hides("id=pad-9-padReplay ");
+    studio.app.tap("#pad-9-padLoop");
+    assert_eq!(studio.link.changes(), [on("padLoop")]);
+    studio.app.tap("#pad-9-padPlayMode-2");
+    assert_eq!(studio.link.changes(), [set("padPlayMode", V::Int(2))]);
+    studio
+        .app
+        .shows("A press plays it to the end, another one starts it again.");
+    studio.app.hides("id=pad-9-padLoop ");
+    studio.app.tap("#pad-9-padPlayMode-0");
+    assert_eq!(studio.link.changes(), [set("padPlayMode", V::Int(0))]);
+    studio
+        .app
+        .shows("A press starts it, the next one stops it. Then it starts from the beginning.");
+}
+
+#[test]
+fn transfer_mode_that_was_left_on_is_ended_by_the_user() {
+    let mut studio = Studio::new(&with_sound(OLD, "Mine"));
+    studio
+        .app
+        .shows_part("The Streamer X is in transfer mode, so its pads are locked.");
+    studio.app.hides("id=pad-name ");
+    studio.app.hides("id=clear-pad ");
+    studio.app.hides("id=load-sound ");
+    studio.drops("Air horn.wav");
+    studio.app.hides("id=confirm ");
+    assert_eq!(studio.link.changes(), NOTHING);
+    studio.app.tap("#end-transfer");
+    assert_eq!(studio.link.changes(), [transfer_mode(0)]);
+    studio.app.ctl(&["wait-gone", "#end-transfer"]);
+    studio.app.ctl(&["wait-for", "#clear-pad"]);
+}
+
+#[test]
+fn the_window_closes_after_the_transfer() {
+    let mut studio = Studio::new(&at_rest(with_sound(OLD, "Mine")));
+    studio.app.tap("#clear-pad");
+    studio.app.tap_when_shown("#confirm");
+    studio.expects(transfer_mode(2));
+    studio.expects(property_changed(&[1, 0], "padFilePath", V::Text("")));
+    studio.expects(child_removed(&[1], 0));
+    studio.link.expect_handshake();
+    let mut quit = studio.app.press_close();
+    studio
+        .app
+        .shows("oxicaster closes when the transfer is over.");
+    assert!(studio.app.host.try_wait().unwrap().is_none());
+    let cleared = with_transfer_mode(two_pads(false), 2);
+    studio.link.send(&full_sync(&cleared));
+    studio.remounts();
+    studio.expects(transfer_mode(0));
+    quit.wait().unwrap();
+    assert!(studio.app.host.wait().unwrap().success());
+    assert_eq!(studio.kept().len(), 1);
 }
 
 /// Clicks a point, which changes nothing, then drags it. The changes it sent.
@@ -988,4 +1365,16 @@ fn the_pads_fit_the_smallest_window() {
     link.send(&set("padTriggerCustom", V::Bool(true)));
     app.ctl(&["wait-for", "#pad-9-padTriggerOff"]);
     fits(&app, "MIDI");
+    link.send(&set("padType", V::Int(1)));
+    link.send(&set("padFilePath", V::Text(OLD)));
+    app.ctl(&["wait-for", "#export-sound"]);
+    for mode in 0..3 {
+        app.tap(&format!("#pad-9-padPlayMode-{mode}"));
+        fits(&app, &format!("play mode {mode}"));
+    }
+    // The four tiles of an empty place are in the window.
+    app.tap("#pad-8");
+    app.ctl(&["wait-for", "#make-midi"]);
+    let [x, _, width, _] = place(&app, "#make-midi");
+    assert!(x + width <= 984.0 - 12.0);
 }

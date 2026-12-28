@@ -18,7 +18,8 @@ pub fn save(dump: &Dump, source: &Source) -> Result<(), String> {
     write(dump, &dir).map_err(|e| format!("{}: {e}", dir.display()))
 }
 
-fn directory(source: &Source) -> Option<PathBuf> {
+/// Where the backups of this device go.
+pub fn directory(source: &Source) -> Option<PathBuf> {
     let absolute = |name| {
         std::env::var_os(name)
             .map(PathBuf::from)

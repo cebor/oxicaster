@@ -14,10 +14,12 @@ mod pads;
 mod tests;
 
 pub use pads::{
-    Dot, Function, Kind, Message, MixerReading, NAME_LENGTH, PadReading, Send, Slot, Trigger,
-    TriggerReading, Voice, VoiceReading, can_be_in_name, count_banks, device_bank, first_voice,
-    read_dots, read_pads,
+    Dot, Function, Kind, Message, MixerReading, NAME_LENGTH, PadReading, Play, STORAGE, Send, Slot,
+    Trigger, TriggerReading, Voice, VoiceReading, can_be_in_name, count_banks, device_bank,
+    first_voice, in_storage, read_dots, read_pads,
 };
+
+use std::mem::discriminant;
 
 use crate::state::{Change, Node, Path, Value};
 
@@ -203,10 +205,12 @@ pub enum Group {
     ClearPads,
     /// Making pads.
     MakePads,
+    /// Loading, exporting and taking away sounds: transfer mode and the files of pads.
+    Sounds,
 }
 
 impl Group {
-    pub const ALL: [Self; 8] = [
+    pub const ALL: [Self; 9] = [
         Self::MixLevels,
         Self::Gain,
         Self::Effects,
@@ -215,7 +219,14 @@ impl Group {
         Self::Pads,
         Self::ClearPads,
         Self::MakePads,
+        Self::Sounds,
     ];
+
+    /// Whether its writes belong together, in their order. Some properties are
+    /// written twice, and the device has to get both.
+    fn is_sequence(self) -> bool {
+        matches!(self, Self::MakePads | Self::Sounds)
+    }
 }
 
 /// Reads all channels, the microphones first.
@@ -250,6 +261,55 @@ pub fn select(tree: &Node, source: Source) -> Option<Write> {
         .find(|channel| channel.source == source)?
         .setting(&SELECTION)
         .switch(tree, true)
+}
+
+/// Leaves the files of the pads to the computer.
+const TRANSFER: i32 = 2;
+const NO_TRANSFER: i32 = 0;
+
+const TRANSFER_MODE: &str = "transferModeType";
+const REMOUNT: &str = "remountPadStorage";
+
+/// The write that turns transfer mode on or off. `None` when the device does not
+/// have it as expected. It takes no number: 1 and 3 mean other things on a Pro II
+/// (reported: OpenStentor d3a26ac).
+pub fn transfer_mode(tree: &Node, on: bool) -> Option<Write> {
+    let value = Value::Int(if on { TRANSFER } else { NO_TRANSFER });
+    system_write(tree, TRANSFER_MODE, value)
+}
+
+/// The write that makes the device look at the files of the pads again. It sets
+/// the property back when it is done. `None` like in `transfer_mode`.
+pub fn remount(tree: &Node) -> Option<Write> {
+    system_write(tree, REMOUNT, Value::Bool(true))
+}
+
+pub fn is_in_transfer_mode(tree: &Node) -> bool {
+    let mode = system(tree).and_then(|(_, node)| node.property(TRANSFER_MODE));
+    matches!(mode, Some(Value::Int(mode)) if *mode != NO_TRANSFER)
+}
+
+/// Whether the device is done with `remount`.
+pub fn is_remounted(tree: &Node) -> bool {
+    system(tree).and_then(|(_, node)| node.property(REMOUNT)) == Some(&Value::Bool(false))
+}
+
+/// `None` unless there is exactly one.
+fn system(tree: &Node) -> Option<(usize, &Node)> {
+    let mut found = tree
+        .children
+        .iter()
+        .enumerate()
+        .filter(|(_, node)| node.name == "SYSTEM");
+    found.next().filter(|_| found.next().is_none())
+}
+
+fn system_write(tree: &Node, name: &'static str, value: Value) -> Option<Write> {
+    let (index, node) = system(tree)?;
+    let old = node.property(name)?;
+    (discriminant(old) == discriminant(&value))
+        .then(|| Write::new(Group::Sounds, vec![index], Edit::Set { name, value }))
+        .flatten()
 }
 
 struct Channel {
@@ -986,10 +1046,9 @@ impl Write {
         &self.report
     }
 
-    /// Never true while a pad is made: some of its properties are written twice, and
-    /// the device has to get both.
+    /// Never true for a sequence.
     pub fn is_same_setting(&self, other: &Self) -> bool {
-        if [self.group, other.group].contains(&Group::MakePads) {
+        if self.group.is_sequence() || other.group.is_sequence() {
             return false;
         }
         match (&self.edit, &other.edit) {
@@ -1009,9 +1068,9 @@ impl Write {
     }
 
     /// Whether the state tree already has this value. Like in `is_same_setting`,
-    /// never true while a pad is made.
+    /// never true for a sequence.
     pub fn is_in(&self, tree: &Node) -> bool {
-        if self.group == Group::MakePads {
+        if self.group.is_sequence() {
             return false;
         }
         match &self.edit {

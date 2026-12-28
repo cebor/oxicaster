@@ -15,10 +15,12 @@ gpui = "0.3"
 gpui_platform = { version = "0.3", features = ["wayland", "x11"] }
 gpui_remote = { version = "0.1", optional = true }
 async-channel = "2"
+jiff = "0.2"
 realfft = "3"
-rustix = { version = "1", features = ["event"] }
+rustix = { version = "1", features = ["event", "fs"] }
 serde = "1"
 serde_json = "1"
+zbus = { version = "6", default-features = false, features = ["default-rt"] }
 
 [features]
 # Headless remote control for development; never in a release build.

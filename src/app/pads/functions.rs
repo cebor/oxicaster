@@ -37,7 +37,7 @@ impl Face {
             }
             Function::Mixer { .. } => mixer_picture(&pad.function, amount).map(Self::Picture),
             Function::Midi { .. } => Some(Self::Icon("piano")),
-            Function::Sound => Some(Self::Icon("audio-lines")),
+            Function::Sound { .. } => Some(Self::Icon("audio-lines")),
             Function::Unknown => None,
         }
     }
@@ -205,7 +205,7 @@ pub fn value_words(reading: &VoiceReading) -> Option<String> {
 /// What a pad does, in a few words.
 pub fn summary(pad: &PadReading) -> String {
     match &pad.function {
-        Function::Sound => "Sound".into(),
+        Function::Sound { .. } => "Sound".into(),
         Function::Unknown => "Unknown".into(),
         Function::Effect { voices, .. } => {
             let on: Vec<_> = voices

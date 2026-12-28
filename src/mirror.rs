@@ -6,16 +6,21 @@
 //! `docs/adr/0002-read-the-state-again-after-clearing-or-making-a-pad.md`.
 
 pub mod link;
+mod transfer;
 
 use std::collections::VecDeque;
+use std::path::PathBuf;
 use std::sync::mpsc;
 use std::time::Duration;
+
+pub use self::transfer::{Task, Transfer};
 
 use self::link::Update;
 use crate::device::Access;
 use crate::session::Event;
 use crate::settings::{self, Control, Group, Kind, Reset, Setting, Slot, Source, Step, Write};
 use crate::state::{Change, Message, Node, Path, Shift, Value};
+use crate::storage::Job;
 
 /// How long the device gets to change what follows from a change. In the USB
 /// recording of the RØDECaster App it took up to 31 ms.
@@ -85,10 +90,13 @@ enum Busy {
         slot: Slot,
         /// What to make there once the old pad is gone.
         then: Option<Kind>,
+        /// That of the old pad, for the new one.
+        color: Option<usize>,
     },
     /// A pad is being made, and the device has not sent its state again.
     Making(Slot),
     Resetting(Resetting),
+    Transferring(Transfer),
 }
 
 /// What happened to the state tree.
@@ -128,8 +136,16 @@ pub struct Mirror {
     access: Access,
     trouble: Trouble,
     pad_trouble: Option<PadTrouble>,
+    /// What went wrong with the last transfer.
+    sound_trouble: Option<String>,
     busy: Option<Busy>,
+    /// How often the mirror has waited for the device so far.
+    turns: u64,
     changes: Option<mpsc::Sender<Write>>,
+    /// What is to be done with the drive.
+    jobs: Option<mpsc::Sender<Job>>,
+    /// Where old sounds are saved.
+    sounds: PathBuf,
     news: Vec<News>,
 }
 
@@ -158,10 +174,25 @@ impl Mirror {
 
     /// Whether the state is awaited after a pad was cleared or made.
     pub fn is_waiting(&self) -> bool {
-        matches!(self.busy, Some(Busy::Clearing { .. } | Busy::Making(_)))
+        match &self.busy {
+            Some(Busy::Clearing { .. } | Busy::Making(_)) => true,
+            Some(Busy::Transferring(transfer)) => transfer.is_waiting_for_state(),
+            Some(Busy::Resetting(_)) | None => false,
+        }
     }
 
-    /// Whether mix levels and new pads are locked because of the firmware.
+    /// The number of this wait for the device, for `state_is_late` after `STATE`.
+    /// `None` while it does not have to answer.
+    pub fn turn(&self) -> Option<u64> {
+        let waits = match &self.busy {
+            Some(Busy::Clearing { .. } | Busy::Making(_)) => true,
+            Some(Busy::Transferring(transfer)) => transfer.is_waiting_for_device(),
+            Some(Busy::Resetting(_)) | None => false,
+        };
+        waits.then_some(self.turns)
+    }
+
+    /// Whether mix levels, new pads and sounds are locked because of the firmware.
     pub fn unknown_release(&self) -> bool {
         self.access.unknown_release
     }
@@ -178,7 +209,9 @@ impl Mirror {
     }
 
     pub fn can_connect(&self) -> bool {
-        self.status.can_connect() || (self.is_connected() && !self.trouble.is_none())
+        // A transfer ends by itself, and leaves the device as it should be.
+        let is_stuck = !self.trouble.is_none() && self.transfer().is_none();
+        self.status.can_connect() || (self.is_connected() && is_stuck)
     }
 
     /// Whether the mirror is that of the device as it is now.
@@ -188,11 +221,16 @@ impl Mirror {
 
     /// Whether settings of this group may be changed now.
     pub fn may(&self, group: Group) -> bool {
-        let is_free = match self.busy {
-            None => true,
+        let is_of_pads = matches!(
+            group,
+            Group::Pads | Group::ClearPads | Group::MakePads | Group::Sounds
+        );
+        let is_free = match &self.busy {
+            None => !(is_of_pads && self.is_left_in_transfer_mode()),
             // It is no part of what is reset.
             Some(Busy::Resetting(_)) => group == Group::Selection,
             Some(Busy::Clearing { .. } | Busy::Making(_)) => false,
+            Some(Busy::Transferring(_)) => !self.is_waiting() && !is_of_pads,
         };
         is_free && self.is_approved(group)
     }
@@ -212,16 +250,25 @@ impl Mirror {
         std::mem::take(&mut self.news)
     }
 
-    /// A new session begins, which takes `changes` to the device. The tree is that
-    /// of the last one until the dump is here.
-    pub fn connect(&mut self, changes: mpsc::Sender<Write>) {
+    /// A new session begins, which takes `changes` to the device and `jobs` to the
+    /// drive. Old sounds go to `sounds`. The tree is that of the last session until
+    /// the dump is here.
+    pub fn connect(
+        &mut self,
+        changes: mpsc::Sender<Write>,
+        jobs: mpsc::Sender<Job>,
+        sounds: PathBuf,
+    ) {
         self.status = Status::Connecting;
         self.access = Access::default();
         self.trouble.write = None;
         self.trouble.backup = None;
         self.pad_trouble = None;
+        self.sound_trouble = None;
         self.busy = None;
         self.changes = Some(changes);
+        self.jobs = Some(jobs);
+        self.sounds = sounds;
     }
 
     pub fn fail(&mut self, why: String) {
@@ -253,51 +300,65 @@ impl Mirror {
             Update::Event(Event::Message(Message::Change { .. })) if self.is_waiting() => {}
             Update::Event(Event::Message(Message::Change { path, change })) => {
                 self.change(path, change);
+                self.look_at_files();
             }
             Update::Event(Event::Unreadable(_)) => self.trouble.lost += 1,
             Update::WriteFailed(why) => self.trouble.write = Some(why),
+            Update::Storage(done) => self.stored(done),
             Update::Ended(why) => {
                 self.fail(why.to_string());
                 self.news.push(News::Ended);
+                // The drive is closed when there can be no more jobs.
+                self.jobs = None;
             }
         }
-        if !self.is_open() {
+        self.give_up();
+    }
+
+    /// Ends what cannot go on after trouble.
+    fn give_up(&mut self) {
+        if self.is_open() {
+            return;
+        }
+        if self.is_connected() && self.transfer().is_some() {
+            self.abandon();
+        } else {
             self.busy = None;
         }
     }
 
     /// Takes the state the device sent again, and goes on with what waited for it.
     fn replace(&mut self, tree: Node) {
-        let mut next = None;
-        match self.busy {
-            Some(Busy::Clearing { slot, then }) => {
-                self.busy = None;
-                if slot.is_taken(&tree) {
+        // Until now the mirror has a new pad as it was sent.
+        let before = self.tree.replace(tree);
+        self.news.push(News::Replaced);
+        match self.busy.take() {
+            Some(Busy::Clearing { slot, then, color }) => {
+                if self.tree.as_ref().is_some_and(|tree| slot.is_taken(tree)) {
                     self.pad_trouble = Some(PadTrouble::Kept(slot));
-                } else {
-                    next = then.map(|kind| (slot, kind));
+                } else if let Some(kind) = then
+                    && !self.make_colored(slot, kind, color)
+                {
+                    self.pad_trouble = Some(PadTrouble::Missing(slot));
                 }
             }
-            Some(Busy::Making(slot)) => {
-                self.busy = None;
-                // Until now the mirror has the pad as it was sent.
-                let made = self.tree.as_ref();
-                self.pad_trouble = if !slot.is_taken(&tree) {
-                    Some(PadTrouble::Missing(slot))
-                } else if !made.is_some_and(|made| slot.is_as_made(made, &tree)) {
-                    Some(PadTrouble::Different(slot))
-                } else {
-                    None
-                };
+            Some(Busy::Making(slot)) => self.pad_trouble = self.compare(slot, before.as_ref()),
+            Some(Busy::Transferring(transfer)) => {
+                self.transfer_replaced(transfer, before.as_ref());
             }
-            Some(Busy::Resetting(_)) | None => {}
+            other => self.busy = other,
         }
-        self.tree = Some(tree);
-        self.news.push(News::Replaced);
-        if let Some((slot, kind)) = next
-            && !self.make(slot, kind)
-        {
-            self.pad_trouble = Some(PadTrouble::Missing(slot));
+    }
+
+    /// What is wrong with a pad that was made in the tree of before.
+    fn compare(&self, slot: Slot, before: Option<&Node>) -> Option<PadTrouble> {
+        let tree = self.tree.as_ref()?;
+        if !slot.is_taken(tree) {
+            Some(PadTrouble::Missing(slot))
+        } else if !before.is_some_and(|made| slot.is_as_made(made, tree)) {
+            Some(PadTrouble::Different(slot))
+        } else {
+            None
         }
     }
 
@@ -378,7 +439,11 @@ impl Mirror {
 
     /// Takes one of the choices of a setting.
     pub fn choose(&mut self, setting: Setting, index: usize) {
-        self.write(|tree| Some(vec![setting.choose(tree, index)?]));
+        self.write(|tree| {
+            let choice = setting.choose(tree, index)?;
+            let follows = setting.follows(tree, index);
+            Some([Some(choice), follows].into_iter().flatten().collect())
+        });
     }
 
     pub fn rename(&mut self, setting: Setting, name: &str) {
@@ -396,16 +461,22 @@ impl Mirror {
     }
 
     /// Clears a pad. True when it was sent: then nothing can be changed until the
-    /// device has sent its state again, or `state_is_late`.
+    /// device has sent its state again, or `state_is_late`. A pad with a sound takes
+    /// a transfer.
     pub fn clear(&mut self, slot: Slot) -> bool {
         self.take_away(slot, None)
     }
 
     /// Makes a pad on an empty place. True as in `clear`.
     pub fn make(&mut self, slot: Slot, kind: Kind) -> bool {
-        let is_sent = self.write(|tree| slot.make(tree, kind));
+        self.make_colored(slot, kind, None)
+    }
+
+    fn make_colored(&mut self, slot: Slot, kind: Kind, color: Option<usize>) -> bool {
+        let is_sent = self.write(|tree| slot.make(tree, kind, color));
         if is_sent {
             self.pad_trouble = None;
+            self.turns += 1;
             self.busy = Some(Busy::Making(slot));
         }
         is_sent
@@ -415,38 +486,53 @@ impl Mirror {
     /// one when the state shows that it is gone. True as in `clear`, but the device
     /// has to send its state twice.
     pub fn change_kind(&mut self, slot: Slot, kind: Kind) -> bool {
-        let is_possible = self
-            .tree
-            .as_ref()
-            .is_some_and(|tree| slot.change_question(tree, kind).is_some());
-        is_possible && self.may(Group::MakePads) && self.take_away(slot, Some(kind))
+        // A sound pad needs a file.
+        kind != Kind::Sound && self.can_change(slot, kind) && self.take_away(slot, Some(kind))
     }
 
     fn take_away(&mut self, slot: Slot, then: Option<Kind>) -> bool {
+        if self
+            .tree
+            .as_ref()
+            .is_some_and(|tree| slot.file(tree).is_some())
+        {
+            return self.clear_sound(slot, then);
+        }
+        let color = self.tree.as_ref().and_then(|tree| slot.color(tree));
         let is_sent = self.write(|tree| Some(vec![slot.clear(tree)?]));
         if is_sent {
             self.pad_trouble = None;
-            self.busy = Some(Busy::Clearing { slot, then });
+            self.turns += 1;
+            self.busy = Some(Busy::Clearing { slot, then, color });
         }
         is_sent
     }
 
-    /// The time for the state after clearing or making a pad is over.
-    pub fn state_is_late(&mut self) {
-        let why = match self.busy {
+    /// The time for the answer of the device is over, in the wait with this number.
+    pub fn state_is_late(&mut self, turn: u64) {
+        if self.turn() != Some(turn) {
+            return;
+        }
+        let why = match &self.busy {
             Some(Busy::Clearing { .. }) => {
                 "the Streamer X did not send its state after a pad was cleared"
             }
             Some(Busy::Making(_)) => "the Streamer X did not send its state after a pad was made",
+            Some(Busy::Transferring(_)) => match self.transfer_is_late() {
+                Some(why) => why,
+                None => return,
+            },
             Some(Busy::Resetting(_)) | None => return,
         };
-        self.busy = None;
         self.trouble.write = Some(why.into());
+        self.give_up();
     }
 
     /// Begins to reset effects. True when it goes on: `go_on` after `SETTLE`.
     pub fn reset(&mut self, reset: Reset) -> bool {
-        let Some(tree) = self.tree.as_ref().filter(|_| self.may(Group::Effects)) else {
+        // It would take the place of a transfer.
+        let is_possible = self.busy.is_none() && self.may(Group::Effects);
+        let Some(tree) = self.tree.as_ref().filter(|_| is_possible) else {
             return false;
         };
         self.busy = Some(Busy::Resetting(Resetting {
@@ -514,6 +600,23 @@ mod tests {
     use crate::session::{Dump, Error};
     use crate::settings::{ChannelReading, Function, read, read_pads};
 
+    /// Begins a session. The jobs for the drive are lost.
+    fn open(mirror: &mut Mirror, groups: &[Group]) -> mpsc::Receiver<Write> {
+        let (changes, sent) = mpsc::channel();
+        mirror.connect(changes, mpsc::channel().0, PathBuf::new());
+        mirror.take(Update::Opened(Access {
+            groups: groups.to_vec(),
+            unknown_release: false,
+        }));
+        sent
+    }
+
+    /// The time of the wait that is on goes by.
+    fn wait_too_long(mirror: &mut Mirror) {
+        let turn = mirror.turn().unwrap();
+        mirror.state_is_late(turn);
+    }
+
     /// The pad of `with_pad`.
     fn slot() -> Slot {
         Slot::new(2, 1)
@@ -541,12 +644,7 @@ mod tests {
     }
 
     fn connect(mirror: &mut Mirror, tree: Node, groups: &[Group]) -> mpsc::Receiver<Write> {
-        let (changes, sent) = mpsc::channel();
-        mirror.connect(changes);
-        mirror.take(Update::Opened(Access {
-            groups: groups.to_vec(),
-            unknown_release: false,
-        }));
+        let sent = open(mirror, groups);
         mirror.take(dump(tree));
         sent
     }
@@ -697,12 +795,13 @@ mod tests {
             } else {
                 streamer_x()
             };
+            let turn = mirror.turn().unwrap();
             mirror.take(state(tree));
             assert_eq!(open_groups(&mirror), Group::ALL);
             let kept = is_kept.then(|| PadTrouble::Kept(slot()));
             assert_eq!(mirror.pad_trouble(), kept);
             // The time that was set for the state goes by.
-            mirror.state_is_late();
+            mirror.state_is_late(turn);
             assert!(mirror.is_open());
         }
     }
@@ -711,7 +810,7 @@ mod tests {
     fn everything_stays_locked_without_the_state_after_clearing() {
         let (mut mirror, _sent) = connected(with_pad(EFFECT));
         assert!(mirror.clear(slot()));
-        mirror.state_is_late();
+        wait_too_long(&mut mirror);
         assert!(mirror.trouble().write.is_some());
         assert!(open_groups(&mirror).is_empty());
         assert!(mirror.can_connect());
@@ -775,11 +874,12 @@ mod tests {
 
             let mut tree = mirror.tree().unwrap().clone();
             alter(&mut tree);
+            let turn = mirror.turn().unwrap();
             mirror.take(state(tree.clone()));
             assert_eq!(mirror.pad_trouble(), trouble, "{name}");
             assert_eq!(open_groups(&mirror), Group::ALL);
             assert_eq!(mirror.tree(), Some(&tree));
-            mirror.state_is_late();
+            mirror.state_is_late(turn);
             assert!(mirror.is_open());
         }
     }
@@ -799,12 +899,18 @@ mod tests {
         // The voice effects stay when a pad is cleared.
         let mut cleared = with_pad(EFFECT);
         assert!(cleared.apply(&[217], Change::ChildRemoved { index: 8 }));
+        let first = mirror.turn().unwrap();
         mirror.take(state(cleared));
+        // The time of the first step does not count for the second.
+        mirror.state_is_late(first);
+        assert!(mirror.is_open());
         let writes: Vec<_> = sent.try_iter().collect();
         assert!(writes.last().unwrap().asks_for_state());
         assert!(writes.iter().all(|write| write.group() == Group::MakePads));
         assert!(mirror.is_waiting() && is_locked(&mut mirror, &sent));
         assert_eq!(mirrored(&mirror, &[217, 8], "padType"), Value::Int(MIDI));
+        let color = "padColourIndex";
+        assert_eq!(mirrored(&mirror, &[217, 8], color), Value::Int(8));
 
         let tree = mirror.tree().unwrap().clone();
         mirror.take(state(tree));
@@ -836,7 +942,7 @@ mod tests {
                 mirror.take(state(streamer_x()));
             }
             sent.try_iter().count();
-            mirror.state_is_late();
+            wait_too_long(&mut mirror);
             assert!(mirror.trouble().write.is_some());
             assert!(mirror.can_connect());
             mirror.take(state(streamer_x()));
@@ -961,13 +1067,8 @@ mod tests {
 
     #[test]
     fn nothing_can_be_changed_without_a_backup() {
-        let (changes, sent) = mpsc::channel();
         let mut mirror = Mirror::default();
-        mirror.connect(changes);
-        mirror.take(Update::Opened(Access {
-            groups: Group::ALL.to_vec(),
-            unknown_release: false,
-        }));
+        let sent = open(&mut mirror, &Group::ALL);
         let Update::Dump { dump, .. } = dump(streamer_x()) else {
             unreachable!();
         };

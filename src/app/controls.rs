@@ -1,9 +1,9 @@
 //! Changing settings: what a hand on a control does. What may be changed now, and
 //! what is sent for it, is decided in `mirror`.
 
-use std::time::Duration;
+use std::path::{Path, PathBuf};
 
-use gpui::{Context, KeyDownEvent, MouseDownEvent, Pixels, Point, Window};
+use gpui::{Context, KeyDownEvent, MouseDownEvent, PathPromptOptions, Pixels, Point, Window};
 
 use super::{Oxicaster, typed};
 use crate::mirror::{self, Mirror};
@@ -12,15 +12,18 @@ use crate::settings::{
     can_be_in_name,
 };
 use crate::sound;
+use crate::sounds::{self, SoundFile};
 
 /// What the app does when its question is answered with yes.
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub enum Asked {
     Flip(Setting),
     Reset(Reset),
     Clear(Slot),
     /// Gives a pad another type.
     Change(Slot, Kind),
+    /// Gives a pad this sound.
+    Load(Slot, SoundFile),
 }
 
 /// The name of a pad or a number while it is typed.
@@ -82,6 +85,12 @@ impl Way {
             }
         }
     }
+}
+
+/// The name of a file for the user.
+fn file_name(path: &Path) -> String {
+    let name = path.file_name().unwrap_or(path.as_os_str());
+    name.to_string_lossy().into_owned()
 }
 
 impl Oxicaster {
@@ -286,11 +295,16 @@ impl Oxicaster {
     /// The question that is open. `None` when the state changed meanwhile, so
     /// that there is nothing to ask any more.
     pub(super) fn open_question(&self) -> Option<Question> {
-        match self.asking? {
+        let sounds = self.mirror.sounds();
+        match self.asking.as_ref()? {
             Asked::Flip(setting) => setting.question(self.mirror.tree()?),
             Asked::Reset(reset) => Some(reset.question()),
-            Asked::Clear(slot) => slot.clear_question(self.mirror.tree()?),
-            Asked::Change(slot, kind) => slot.change_question(self.mirror.tree()?, kind),
+            Asked::Clear(slot) => slot.clear_question(self.mirror.tree()?, sounds),
+            Asked::Change(slot, kind) => slot.change_question(self.mirror.tree()?, *kind, sounds),
+            Asked::Load(slot, file) => {
+                let name = file_name(&file.path);
+                slot.load_question(self.mirror.tree()?, &name, sounds)
+            }
         }
     }
 
@@ -303,39 +317,126 @@ impl Oxicaster {
         match asked {
             Some(Asked::Flip(setting)) => self.act(cx, |mirror| mirror.flip(setting)),
             Some(Asked::Reset(reset)) => self.reset(reset, cx),
-            Some(Asked::Clear(slot)) => self.clear(slot, cx),
+            Some(Asked::Clear(slot)) => {
+                self.act(cx, |mirror| mirror.clear(slot));
+            }
             Some(Asked::Change(slot, kind)) => self.change_kind(slot, kind, cx),
+            Some(Asked::Load(slot, file)) => self.load(slot, file, cx),
             None => {}
         }
     }
 
-    fn clear(&mut self, slot: Slot, cx: &mut Context<Self>) {
-        if self.act(cx, |mirror| mirror.clear(slot)) {
-            self.wait_for_state(mirror::STATE, cx);
+    /// Lets the user choose a sound for this place.
+    pub(super) fn choose_sound(&mut self, slot: Slot, window: &Window, cx: &mut Context<Self>) {
+        self.refused = None;
+        let chosen = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some("Load".into()),
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            // It is gone without an answer when the app ends.
+            let Ok(chosen) = chosen.await else { return };
+            // Fails only when the window is gone.
+            let _ = this.update_in(cx, |this, window, cx| match chosen {
+                Ok(paths) => {
+                    if let Some(path) = paths.into_iter().flatten().next() {
+                        this.take_sound(slot, &path, window, cx);
+                    }
+                }
+                Err(e) => this.refuse(format!("The file dialog does not open: {e}."), cx),
+            });
+        })
+        .detach();
+    }
+
+    /// Takes a file that was dropped on a place, which is shown then.
+    pub(super) fn drop_sound(
+        &mut self,
+        slot: Slot,
+        path: &Path,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.show_pad(slot.bank(), slot.position(), cx);
+        self.take_sound(slot, path, window, cx);
+        // The Flatpak sees only files from its dialog.
+        if let Some(why) = &mut self.refused
+            && Path::new("/.flatpak-info").exists()
+        {
+            why.push_str(" Use Load sound instead.");
         }
+    }
+
+    /// Loads a sound, or asks first where there is something already.
+    fn take_sound(&mut self, slot: Slot, path: &Path, window: &mut Window, cx: &mut Context<Self>) {
+        self.refused = None;
+        let file = match sounds::look_at(path) {
+            Ok(file) => file,
+            Err(why) => return self.refuse(why, cx),
+        };
+        let asked = Asked::Load(slot, file.clone());
+        let is_taken = self.mirror.tree().is_some_and(|tree| slot.is_taken(tree));
+        if is_taken && self.mirror.can_load(slot) {
+            self.ask(asked, window, cx);
+        } else {
+            self.load(slot, file, cx);
+        }
+    }
+
+    fn load(&mut self, slot: Slot, file: SoundFile, cx: &mut Context<Self>) {
+        if !self.act(cx, |mirror| mirror.load(slot, file)) {
+            self.refuse("No sound can be loaded on this pad now.".into(), cx);
+        }
+    }
+
+    fn refuse(&mut self, why: String, cx: &mut Context<Self>) {
+        self.refused = Some(why);
+        cx.notify();
+    }
+
+    /// Lets the user choose where the sound of this pad is copied to.
+    pub(super) fn export_sound(&mut self, slot: Slot, window: &Window, cx: &mut Context<Self>) {
+        self.refused = None;
+        let Some(tree) = self.mirror.tree() else {
+            return;
+        };
+        let Some(file) = slot.known_file(tree) else {
+            return;
+        };
+        let name = slot.called(tree).unwrap_or_else(|| "Sound".into());
+        let extension = Path::new(&file).extension().unwrap_or_default();
+        let name = format!("{}.{}", name.replace('/', "_"), extension.display());
+        let home = std::env::var_os("HOME").map_or_else(|| "/".into(), PathBuf::from);
+        let chosen = cx.prompt_for_new_path(&home, Some(&name));
+        cx.spawn_in(window, async move |this, cx| {
+            // It is gone without an answer when the app ends.
+            let Ok(chosen) = chosen.await else { return };
+            // Fails only when the window is gone.
+            let _ = this.update_in(cx, |this, _, cx| match chosen {
+                Ok(Some(to)) => {
+                    if !this.act(cx, |mirror| mirror.export(slot, to)) {
+                        this.refuse("This sound cannot be exported now.".into(), cx);
+                    }
+                }
+                Ok(None) => {}
+                Err(e) => this.refuse(format!("The file dialog does not open: {e}."), cx),
+            });
+        })
+        .detach();
     }
 
     pub(super) fn make(&mut self, slot: Slot, kind: Kind, cx: &mut Context<Self>) {
         if self.act(cx, |mirror| mirror.make(slot, kind)) {
             self.voice = Voice::Reverb;
-            self.wait_for_state(mirror::STATE, cx);
         }
     }
 
     fn change_kind(&mut self, slot: Slot, kind: Kind, cx: &mut Context<Self>) {
         if self.act(cx, |mirror| mirror.change_kind(slot, kind)) {
             self.voice = Voice::Reverb;
-            // Once without the old pad, once with the new one.
-            self.wait_for_state(mirror::STATE * 2, cx);
         }
-    }
-
-    fn wait_for_state(&mut self, time: Duration, cx: &mut Context<Self>) {
-        self.waiting = Some(cx.spawn(async move |this, cx| {
-            cx.background_executor().timer(time).await;
-            // Fails only when the app is gone.
-            let _ = this.update(cx, |this, cx| this.act(cx, Mirror::state_is_late));
-        }));
     }
 
     fn reset(&mut self, reset: Reset, cx: &mut Context<Self>) {
