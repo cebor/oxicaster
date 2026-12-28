@@ -49,6 +49,12 @@
     <display_length compare="ge">960</display_length>
   </requires>
   <releases>
+    <release version="0.2.2" date="2026-12-28">
+      <url>https://github.com/cebor/oxicaster/releases/tag/v0.2.2</url>
+      <description>
+        <p>WAV and MP3 files can be loaded on pads, and the sounds of pads can be exported and cleared.</p>
+      </description>
+    </release>
     <release version="0.2.1" date="2026-12-28">
       <url>https://github.com/cebor/oxicaster/releases/tag/v0.2.1</url>
       <description>
