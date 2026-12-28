@@ -14,9 +14,8 @@ use super::pads::radio_group;
 use super::parts::{SMALL, any, button, heading, knob, panel, pressable, said, tab, toggled};
 use super::values::{self, Doing, Hand, Notes, large, numbers};
 use super::{Oxicaster, Status, theme};
-use crate::curves;
+use crate::curves::{self, Dynamics, Now};
 use crate::settings::{ChannelReading, Control, Effect, EffectReading, MicrophoneReading, Reading};
-use crate::sound::SILENCE;
 
 const LIVE: &str = "Live: the stream mix, all sources together";
 const PROCESSING_OFF: &str = "Processing is off: the effects do nothing.";
@@ -261,22 +260,16 @@ impl Oxicaster {
         let sizes = Sizes::new(window);
         let drawn = |value: &Reading| self.drawn(value, window);
         let picture = picture(reading, drawn);
-        let offset = self.on_the_way(channel, microphone);
+        let offset = on_the_way(channel, microphone);
         let is_working = is_on && microphone.processing.is_on() && offset.is_some();
-        let mut live = self.listening.as_ref().and_then(|listening| {
-            Live::new(listening, offset, |behind| match picture {
-                _ if !is_working || behind <= f64::from(SILENCE) => behind,
-                Some(Picture::Compressor {
-                    threshold,
-                    ratio,
-                    gain,
-                }) => curves::before_compressor(threshold, ratio, gain, behind),
-                Some(Picture::NoiseGate {
-                    threshold, range, ..
-                }) => curves::before_gate(threshold, range, behind),
-                _ => behind,
-            })
-        });
+        let acts = picture
+            .filter(|_| is_working)
+            .map(alone)
+            .unwrap_or_default();
+        let mut live = self
+            .listening
+            .as_ref()
+            .and_then(|listening| Live::new(listening, offset, |behind| acts.before(behind)));
         let mut doing = self.doing(channel, microphone, reading);
         // Of several pictures, the first shows levels and is empty without sound.
         let mut missing = self.missing().filter(|_| stages(reading.effect).len() > 1);
@@ -602,7 +595,7 @@ impl Oxicaster {
     ) -> Div {
         let sizes = Sizes::new(window);
         let track = sizes.effects + sizes.tiles - px(39.0);
-        let offset = self.on_the_way(channel, microphone);
+        let offset = on_the_way(channel, microphone);
         let listening = self.listening.as_ref();
         let is_live = listening.is_some_and(|listening| listening.now.is_some());
 
@@ -610,19 +603,9 @@ impl Oxicaster {
         let tone_live = listening.and_then(|listening| Live::new(listening, offset, |level| level));
         let dynamics = self.dynamics(microphone, window);
         let is_working = microphone.processing.is_on() && offset.is_some();
-        let dynamics_live = listening.and_then(|listening| {
-            Live::new(listening, offset, |behind| match dynamics {
-                Some(Picture::Dynamics { gate, compressor })
-                    if is_working && behind > f64::from(SILENCE) =>
-                {
-                    let inside = before_compressor(compressor, behind);
-                    gate.map_or(inside, |(threshold, range)| {
-                        curves::before_gate(threshold, range, inside)
-                    })
-                }
-                _ => behind,
-            })
-        });
+        let acts = dynamics.filter(|_| is_working).unwrap_or_default();
+        let dynamics_live = listening
+            .and_then(|listening| Live::new(listening, offset, |behind| acts.before(behind)));
         let evened = self.evened(channel, microphone, dynamics, offset);
 
         let column = |label, picture, live, missing, doing: Option<Div>| {
@@ -699,7 +682,7 @@ impl Oxicaster {
             .child(
                 column(
                     "Dynamics",
-                    dynamics,
+                    dynamics.map(Picture::Dynamics),
                     dynamics_live,
                     self.missing(),
                     evened.map(|doing| doing.told("doing", color)),
@@ -746,23 +729,12 @@ impl Oxicaster {
     }
 
     /// What Punch sets, but for the de-esser. `None` when a part is missing.
-    fn dynamics(&self, microphone: &MicrophoneReading, window: &Window) -> Option<Picture> {
+    fn dynamics(&self, microphone: &MicrophoneReading, window: &Window) -> Option<Dynamics> {
         let acting = |effect| self.acting(microphone, effect, window);
-        Some(Picture::Dynamics {
-            gate: match acting(Effect::NoiseGate)? {
-                Some(Picture::NoiseGate {
-                    threshold, range, ..
-                }) => Some((threshold, range)),
-                _ => None,
-            },
-            compressor: match acting(Effect::Compressor)? {
-                Some(Picture::Compressor {
-                    threshold,
-                    ratio,
-                    gain,
-                }) => Some((threshold, ratio, gain)),
-                _ => None,
-            },
+        let alone = |effect| Some(acting(effect)?.map(alone).unwrap_or_default());
+        Some(Dynamics {
+            gate: alone(Effect::NoiseGate)?.gate,
+            compressor: alone(Effect::Compressor)?.compressor,
         })
     }
 
@@ -772,38 +744,19 @@ impl Oxicaster {
         &self,
         channel: &ChannelReading,
         microphone: &MicrophoneReading,
-        dynamics: Option<Picture>,
+        dynamics: Option<Dynamics>,
         offset: Option<f64>,
     ) -> Option<Doing> {
         let now = self.listening.as_ref()?.now.as_ref()?;
-        let Some(Picture::Dynamics { gate, compressor }) = dynamics else {
-            return None;
-        };
-        if !microphone.processing.is_on() || (gate.is_none() && compressor.is_none()) {
+        let dynamics = dynamics?;
+        let is_off = dynamics.gate.is_none() && dynamics.compressor.is_none();
+        if is_off || !microphone.processing.is_on() {
             return None;
         }
         let Some(offset) = offset else {
             return Some(Doing::rests(not_heard(channel)));
         };
-        let level = graph::without(now.level, offset);
-        if level <= f64::from(SILENCE) {
-            return Some(Doing::rests("Estimate: takes nothing away"));
-        }
-        let inside = before_compressor(compressor, level);
-        if gate.is_some_and(|(threshold, _)| inside < threshold) {
-            return Some(Doing::acts("Estimate: turns the pause down"));
-        }
-        Some(match compressor {
-            Some((threshold, ratio, gain)) => Doing::taking(threshold, ratio, gain, level),
-            None => Doing::rests("Estimate: takes nothing away"),
-        })
-    }
-
-    /// What the mix level adds to the microphone on its way into the stream mix.
-    /// `None` when nothing of it arrives there.
-    fn on_the_way(&self, channel: &ChannelReading, microphone: &MicrophoneReading) -> Option<f64> {
-        let level = channel.stream.position.filter(|level| *level > 0.0)?;
-        (!microphone.is_muted()).then(|| curves::mix_level(level))
+        Some(told(dynamics.now(curves::without(now.level, offset))))
     }
 
     /// What the effect does to the sound now, estimated from the stream mix: the
@@ -823,38 +776,67 @@ impl Oxicaster {
         {
             return Some(Doing::rests(LIVE));
         }
-        let Some(offset) = self.on_the_way(channel, microphone) else {
+        let Some(offset) = on_the_way(channel, microphone) else {
             return Some(Doing::rests(not_heard(channel)));
         };
-        let amount = |name: &str| {
-            let value = reading.value(name)?;
-            Some(value.setting.amount(value.position?))
-        };
-        let level = graph::without(now.level, offset);
-        Some(match reading.effect {
-            Effect::Compressor => Doing::taking(
-                amount("compressorThreshold")?,
-                amount("compressorRatio")?,
-                amount("compressorGain")?,
-                level,
-            ),
-            Effect::NoiseGate => {
-                if level > f64::from(SILENCE) && level >= amount("noiseGateThreshold")? {
-                    Doing::acts("Estimate: open")
-                } else {
-                    Doing::rests("Estimate: closed")
-                }
-            }
-            _ => {
-                let hiss = now.above(amount("deesserFrequency")? as f32);
-                let hiss = graph::without(hiss, offset);
-                if hiss > f64::from(SILENCE) && hiss >= amount("deesserThreshold")? {
+        // As they are, and not as they are drawn on their way.
+        let picture = picture(reading, |value| Some(value.setting.amount(value.position?)))?;
+        let level = curves::without(now.level, offset);
+        Some(match picture {
+            Picture::NoiseGate { .. } => match alone(picture).now(level) {
+                Now::Silent | Now::Paused => Doing::rests("Estimate: closed"),
+                Now::Takes(_) | Now::Nothing => Doing::acts("Estimate: open"),
+            },
+            Picture::DeEsser {
+                frequency,
+                threshold,
+            } => {
+                let hiss = curves::without(now.above(frequency as f32), offset);
+                if curves::reaches(threshold, hiss) {
                     Doing::acts("Estimate: softens an S")
                 } else {
-                    Doing::rests("Estimate: takes nothing away")
+                    told(Now::Nothing)
                 }
             }
+            _ => told(alone(picture).now(level)),
         })
+    }
+}
+
+/// What the mix level adds to the microphone on its way into the stream mix.
+/// `None` when nothing of it arrives there.
+fn on_the_way(channel: &ChannelReading, microphone: &MicrophoneReading) -> Option<f64> {
+    let level = channel.stream.position.filter(|level| *level > 0.0)?;
+    (!microphone.is_muted()).then(|| curves::mix_level(level))
+}
+
+/// What an effect does to the level by itself: nothing if it is neither gate nor
+/// compressor.
+fn alone(picture: Picture) -> Dynamics {
+    match picture {
+        Picture::NoiseGate {
+            threshold, range, ..
+        } => Dynamics {
+            gate: Some((threshold, range)),
+            ..Default::default()
+        },
+        Picture::Compressor {
+            threshold,
+            ratio,
+            gain,
+        } => Dynamics {
+            compressor: Some((threshold, ratio, gain)),
+            ..Default::default()
+        },
+        _ => Dynamics::default(),
+    }
+}
+
+fn told(now: Now) -> Doing {
+    match now {
+        Now::Paused => Doing::acts("Estimate: turns the pause down"),
+        Now::Takes(taken) => Doing::acts(format!("Estimate: takes {taken:.0} dB away")),
+        Now::Silent | Now::Nothing => Doing::rests("Estimate: takes nothing away"),
     }
 }
 
@@ -937,13 +919,6 @@ fn side(
 
 fn not_heard(channel: &ChannelReading) -> String {
     format!("{} is not in the stream mix now", channel.source.name())
-}
-
-/// The level before a compressor, if there is one.
-fn before_compressor(compressor: Option<(f64, f64, f64)>, behind: f64) -> f64 {
-    compressor.map_or(behind, |(threshold, ratio, gain)| {
-        curves::before_compressor(threshold, ratio, gain, behind)
-    })
 }
 
 /// What the view without Advanced does not show, but is heard.

@@ -107,12 +107,7 @@ pub enum Picture {
         glow: Option<[(f64, f64); 2]>,
     },
     /// What noise gate and compressor do, one after the other.
-    Dynamics {
-        /// Threshold and range.
-        gate: Option<(f64, f64)>,
-        /// Threshold, ratio and gain.
-        compressor: Option<(f64, f64, f64)>,
-    },
+    Dynamics(curves::Dynamics),
     /// The voice and what comes back of it, over the time. All from 0 to 1.
     Echo {
         level: f64,
@@ -448,7 +443,7 @@ impl Picture {
                 (0.5, level_height(trim, FAINTEST)),
                 vec![Way::Up(height * LEVEL)],
             )],
-            Self::Tone { .. } | Self::Dynamics { .. } | Self::Steps(_) => Vec::new(),
+            Self::Tone { .. } | Self::Dynamics(_) | Self::Steps(_) => Vec::new(),
         }
     }
 
@@ -478,7 +473,7 @@ impl Picture {
                     marks.push(Mark::Height(level_share(level), words));
                 }
             }
-            Self::NoiseGate { .. } | Self::Compressor { .. } | Self::Dynamics { .. } => {
+            Self::NoiseGate { .. } | Self::Compressor { .. } | Self::Dynamics(_) => {
                 for (level, words) in [(-20.0, "-20 dB"), (-40.0, "-40"), (-60.0, "-60")] {
                     marks.push(Mark::Height(share(level, FLOOR, 0.0), words));
                 }
@@ -562,7 +557,7 @@ impl Live {
         before: impl Fn(f64) -> f64,
     ) -> Option<Self> {
         let now = listening.now.as_ref()?;
-        let level = |level: f32| without(level, offset.unwrap_or(0.0));
+        let level = |level: f32| curves::without(level, offset.unwrap_or(0.0));
         let after = listening.levels.iter().map(|at| level(*at));
         Some(Self {
             bands: now.bands.map(|band| level(band) as f32),
@@ -571,15 +566,6 @@ impl Live {
             after: after.map(|at| at as f32).collect(),
             is_heard: offset.is_some(),
         })
-    }
-}
-
-/// A level without what the way to the stream mix added. Silence stays silence.
-pub fn without(level: f32, offset: f64) -> f64 {
-    if level <= SILENCE {
-        f64::from(SILENCE)
-    } else {
-        (f64::from(level) - offset).max(f64::from(SILENCE))
     }
 }
 
@@ -710,9 +696,11 @@ impl Ink {
                     let edge = [self.at(0.0, closes), to];
                     self.line(window, &edge, theme::faint(self.color, 0.5).into(), 1.0);
                 }
-                self.dynamics(window, live, Some(threshold), |level| {
-                    curves::gate(threshold, range, level)
-                });
+                let gate = curves::Dynamics {
+                    gate: Some((threshold, range)),
+                    ..Default::default()
+                };
+                self.dynamics(window, live, Some(threshold), |level| gate.behind(level));
             }
             Picture::Compressor {
                 threshold,
@@ -793,17 +781,10 @@ impl Ink {
                     })
                 });
             }
-            Picture::Dynamics { gate, compressor } => {
-                let threshold = compressor.map(|(threshold, ..)| threshold);
-                self.dynamics(window, live, threshold, |level| {
-                    let level = gate.map_or(level, |(threshold, range)| {
-                        curves::gate(threshold, range, level)
-                    });
-                    compressor.map_or(level, |(threshold, ratio, gain)| {
-                        curves::compress(threshold, ratio, gain, level)
-                    })
-                });
-                if let Some((threshold, _)) = gate.filter(|_| !self.is_small) {
+            Picture::Dynamics(dynamics) => {
+                let threshold = dynamics.compressor.map(|(threshold, ..)| threshold);
+                self.dynamics(window, live, threshold, |level| dynamics.behind(level));
+                if let Some((threshold, _)) = dynamics.gate.filter(|_| !self.is_small) {
                     let height = share(threshold, FLOOR, 0.0);
                     self.line(
                         window,

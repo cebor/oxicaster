@@ -6,6 +6,8 @@
 
 use std::f64::consts::TAU;
 
+use crate::sound::SILENCE;
+
 const RATE: f64 = 48_000.0;
 
 /// The widths of the bands of the equalizer, which no app offers to change. The
@@ -79,18 +81,18 @@ pub fn compress(threshold: f64, ratio: f64, gain: f64, level: f64) -> f64 {
 }
 
 /// What a compressor takes away, estimated from the level behind it.
-pub fn reduction(threshold: f64, ratio: f64, gain: f64, behind: f64) -> f64 {
+fn reduction(threshold: f64, ratio: f64, gain: f64, behind: f64) -> f64 {
     let over = (behind - gain - threshold).max(0.0);
     over * (ratio - 1.0)
 }
 
 /// The level before a compressor, estimated from the one behind it.
-pub fn before_compressor(threshold: f64, ratio: f64, gain: f64, behind: f64) -> f64 {
+fn before_compressor(threshold: f64, ratio: f64, gain: f64, behind: f64) -> f64 {
     behind - gain + reduction(threshold, ratio, gain, behind)
 }
 
 /// The level behind a noise gate that has come to rest. `range` is negative.
-pub fn gate(threshold: f64, range: f64, level: f64) -> f64 {
+fn gate(threshold: f64, range: f64, level: f64) -> f64 {
     if level < threshold {
         level + range
     } else {
@@ -99,12 +101,102 @@ pub fn gate(threshold: f64, range: f64, level: f64) -> f64 {
 }
 
 /// The level before a noise gate, estimated from the one behind it.
-pub fn before_gate(threshold: f64, range: f64, behind: f64) -> f64 {
+fn before_gate(threshold: f64, range: f64, behind: f64) -> f64 {
     if behind < threshold {
         // Louder than the threshold, it would have opened the gate.
         (behind - range).min(threshold)
     } else {
         behind
+    }
+}
+
+/// A noise gate and a compressor behind it; `None` for one that is off.
+#[derive(Clone, Copy, Default)]
+pub struct Dynamics {
+    /// Threshold and range.
+    pub gate: Option<(f64, f64)>,
+    /// Threshold, ratio and gain.
+    pub compressor: Option<(f64, f64, f64)>,
+}
+
+/// What gate and compressor do to a sound.
+#[derive(Debug, PartialEq)]
+pub enum Now {
+    /// There is no sound.
+    Silent,
+    /// The gate is closed.
+    Paused,
+    /// The compressor takes so many dB away.
+    Takes(f64),
+    Nothing,
+}
+
+impl Dynamics {
+    /// The level behind both for a level before them.
+    pub fn behind(&self, level: f64) -> f64 {
+        let level = self
+            .gate
+            .map_or(level, |(threshold, range)| gate(threshold, range, level));
+        self.compressor.map_or(level, |(threshold, ratio, gain)| {
+            compress(threshold, ratio, gain, level)
+        })
+    }
+
+    /// The level before both, estimated from the one behind them. Silence stays
+    /// silence.
+    pub fn before(&self, behind: f64) -> f64 {
+        if is_silent(behind) {
+            return behind;
+        }
+        let between = self.between(behind);
+        self.gate.map_or(between, |(threshold, range)| {
+            before_gate(threshold, range, between)
+        })
+    }
+
+    /// What they do now, estimated from the level behind them.
+    pub fn now(&self, behind: f64) -> Now {
+        if is_silent(behind) {
+            return Now::Silent;
+        }
+        let between = self.between(behind);
+        if self.gate.is_some_and(|(threshold, _)| between < threshold) {
+            return Now::Paused;
+        }
+        let taken = self.compressor.map_or(0.0, |(threshold, ratio, gain)| {
+            reduction(threshold, ratio, gain, behind)
+        });
+        // Less would read as 0 dB.
+        if taken < 0.5 {
+            Now::Nothing
+        } else {
+            Now::Takes(taken)
+        }
+    }
+
+    /// The level behind the gate and before the compressor.
+    fn between(&self, behind: f64) -> f64 {
+        self.compressor.map_or(behind, |(threshold, ratio, gain)| {
+            before_compressor(threshold, ratio, gain, behind)
+        })
+    }
+}
+
+fn is_silent(level: f64) -> bool {
+    level <= f64::from(SILENCE)
+}
+
+/// Whether a sound is loud enough for an effect with this threshold.
+pub fn reaches(threshold: f64, level: f64) -> bool {
+    !is_silent(level) && level >= threshold
+}
+
+/// A level without what the way to the stream mix added. Silence stays silence.
+pub fn without(level: f32, offset: f64) -> f64 {
+    if level <= SILENCE {
+        f64::from(SILENCE)
+    } else {
+        (f64::from(level) - offset).max(f64::from(SILENCE))
     }
 }
 
@@ -208,6 +300,78 @@ mod tests {
             let between = before_compressor(-20.0, 2.0, 2.0, behind);
             near(before_gate(-45.0, -16.0, between), level);
         }
+    }
+
+    const GATE: Option<(f64, f64)> = Some((-45.0, -16.0));
+    const COMPRESSOR: Option<(f64, f64, f64)> = Some((-20.0, 3.0, 2.0));
+
+    fn dynamics(gate: Option<(f64, f64)>, compressor: Option<(f64, f64, f64)>) -> Dynamics {
+        Dynamics { gate, compressor }
+    }
+
+    fn takes(now: Now) -> f64 {
+        let Now::Takes(taken) = now else {
+            panic!("{now:?}");
+        };
+        taken
+    }
+
+    #[test]
+    fn what_goes_in_can_be_told_from_what_comes_out() {
+        for both in [
+            dynamics(GATE, COMPRESSOR),
+            dynamics(GATE, None),
+            dynamics(None, COMPRESSOR),
+            dynamics(None, None),
+        ] {
+            for level in [-65.0, -50.0, -40.0, -30.0, -10.0, 0.0] {
+                near(both.before(both.behind(level)), level);
+            }
+            let silence = f64::from(SILENCE);
+            assert_eq!(both.before(silence), silence);
+        }
+    }
+
+    #[test]
+    fn gate_and_compressor_tell_what_they_do() {
+        let silence = f64::from(SILENCE);
+        for (gate, compressor) in [
+            (GATE, COMPRESSOR),
+            (GATE, None),
+            (None, COMPRESSOR),
+            (None, None),
+        ] {
+            assert_eq!(dynamics(gate, compressor).now(silence), Now::Silent);
+        }
+
+        let gate = dynamics(GATE, None);
+        assert_eq!(gate.now(-46.0), Now::Paused);
+        assert_eq!(gate.now(-45.0), Now::Nothing);
+
+        // 12 dB over the threshold go in, 4 come out, then 2 are added.
+        let compressor = dynamics(None, COMPRESSOR);
+        near(takes(compressor.now(-14.0)), 8.0);
+        assert_eq!(compressor.now(-18.0), Now::Nothing);
+
+        // The gate comes first: its threshold is for the level without the gain.
+        let both = dynamics(GATE, COMPRESSOR);
+        assert_eq!(both.now(-44.0), Now::Paused);
+        assert_eq!(both.now(-42.0), Now::Nothing);
+        near(takes(both.now(-14.0)), 8.0);
+
+        assert_eq!(dynamics(None, None).now(-10.0), Now::Nothing);
+    }
+
+    #[test]
+    fn silence_stays_silence() {
+        let silence = f64::from(SILENCE);
+        assert_eq!(without(SILENCE, 6.0), silence);
+        assert_eq!(without(SILENCE, -6.0), silence);
+        assert_eq!(without(SILENCE + 1.0, 6.0), silence);
+        near(without(-20.0, 6.0), -26.0);
+        assert!(!reaches(silence - 10.0, silence));
+        assert!(reaches(-40.0, -40.0));
+        assert!(!reaches(-40.0, -41.0));
     }
 
     #[test]

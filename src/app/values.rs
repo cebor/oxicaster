@@ -12,7 +12,6 @@ use super::controls::Way;
 use super::graph::{self, Live, Mark, Picture};
 use super::parts::{BODY, LARGE, SMALL, icon, said};
 use super::{Oxicaster, theme};
-use crate::curves;
 use crate::settings::{Reading, Setting};
 
 /// What a hand takes at a point of a picture.
@@ -41,16 +40,6 @@ impl Doing {
         Self {
             words: words.into(),
             is_acting: false,
-        }
-    }
-
-    /// What a compressor takes away from a sound.
-    pub fn taking(threshold: f64, ratio: f64, gain: f64, behind: f64) -> Self {
-        let taken = curves::reduction(threshold, ratio, gain, behind);
-        if taken < 0.5 {
-            Self::rests("Estimate: takes nothing away")
-        } else {
-            Self::acts(format!("Estimate: takes {taken:.0} dB away"))
         }
     }
 
