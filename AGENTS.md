@@ -2,7 +2,8 @@
 
 Native Linux app (Rust, GPUI) for the settings of the RØDE Streamer X: gain,
 mix levels, effects, maybe pads. RØDE ships its RØDECaster App only for Windows and macOS.
-Out of scope: firmware updates and UNIFY/multitrack.
+Out of scope: firmware updates. The multitrack mode is planned (`SPEC.md`, 1), but
+nothing switches the device to it before Felix approves that test.
 
 `SPEC.md` holds the requirements, the protocol, the evidence, the open questions
 and the sources with their pinned commits. Read it before any work on the

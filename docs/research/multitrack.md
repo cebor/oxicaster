@@ -1,7 +1,8 @@
 # Multitrack mode and UNIFY on Linux
 
-Research of 2026-12-26. Nothing here was tested on the real device. `SPEC.md`
-still has multitrack out of scope; this note is the basis for deciding that again.
+Research of 2026-12-26. Nothing here was tested on the real device. Since
+2026-12-28, `SPEC.md` (section 1) plans option A first and B and C after a recording
+of UNIFY and a test on the device.
 
 Marks: **own dump** is confirmed on Felix's Streamer X, **reported** comes from
 another project, **assumed** is a conclusion nobody has tested.

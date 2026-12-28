@@ -36,7 +36,16 @@ physical faders, and RØDE makes the RØDECaster App only for Windows and macOS.
 |Clearing and making pads, and changing their type|–|yes|
 |Trim, fades and gain of sound pads, the own sound of censor|–|no|
 
-Out of scope: firmware updates (they can brick the device) and UNIFY/multitrack.
+Planned, in this order. Each stage is complete and usable without the next:
+
+1. Virtual sources and the monitor, with the device in stereo mode
+   ([2.5](#25-virtual-sources-and-the-monitor-planned)).
+2. A USB recording of UNIFY: what it sends when it starts and ends.
+3. One test of the multitrack mode on the device, after Felix's approval.
+4. The multitrack mode, with single inputs and mixes of our own, only when 2 and 3
+   look good. What is known: [docs/research/multitrack.md](docs/research/multitrack.md).
+
+Out of scope: firmware updates (they can brick the device).
 
 Fixed decisions:
 
@@ -60,7 +69,8 @@ Fixed decisions:
 - Send the two messages of the handshake, then read at once and without pause for
   as long as the session is open. The start of the dump is lost when reading
   begins late.
-- Refuse a device in multitrack mode, with the reason.
+- Refuse a device in multitrack mode, with the reason, until stage 4 of the plan
+  ([1](#1-scope)).
 - Keep the device open after oxicaster has ended, until it is unplugged, so that
   it does not freeze ([3.6](#36-freeze)). A process of its own does this; it sends
   and reads nothing.
@@ -167,6 +177,55 @@ The device reports no levels ([4.8](#48-no-levels)), so the displays use the
 stream mix from USB audio: the PipeWire source of 19f7:0038, stereo, 48 kHz, after
 effects and mix levels. What compressor, gate and de-esser take away is computed
 and labeled as an estimate. No sound is saved or sent anywhere.
+
+### 2.5 Virtual sources and the monitor (planned)
+
+Not built yet. Everything here happens on the computer, in PipeWire: nothing new is
+written to the device.
+
+**Virtual sources**
+
+- One switch turns them on; it is off at first. While it is off, its place says what
+  it does and that the default output of the computer changes.
+- At first there are Game, Chat, Music and System. They can be renamed, removed and
+  added, up to six. System always stays and becomes the default output, so it gets
+  every program without a place of its own. The volume keys then move the fader of
+  System.
+- All of them play into the Streamer X and arrive there as USB 1. In stereo mode, each
+  has one level for the stream mix and the headphone mix together.
+- Each has a fader, mute and a level display, and no effects. The top of the fader is
+  the original loudness; nothing is amplified. When all of them together are too loud,
+  oxicaster warns and limits nothing.
+- Programs are assigned in oxicaster, which remembers them by program, not by window or
+  tab. Assigned programs that play nothing stay in sight. A program for which the user
+  chose another sound card is left alone until the user assigns it.
+- Removing a virtual source moves its programs to System. oxicaster asks first when
+  there are any.
+- Other programs can record each one by itself, before its fader and mute. The app
+  says that mute does not silence that recording.
+- Without the Streamer X, their sound goes to the next sound card; when it is back, so
+  is the sound.
+- Turning the switch off lets the programs play on through the default output from
+  before. Names, levels and assignments stay saved.
+
+**Monitor**
+
+- It plays the stream mix on another sound card, with a volume and mute of its own. It
+  has its own switch, which is off at first.
+- The Streamer X cannot be chosen, because that would be a loop. When the chosen sound
+  card is missing, the monitor waits; it never takes another one.
+- When it is turned on for the first time, the app warns of feedback through speakers.
+
+**Service**
+
+- A process of its own does this, while the virtual sources or the monitor are on, also
+  with the window closed and again after each login. It never opens the control interface
+  of the device ([ADR 0004](docs/adr/0004-mix-in-a-service-that-never-opens-the-device.md)).
+- After a crash it starts again; meanwhile the programs play through a normal sound
+  card. After several failures it gives up, and the app shows the reason.
+- All packages can do the same. Where the system refuses the start at login, the app
+  says so and starts the service when it is opened.
+- With `--simulate`, the PipeWire of the user is never touched.
 
 ## 3. Device and protocol
 

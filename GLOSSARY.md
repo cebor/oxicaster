@@ -108,6 +108,14 @@ _Avoid_: main mix, output
 What the headphones play from all sources together.
 _Avoid_: monitor mix, cue
 
+**Virtual source**:
+A sound device on the computer that programs play into, such as Game or Chat, with a level of its own before it reaches the Streamer X. **System** is the one that gets every program without a place of its own.
+_Avoid_: virtual device, app channel, submix
+
+**Monitor**:
+The **Stream mix** played on another sound card of the computer as well.
+_Avoid_: monitor mix; monitor for the **Headphone mix**
+
 **Linked**:
 Said of a source whose two **Mix levels** move together.
 _Avoid_: coupled, synced
