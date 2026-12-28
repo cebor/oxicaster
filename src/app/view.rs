@@ -273,12 +273,12 @@ impl Oxicaster {
                 .flex_col()
                 .gap(Sizes::new(window).gap)
                 .child(self.mixer(&channels, window, cx))
-                .children(effects)
+                .children(self.lower(window, cx).or(effects))
         })
     }
 
     /// A box over the window. A press beside it is like `dismiss`.
-    fn dialog(
+    pub(super) fn dialog(
         &self,
         what: String,
         dismiss: Stateful<Div>,
@@ -332,12 +332,14 @@ impl Oxicaster {
 
     /// Closes the open dialog without doing what it asks.
     fn dismiss(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.draft.asks = false;
         self.answer(false, window, cx);
     }
 }
 
 impl Render for Oxicaster {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.draft.obey();
         let is_mixer = self.page == Page::Mixer && self.mirror.tree().is_some();
         let page = match (self.mirror.tree(), self.page) {
             (None, _) => self.start_page(cx).into_any_element(),
@@ -387,7 +389,8 @@ impl Render for Oxicaster {
             .children(self.notices(cx))
             .child(page)
             .child(Self::drag_listener(cx))
-            .children(self.question(window, cx));
+            .children(self.question(window, cx))
+            .children(self.monitor_question(window, cx));
         frame::around(content, window)
     }
 }

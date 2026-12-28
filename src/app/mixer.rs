@@ -293,7 +293,9 @@ impl Oxicaster {
     ) -> Stateful<Div> {
         let source = channel.source;
         let color = theme::source(source);
-        let is_chosen = self.chosen.source == source;
+        let is_shown = self.chosen.source == source;
+        // Its faders stay, but the light is where the lower panel belongs to.
+        let is_chosen = is_shown && self.draft.view == super::draft::View::Effects;
         let is_muted = microphone.is_muted();
         let ink = if is_chosen { theme::on_light() } else { color };
         let words = if is_muted {
@@ -316,7 +318,7 @@ impl Oxicaster {
                 } else {
                     button
                         .bg(theme::raised())
-                        .border_color(theme::faint(color, 0.45))
+                        .border_color(theme::faint(color, if is_shown { 1.0 } else { 0.45 }))
                         .hover(|s| s.bg(theme::raised_hover()))
                         .active(|s| s.bg(theme::raised_pressed()))
                 }
@@ -375,7 +377,9 @@ impl Oxicaster {
                     .flex_col()
                     .items_center()
                     .justify_between()
-                    .child(
+                    .child(if source == Source::Usb1 {
+                        self.usb_1_button(cx).into_any_element()
+                    } else {
                         div()
                             .flex()
                             .items_center()
@@ -385,8 +389,9 @@ impl Oxicaster {
                             .child(text!(
                                 id = gpui::SharedString::from(place("name")),
                                 source.name()
-                            )),
-                    )
+                            ))
+                            .into_any_element()
+                    })
                     .child(self.link(channel, color, cx)),
             )
             .child(
@@ -517,16 +522,11 @@ impl Oxicaster {
                     )
                     .child(
                         div()
-                            .h(Sizes::new(window).mixer)
+                            .h(Sizes::new(window).mixer - px(12.0))
                             .w(px(40.0))
                             .child(graph::meter(peaks)),
                     )
-                    .child(
-                        div()
-                            .text_size(SMALL)
-                            .text_color(theme::text_muted())
-                            .child(text!("Peak")),
-                    ),
+                    .child(self.monitor_button(cx)),
             )
     }
 
@@ -712,7 +712,13 @@ fn short(label: &'static str) -> &'static str {
 
 /// The track of a fader. `drawn` is where its cap stands and `neutral` where it
 /// does nothing, both from 0 to 1.
-fn track(drawn: Option<f32>, neutral: f32, cap: Pixels, is_usable: bool, look: &Look) -> Div {
+pub(super) fn track(
+    drawn: Option<f32>,
+    neutral: f32,
+    cap: Pixels,
+    is_usable: bool,
+    look: &Look,
+) -> Div {
     let travel = look.track - cap;
     let center = |share: f32| travel * share + cap / 2.0;
     let color = if is_usable {

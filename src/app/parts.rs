@@ -37,6 +37,18 @@ macro_rules! assets {
 
 assets![
     "icons/activity.svg",
+    "icons/gamepad-2.svg",
+    "icons/message-circle.svg",
+    "icons/music.svg",
+    "icons/laptop.svg",
+    "icons/globe.svg",
+    "icons/bell.svg",
+    "icons/volume-2.svg",
+    "icons/volume-x.svg",
+    "icons/plus.svg",
+    "icons/speaker.svg",
+    "icons/triangle-alert.svg",
+    "icons/check.svg",
     "icons/audio-lines.svg",
     "icons/bot.svg",
     "icons/chevron-down.svg",

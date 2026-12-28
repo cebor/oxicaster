@@ -1,6 +1,7 @@
 //! The app: what it knows about the device, and how that changes.
 
 mod controls;
+mod draft;
 mod effects;
 mod frame;
 mod graph;
@@ -67,10 +68,16 @@ pub struct Options {
 pub fn run(options: Options) {
     let init = move |cx: &mut App| open(options, cx);
     #[cfg(feature = "remote")]
-    gpui_remote::Remote::new().run(
-        |platform| gpui::Application::with_platform(platform).with_assets(parts::Assets),
-        init,
-    );
+    gpui_remote::Remote::new()
+        .command(
+            "draft",
+            "PROTOTYPE: sets a state of the draft",
+            draft::order,
+        )
+        .run(
+            |platform| gpui::Application::with_platform(platform).with_assets(parts::Assets),
+            init,
+        );
     #[cfg(not(feature = "remote"))]
     gpui_platform::application()
         .with_assets(parts::Assets)
@@ -166,6 +173,7 @@ enum Page {
 pub struct Oxicaster {
     options: Options,
     page: Page,
+    draft: draft::Draft,
     chosen: motion::Chosen,
     effect: Effect,
     /// The pad that is shown: its bank, its position there and the voice effect.
@@ -253,6 +261,7 @@ impl Oxicaster {
         Self {
             options,
             page: Page::Mixer,
+            draft: draft::Draft::new(cx),
             chosen: motion::Chosen::new(settings::Source::Microphone),
             effect: Effect::Equalizer,
             bank: 0,

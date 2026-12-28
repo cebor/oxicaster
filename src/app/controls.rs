@@ -113,6 +113,7 @@ impl Oxicaster {
         if source != self.chosen.source {
             self.pointed = None;
         }
+        self.draft.view = super::draft::View::Effects;
         self.chosen.change(source);
         self.act(cx, |mirror| mirror.select(source));
     }
