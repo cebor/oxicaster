@@ -49,6 +49,12 @@
     <display_length compare="ge">960</display_length>
   </requires>
   <releases>
+    <release version="0.2.1" date="2026-12-28">
+      <url>https://github.com/cebor/oxicaster/releases/tag/v0.2.1</url>
+      <description>
+        <p>Effect, mixer and MIDI pads can be made, and their type can be changed.</p>
+      </description>
+    </release>
     <release version="0.2.0" date="2026-12-28">
       <url>https://github.com/cebor/oxicaster/releases/tag/v0.2.0</url>
       <description>
