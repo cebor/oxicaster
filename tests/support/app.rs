@@ -13,7 +13,9 @@ pub struct App {
 impl App {
     pub fn start(scratch: &Scratch, args: &[&str]) -> Self {
         let control = scratch.path("control");
-        let host = oxicaster()
+        let program = oxicaster();
+        let host = with_the_test(program.get_program())
+            .envs(program.get_envs().filter_map(|(k, v)| Some((k, v?))))
             .args(["--headless", "--control"])
             .arg(&control)
             .args(args)

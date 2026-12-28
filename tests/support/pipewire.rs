@@ -1,0 +1,239 @@
+//! A PipeWire of the test's own, with its session manager and made-up sound
+//! cards. It lives in the scratch directory and shares nothing with the one of
+//! the user: neither the socket nor the settings, D-Bus or any hardware.
+
+use std::fs;
+use std::os::unix::fs::PermissionsExt;
+use std::os::unix::net::UnixStream;
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::time::Instant;
+
+use serde_json::Value;
+
+use super::{Scratch, WAIT, tone, with_the_test};
+
+/// No module finds hardware here. The driver keeps the time in place of a real
+/// sound card.
+const DAEMON: &str = r#"
+context.properties = { core.daemon = true, core.name = pipewire-0, support.dbus = false }
+context.spa-libs = {
+    audio.convert.* = audioconvert/libspa-audioconvert
+    audio.adapt = audioconvert/libspa-audioconvert
+    support.* = support/libspa-support
+    api.alsa.* = alsa/libspa-alsa
+}
+context.modules = [
+    { name = libpipewire-module-protocol-native }
+    { name = libpipewire-module-metadata }
+    { name = libpipewire-module-spa-node-factory }
+    { name = libpipewire-module-spa-device-factory }
+    { name = libpipewire-module-client-node }
+    { name = libpipewire-module-client-device }
+    { name = libpipewire-module-access }
+    { name = libpipewire-module-adapter }
+    { name = libpipewire-module-link-factory }
+    { name = libpipewire-module-session-manager }
+]
+context.objects = [
+    { factory = spa-node-factory, args = {
+        factory.name = support.node.driver, node.name = Dummy-Driver
+        node.group = pipewire.dummy, priority.driver = 20000
+    } }
+]
+"#;
+
+/// WirePlumber 0.4 keeps the default devices only together with its hardware,
+/// which the tests leave out.
+const DEFAULTS: &str = r#"
+load_module("metadata")
+load_module("default-nodes", { use_persistent_storage = false, auto_echo_cancel = false })
+"#;
+
+/// A process that ends with its value, and with the test however that ends.
+pub struct Process(Child);
+
+impl Drop for Process {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+pub struct PipeWire {
+    // Ends before the daemon.
+    _manager: Process,
+    _daemon: Process,
+    dir: PathBuf,
+}
+
+/// A made-up sound card. What is played into it can be recorded from it, like
+/// the stream mix of a Streamer X.
+pub struct Card {
+    _nodes: Process,
+    _device: Process,
+}
+
+impl PipeWire {
+    pub fn start(scratch: &Scratch) -> Self {
+        let dir = scratch.path("pipewire");
+        let defaults = dir.join("config/wireplumber/policy.lua.d");
+        fs::create_dir_all(&defaults).unwrap();
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)).unwrap();
+        fs::write(defaults.join("05-defaults.lua"), DEFAULTS).unwrap();
+        let config = dir.join("daemon.conf");
+        fs::write(&config, DAEMON).unwrap();
+
+        let daemon = spawn(command(&dir, "pipewire").arg("-c").arg(config));
+        let socket = dir.join("pipewire-0");
+        until("PipeWire does not start", || {
+            UnixStream::connect(&socket).ok()
+        });
+        // Both choose the part without hardware.
+        let version = command(&dir, "wireplumber")
+            .arg("--version")
+            .output()
+            .unwrap();
+        let policy = if String::from_utf8_lossy(&version.stdout).contains("libwireplumber 0.4.") {
+            ["-c", "policy.conf"]
+        } else {
+            ["-p", "policy"]
+        };
+        let manager = spawn(command(&dir, "wireplumber").args(policy));
+        Self {
+            _manager: manager,
+            _daemon: daemon,
+            dir,
+        }
+    }
+
+    pub fn socket(&self) -> PathBuf {
+        self.dir.join("pipewire-0")
+    }
+
+    /// Plugs in a card whose playback device is called `<name>-playback` and
+    /// whose microphone `<name>-capture`.
+    pub fn plug(&self, name: &str, vendor: &str, product: &str) -> Card {
+        // The factory is one for ALSA cards. It opens the path, and keeps the
+        // device although there is nothing.
+        let device = format!(
+            "{{ factory.name = api.alsa.pcm.device, api.alsa.path = none
+                media.class = Audio/Device, device.name = {name}
+                device.vendor.id = \"{vendor}\", device.product.id = \"{product}\" }}"
+        );
+        let device = spawn(command(&self.dir, "pw-cli").args([
+            "-m",
+            "create-device",
+            "spa-device-factory",
+            &device,
+        ]));
+        let id = until("the made-up card does not appear", || {
+            self.objects()
+                .iter()
+                .find(|object| object["info"]["props"]["device.name"] == name)
+                .map(|object| object["id"].to_string())
+        });
+        let node = |class: &str, kind: &str| {
+            format!(
+                "{{ media.class = {class}, node.name = {name}-{kind}
+                    node.description = {name}, device.id = {id} }}"
+            )
+        };
+        let nodes = spawn(command(&self.dir, "pw-loopback").args([
+            "--capture-props",
+            &node("Audio/Sink", "playback"),
+            "--playback-props",
+            &node("Audio/Source", "capture"),
+        ]));
+        // The session manager knows the card once it can be the default.
+        until("the session manager does not take the card", || {
+            self.objects()
+                .iter()
+                .filter_map(|object| object["metadata"].as_array())
+                .flatten()
+                .any(|entry| entry["key"] == "default.audio.sink")
+                .then_some(())
+        });
+        Card {
+            _nodes: nodes,
+            _device: device,
+        }
+    }
+
+    /// Plays a tone with a peak of -6 dB into a device until the value is
+    /// dropped or a minute is over.
+    pub fn play_tone(&self, device: &str) -> Process {
+        let file = self.dir.join("tone.wav");
+        fs::write(&file, wav(&tone(), 60)).unwrap();
+        spawn(
+            command(&self.dir, "pw-cat")
+                .args(["--playback", "--target", device])
+                .arg(file),
+        )
+    }
+
+    fn objects(&self) -> Vec<Value> {
+        let output = command(&self.dir, "pw-dump").output().unwrap();
+        // It prints nothing valid while something changes.
+        serde_json::from_slice(&output.stdout).unwrap_or_default()
+    }
+}
+
+/// A program that knows only the PipeWire in this directory.
+fn command(dir: &Path, program: &str) -> Command {
+    let mut command = with_the_test(program);
+    command
+        .env_remove("PIPEWIRE_CONFIG_DIR")
+        .env_remove("WIREPLUMBER_CONFIG_DIR")
+        .env("PIPEWIRE_REMOTE", dir.join("pipewire-0"))
+        .env("PIPEWIRE_RUNTIME_DIR", dir)
+        .env("XDG_RUNTIME_DIR", dir)
+        .env("XDG_CONFIG_HOME", dir.join("config"))
+        .env("XDG_STATE_HOME", dir.join("state"))
+        .env("HOME", dir)
+        .env("DBUS_SESSION_BUS_ADDRESS", "unix:path=/nonexistent")
+        .env("DBUS_SYSTEM_BUS_ADDRESS", "unix:path=/nonexistent")
+        .stdin(Stdio::null())
+        .stderr(Stdio::null());
+    command
+}
+
+fn spawn(command: &mut Command) -> Process {
+    Process(command.stdout(Stdio::null()).spawn().unwrap())
+}
+
+fn until<T>(why: &str, mut ready: impl FnMut() -> Option<T>) -> T {
+    let end = Instant::now() + WAIT;
+    loop {
+        if let Some(found) = ready() {
+            return found;
+        }
+        assert!(
+            Instant::now() < end,
+            "{why}; are PipeWire and WirePlumber installed?"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+}
+
+/// Stereo samples as f32 at 48 kHz, some times in a row, as a WAV file.
+fn wav(samples: &[u8], times: usize) -> Vec<u8> {
+    let length = (samples.len() * times) as u32;
+    let mut file = b"RIFF".to_vec();
+    file.extend((36 + length).to_le_bytes());
+    file.extend(b"WAVEfmt ");
+    file.extend(16_u32.to_le_bytes());
+    for field in [3_u16, 2] {
+        file.extend(field.to_le_bytes());
+    }
+    for field in [48_000_u32, 48_000 * 8] {
+        file.extend(field.to_le_bytes());
+    }
+    for field in [8_u16, 32] {
+        file.extend(field.to_le_bytes());
+    }
+    file.extend(b"data");
+    file.extend(length.to_le_bytes());
+    file.extend(samples.repeat(times));
+    file
+}

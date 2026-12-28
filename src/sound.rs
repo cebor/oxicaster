@@ -8,7 +8,7 @@
 use std::fmt;
 use std::fs::File;
 use std::io::{self, Read};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::Arc;
 use std::thread;
@@ -80,7 +80,9 @@ pub fn frequency(place: f32) -> f32 {
 
 #[derive(Clone)]
 pub enum Feed {
-    StreamerX,
+    /// The microphone PipeWire has for the Streamer X. The path is the socket of
+    /// another PipeWire than that of the user.
+    StreamerX(Option<PathBuf>),
     /// Stereo samples as little-endian f32 at 48 kHz, played in a loop.
     File(PathBuf),
 }
@@ -119,8 +121,9 @@ pub fn listen(feed: Feed) -> Receiver<Result<Frame, Error>> {
 
 fn run(feed: &Feed, frames: &Sender<Result<Frame, Error>>) -> Result<(), Error> {
     match feed {
-        Feed::StreamerX => {
-            let mut recorder = Recorder(record(&find()?)?);
+        Feed::StreamerX(pipewire) => {
+            let pipewire = pipewire.as_deref();
+            let mut recorder = Recorder(record(&find(pipewire)?, pipewire)?);
             let sound = recorder.0.stdout.take().ok_or(Error::Ended)?;
             analyze(sound.into(), None, frames)
         }
@@ -148,10 +151,19 @@ impl Drop for Recorder {
     }
 }
 
+/// A command line tool of PipeWire, connected to the one with this socket.
+fn tool(name: &str, pipewire: Option<&Path>) -> Command {
+    let mut command = Command::new(name);
+    if let Some(socket) = pipewire {
+        command.env("PIPEWIRE_REMOTE", socket);
+    }
+    command
+}
+
 /// The name of the microphone PipeWire has for the Streamer X. Its video
 /// capture is another USB device with a microphone of its own.
-fn find() -> Result<String, Error> {
-    let output = Command::new("pw-dump")
+fn find(pipewire: Option<&Path>) -> Result<String, Error> {
+    let output = tool("pw-dump", pipewire)
         .stdin(Stdio::null())
         .stderr(Stdio::null())
         .output()
@@ -176,7 +188,7 @@ fn find() -> Result<String, Error> {
         .ok_or(Error::NotFound)
 }
 
-fn record(node: &str) -> Result<Child, Error> {
+fn record(node: &str, pipewire: Option<&Path>) -> Result<Child, Error> {
     // Without --raw, the pw-cat of PipeWire 1.4 writes a header first. That of
     // 1.0 does not know the option and writes none.
     let help = Command::new("pw-cat")
@@ -185,7 +197,7 @@ fn record(node: &str) -> Result<Child, Error> {
         .output()
         .map_err(|e| Error::Tools("pw-cat", e))?;
     let raw = String::from_utf8_lossy(&help.stdout).contains("--raw");
-    Command::new("pw-cat")
+    tool("pw-cat", pipewire)
         .args(["--record", "--format", "f32"])
         .args(raw.then_some("--raw"))
         .args(["--rate", &RATE.to_string()])

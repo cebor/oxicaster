@@ -5,6 +5,8 @@
 
 #[cfg(feature = "remote")]
 pub mod app;
+#[cfg(feature = "remote")]
+pub mod pipewire;
 
 use std::io::{Read, Write};
 use std::net::Shutdown;
@@ -433,5 +435,26 @@ pub fn oxicaster() -> Command {
     let mut command = Command::new(env!("CARGO_BIN_EXE_oxicaster"));
     // Whatever a test does, it never reaches a real Streamer X.
     command.env("OXICASTER_NO_USB", "1");
+    // Nor the PipeWire of the user.
+    command.env("PIPEWIRE_REMOTE", "/nonexistent");
     command
+}
+
+/// A program that is killed when the thread of the test ends, also when the test
+/// is interrupted.
+pub fn with_the_test(program: impl AsRef<std::ffi::OsStr>) -> Command {
+    let mut command = Command::new("setpriv");
+    command.args(["--pdeathsig", "KILL"]).arg(program);
+    command
+}
+
+/// One second of a tone of 1 kHz with a peak of -6 dB: stereo, 48 kHz, f32.
+pub fn tone() -> Vec<u8> {
+    (0..48_000)
+        .flat_map(|i| {
+            let turn = std::f32::consts::TAU * 1000.0 * i as f32 / 48_000.0;
+            let sample = (0.5 * turn.sin()).to_le_bytes();
+            [sample, sample].concat()
+        })
+        .collect()
 }
