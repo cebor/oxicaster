@@ -280,14 +280,7 @@ fn a_microphone_brings_its_own_faders_and_effects() {
 fn the_live_displays_follow_the_sound() {
     let scratch = Scratch::new();
     let sound = scratch.path("sound.f32");
-    let tone: Vec<u8> = (0..48_000)
-        .flat_map(|i| {
-            let turn = std::f32::consts::TAU * 1000.0 * i as f32 / 48_000.0;
-            let sample = (0.5 * turn.sin()).to_le_bytes();
-            [sample, sample].concat()
-        })
-        .collect();
-    std::fs::write(&sound, tone).unwrap();
+    std::fs::write(&sound, tone()).unwrap();
     let device = SimulatedDevice::new(&scratch);
     let app = App::start(
         &scratch,

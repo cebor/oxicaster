@@ -88,7 +88,7 @@ device, and never while the app is open.
 | `src/app/` | the app: `mod.rs` state of the view, `controls.rs` hands on controls, `view.rs` the window, `mixer.rs` and `effects.rs` the mixer page, `pads.rs` the page of the pads, `pads/functions.rs` what a pad does as pictures, points and numbers, `frame.rs` shadow, edges and title bar of the window, `graph.rs` pictures of effects, `values.rs` values as points and numbers, `motion.rs` motor faders, `inspector.rs` the device page, `parts.rs` shared parts, `theme.rs` colors |
 | `packaging/` | icon, desktop files, udev rule and the scripts that build the packages, run by `.github/workflows/` |
 | `docs/images/take.sh` | takes the pictures of the README again, headless; run it when the mixer page looks different |
-| `tests/support/` | simulated Streamer X and message encoder |
+|`tests/support/`|simulated Streamer X and message encoder, and a private PipeWire with made-up sound cards|
 
 `tests/fixtures/streamer-x.reports` is a redacted dump of Felix's Streamer X
 (all texts replaced), `small.reports` a small tree built by hand. `--simulate`
@@ -102,8 +102,10 @@ App.
 
 The live displays listen to the user's microphone. Tests and experiments give
 them a file with `--sound` instead (stereo, 48 kHz, f32, no header); with
-`--simulate` and without `--sound` there is no sound. Ask Felix before listening
-to the real one, and never save it.
+`--simulate` and without `--sound` there is no sound. `--pipewire SOCKET` names
+another PipeWire than the user's, such as that of `tests/support/pipewire.rs`, which
+has made-up sound cards; an agent never uses that of the user. Ask Felix before
+listening to the real microphone, and never save its sound.
 
 ## Stack
 

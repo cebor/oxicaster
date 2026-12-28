@@ -12,7 +12,8 @@ use crate::sound::Feed;
 use crate::storage::Place;
 
 pub const USAGE: &str = "\
-usage: oxicaster [--simulate PATH [--sound FILE] [--storage DIR]]
+usage: oxicaster [--simulate PATH [--sound FILE] [--pipewire SOCKET]
+                 [--storage DIR]]
        oxicaster dump [--raw FILE] [--simulate PATH]
 
 Without a command, the app starts. `dump` prints the state tree of the
@@ -23,6 +24,9 @@ Streamer X as JSON.
                    instead of the Streamer X
   --sound FILE     take the sound for the live displays from a file: stereo,
                    48 kHz, 32-bit little-endian float, without a header
+  --pipewire SOCKET
+                   use the PipeWire with this socket instead of none; the live
+                   displays look for a Streamer X there without --sound
   --storage DIR    use a directory as the drive with the sounds of the pads; it
                    needs a directory `pads`";
 
@@ -41,6 +45,7 @@ pub fn parse(args: impl Iterator<Item = OsString>) -> Result<Command, String> {
     let mut simulate = None;
     let mut raw = None;
     let mut sound = None;
+    let mut pipewire = None;
     let mut storage = None;
     while let Some(arg) = args.next() {
         let mut path = || {
@@ -53,6 +58,7 @@ pub fn parse(args: impl Iterator<Item = OsString>) -> Result<Command, String> {
             Some("--simulate") => simulate = Some(path()?),
             Some("--raw") if dump => raw = Some(path()?),
             Some("--sound") if !dump => sound = Some(path()?),
+            Some("--pipewire") if !dump => pipewire = Some(path()?),
             Some("--storage") if !dump => storage = Some(path()?),
             _ => return Err(format!("unknown argument {}", arg.display())),
         }
@@ -60,13 +66,22 @@ pub fn parse(args: impl Iterator<Item = OsString>) -> Result<Command, String> {
     if sound.is_some() && simulate.is_none() {
         return Err("--sound needs --simulate".into());
     }
+    if pipewire.is_some() && simulate.is_none() {
+        return Err("--pipewire needs --simulate".into());
+    }
     if storage.is_some() && simulate.is_none() {
         return Err("--storage needs --simulate".into());
     }
+    // PipeWire's tools take a relative path for a name beside the user's own socket.
+    let pipewire = pipewire
+        .map(std::path::absolute)
+        .transpose()
+        .map_err(|e| format!("--pipewire: {e}"))?;
     // The real sound belongs to the real device.
-    let sound = match &simulate {
-        None => Some(Feed::StreamerX),
-        Some(_) => sound.map(Feed::File),
+    let sound = match (&simulate, sound) {
+        (None, _) => Some(Feed::StreamerX(None)),
+        (Some(_), Some(file)) => Some(Feed::File(file)),
+        (Some(_), None) => pipewire.map(|socket| Feed::StreamerX(Some(socket))),
     };
     let storage = match (&simulate, storage) {
         (None, _) => Place::Usb,
