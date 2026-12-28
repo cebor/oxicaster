@@ -368,6 +368,8 @@ impl Render for Oxicaster {
             .on_action(cx.listener(|this, _: &Cancel, window, cx| {
                 if this.drag.is_some() || this.mixing.is_held() {
                     this.cancel_drag(cx);
+                } else if cx.stop_active_drag(window) {
+                    // The program stays where it is.
                 } else if this.asking.is_some() {
                     this.dismiss(window, cx);
                 } else {

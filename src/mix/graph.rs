@@ -11,6 +11,7 @@ use std::os::unix::net::UnixStream;
 use std::rc::Rc;
 use std::time::Duration;
 
+use pipewire::client::{Client, ClientChangeMask, ClientListener};
 use pipewire::core::{CoreRc, Listener as CoreListener};
 use pipewire::device::{Device, DeviceListener};
 use pipewire::keys;
@@ -18,7 +19,7 @@ use pipewire::link::Link;
 use pipewire::loop_::Timeout;
 use pipewire::main_loop::MainLoopRc;
 use pipewire::metadata::{Metadata, MetadataListener};
-use pipewire::node::{Node, NodeListener};
+use pipewire::node::{Node, NodeChangeMask, NodeListener, NodeState};
 use pipewire::properties::properties;
 use pipewire::registry::{Listener as RegistryListener, RegistryRc};
 use pipewire::spa::param::ParamType;
@@ -30,11 +31,15 @@ use pipewire::spa::utils::dict::DictRef;
 use pipewire::spa::utils::result::AsyncSeq;
 use pipewire::types::ObjectType;
 
+use super::programs::{Identity, PROPERTIES, Target, identify};
 use super::{Level, Place, SYSTEM, VirtualSource};
 
 /// The output the user chose, and the one in use now.
 const CHOSEN: &str = "default.configured.audio.sink";
 const USED: &str = "default.audio.sink";
+
+/// Where a stream was moved to: the serial number or the name of a device.
+const MOVED: &str = "target.object";
 
 const CORE: u32 = 0;
 
@@ -58,6 +63,12 @@ enum Event {
         key: String,
         name: Option<String>,
     },
+    /// A stream was moved. `None` when that was taken back.
+    Moved(u32, Option<String>),
+    /// What a client is.
+    Client(u32, Properties),
+    /// What a stream is, if that is new, and whether it plays.
+    Stream(u32, Option<Properties>, bool),
     /// The volume of the virtual device at this position: the loudest side, and
     /// mute.
     Volume(usize, Option<f32>, Option<bool>),
@@ -68,15 +79,37 @@ enum Event {
 
 type Events = Rc<RefCell<VecDeque<Event>>>;
 
+/// Those of `PROPERTIES` there are, and `ASKED`.
+type Properties = HashMap<&'static str, String>;
+
+/// Where a program itself wants to play.
+const ASKED: [&str; 2] = [MOVED, "node.target"];
+
 enum Found {
+    Client(Client, ClientListener),
+    Stream(Stream),
     Device(Device, DeviceListener),
     Node(Seen),
     Port(Port),
     Defaults(Metadata, MetadataListener),
 }
 
+/// The sound of a program.
+struct Stream {
+    // Ends before what it listens to.
+    _listener: NodeListener,
+    _node: Node,
+    client: Option<u32>,
+    properties: Option<Properties>,
+    is_playing: bool,
+    /// `None` until enough is known.
+    program: Option<Identity>,
+}
+
 struct Seen {
     name: String,
+    /// Its number, which is never used again.
+    serial: Option<String>,
     is_output: bool,
     /// The sound card it belongs to.
     device: Option<u32>,
@@ -109,6 +142,10 @@ pub struct Graph {
     /// What says that the values of `defaults` are known. `None` once it came.
     asked: Option<AsyncSeq>,
     devices: HashMap<u32, (DeviceListener, Device)>,
+    /// The clients, and what is known about them.
+    clients: HashMap<u32, (ClientListener, Client, Option<Properties>)>,
+    streams: BTreeMap<u32, Stream>,
+    moved: HashMap<u32, String>,
     pairs: Vec<Pair>,
     /// Whether all wires are there.
     arrives: bool,
@@ -182,6 +219,9 @@ impl Graph {
             defaults: None,
             asked: None,
             devices: HashMap::new(),
+            clients: HashMap::new(),
+            streams: BTreeMap::new(),
+            moved: HashMap::new(),
             pairs,
             arrives: false,
             streamers: HashSet::new(),
@@ -210,13 +250,59 @@ impl Graph {
             }
         }
         self.wire();
+        self.recognize();
         Ok(())
+    }
+
+    /// Finds out which programs the new streams belong to.
+    fn recognize(&mut self) {
+        for stream in self.streams.values_mut() {
+            let (None, Some(own)) = (&stream.program, &stream.properties) else {
+                continue;
+            };
+            let client = stream.client.and_then(|id| self.clients.get(&id));
+            let client = match client {
+                // It tells in a moment.
+                Some((_, _, None)) => continue,
+                Some((_, _, client)) => client.as_ref(),
+                None => None,
+            };
+            stream.program = identify(|key| {
+                let found = own.get(key).or_else(|| client?.get(key));
+                found.map(String::as_str)
+            });
+        }
     }
 
     fn take(&mut self, event: Event) -> Result<(), String> {
         match event {
             Event::Appeared(id, Found::Device(device, listener)) => {
                 self.devices.insert(id, (listener, device));
+            }
+            Event::Appeared(id, Found::Client(client, listener)) => {
+                self.clients.insert(id, (listener, client, None));
+            }
+            Event::Client(id, properties) => {
+                if let Some((_, _, known)) = self.clients.get_mut(&id) {
+                    *known = Some(properties);
+                }
+            }
+            Event::Appeared(id, Found::Stream(stream)) => {
+                self.streams.insert(id, stream);
+            }
+            Event::Stream(id, properties, is_playing) => {
+                if let Some(stream) = self.streams.get_mut(&id) {
+                    stream.is_playing = is_playing;
+                    if properties.is_some() {
+                        stream.properties = properties;
+                    }
+                }
+            }
+            Event::Moved(id, Some(target)) => {
+                self.moved.insert(id, target);
+            }
+            Event::Moved(id, None) => {
+                self.moved.remove(&id);
             }
             Event::Appeared(id, Found::Node(node)) => {
                 self.nodes.insert(id, node);
@@ -236,11 +322,20 @@ impl Graph {
                 self.streamers.insert(id);
             }
             Event::Gone(id) => {
+                self.clients.remove(&id);
+                self.streams.remove(&id);
+                self.moved.remove(&id);
                 self.devices.remove(&id);
                 self.streamers.remove(&id);
                 self.nodes.remove(&id);
                 self.ports.remove(&id);
-                self.defaults.take_if(|(defaults, ..)| *defaults == id);
+                if self
+                    .defaults
+                    .take_if(|(defaults, ..)| *defaults == id)
+                    .is_some()
+                {
+                    self.moved.clear();
+                }
             }
             Event::Default { key, name } => match key.as_str() {
                 CHOSEN => self.chosen = name,
@@ -330,6 +425,66 @@ impl Graph {
 
     pub fn sources(&self) -> impl Iterator<Item = &VirtualSource> {
         self.pairs.iter().map(|pair| &pair.source)
+    }
+
+    /// The streams whose program is known, and whether they play.
+    pub fn streams(&self) -> impl Iterator<Item = (u32, &Identity, bool)> {
+        self.streams
+            .iter()
+            .filter_map(|(id, stream)| Some((*id, stream.program.as_ref()?, stream.is_playing)))
+    }
+
+    /// Whether something else than the program itself chose its target.
+    pub fn is_moved(&self, stream: u32) -> bool {
+        self.moved.contains_key(&stream)
+    }
+
+    /// Where a stream shall play. A device that is gone counts as no choice.
+    pub fn target(&self, stream: u32) -> Target {
+        let asked = || {
+            let properties = self.streams.get(&stream)?.properties.as_ref()?;
+            ASKED.iter().find_map(|key| properties.get(key))
+        };
+        let Some(target) = self.moved.get(&stream).or_else(asked) else {
+            return Target::Default;
+        };
+        let found = self.nodes.values().find(|node| {
+            node.is_output && (node.serial.as_ref() == Some(target) || node.name == *target)
+        });
+        let Some(node) = found else {
+            return Target::Default;
+        };
+        let source = self
+            .sources()
+            .find(|source| device_name(&source.key) == node.name);
+        match source {
+            Some(source) => Target::Source(source.key.clone()),
+            None => Target::Elsewhere(node.name.clone()),
+        }
+    }
+
+    /// Moves a stream.
+    pub fn aim(&mut self, stream: u32, to: &Target) {
+        let Some((_, _, defaults)) = &self.defaults else {
+            return;
+        };
+        let name = match to {
+            Target::Default => {
+                defaults.set_property(stream, MOVED, None, None);
+                self.moved.remove(&stream);
+                return;
+            }
+            Target::Source(key) => &device_name(key),
+            Target::Elsewhere(name) => name,
+        };
+        let device = self
+            .nodes
+            .values()
+            .find(|node| node.is_output && node.name == *name);
+        if let Some(serial) = device.and_then(|node| node.serial.clone()) {
+            defaults.set_property(stream, MOVED, Some("Spa:Id"), Some(&serial));
+            self.moved.insert(stream, serial);
+        }
     }
 
     /// Changes the level of a Virtual source. PipeWire tells the new one.
@@ -489,8 +644,52 @@ fn find(
                 .register();
             Some(Found::Device(device, listener))
         }
+        ObjectType::Client => {
+            let client: Client = registry.bind(global).ok()?;
+            let id = global.id;
+            let listener = client
+                .add_listener_local()
+                .info(move |info| {
+                    // Empty when they did not change.
+                    let is_new = info.change_mask().contains(ClientChangeMask::PROPS);
+                    if let Some(properties) = info.props().filter(|_| is_new) {
+                        let event = Event::Client(id, pick(properties));
+                        events.borrow_mut().push_back(event);
+                    }
+                })
+                .register();
+            Some(Found::Client(client, listener))
+        }
+        ObjectType::Node if get(*keys::MEDIA_CLASS) == Some("Stream/Output/Audio") => {
+            // Part of a chain, such as an equalizer, and no program.
+            if get("node.link-group").is_some() {
+                return None;
+            }
+            let node: Node = registry.bind(global).ok()?;
+            let id = global.id;
+            let listener = node
+                .add_listener_local()
+                .info(move |info| {
+                    let is_playing = matches!(info.state(), NodeState::Running);
+                    // Empty when they did not change.
+                    let is_new = info.change_mask().contains(NodeChangeMask::PROPS);
+                    let properties = info.props().filter(|_| is_new).map(pick);
+                    let event = Event::Stream(id, properties, is_playing);
+                    events.borrow_mut().push_back(event);
+                })
+                .register();
+            Some(Found::Stream(Stream {
+                _listener: listener,
+                _node: node,
+                client: number(*keys::CLIENT_ID),
+                properties: None,
+                is_playing: false,
+                program: None,
+            }))
+        }
         ObjectType::Node => Some(Found::Node(Seen {
             name: get(*keys::NODE_NAME)?.to_owned(),
+            serial: get("object.serial").map(str::to_owned),
             is_output: get(*keys::MEDIA_CLASS) == Some("Audio/Sink"),
             device: number(*keys::DEVICE_ID),
         })),
@@ -504,7 +703,14 @@ fn find(
             let listener = defaults
                 .add_listener_local()
                 .property(move |subject, key, _, value| {
-                    if let Some(key) = key.filter(|_| subject == CORE) {
+                    if subject != CORE {
+                        // Without a key, all of them are taken back.
+                        if key.is_none_or(|key| key == MOVED) {
+                            // "-1" stands for no choice.
+                            let target = value.filter(|value| *value != "-1").map(str::to_owned);
+                            events.borrow_mut().push_back(Event::Moved(subject, target));
+                        }
+                    } else if let Some(key) = key {
                         let name = value
                             .and_then(|value| serde_json::from_str(value).ok())
                             .and_then(|value: serde_json::Value| {
@@ -520,6 +726,15 @@ fn find(
         }
         _ => None,
     }
+}
+
+/// Keeps what tells which program it is and where it wants to play.
+fn pick(properties: &DictRef) -> Properties {
+    PROPERTIES
+        .into_iter()
+        .chain(ASKED)
+        .filter_map(|key| Some((key, properties.get(key)?.to_owned())))
+        .collect()
 }
 
 /// The volume and mute in the properties of a node.

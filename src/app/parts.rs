@@ -39,6 +39,7 @@ assets![
     "icons/activity.svg",
     "icons/audio-lines.svg",
     "icons/bot.svg",
+    "icons/check.svg",
     "icons/chevron-down.svg",
     "icons/chevron-right.svg",
     "icons/copy.svg",

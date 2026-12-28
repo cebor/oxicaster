@@ -181,8 +181,9 @@ and labeled as an estimate. No sound is saved or sent anywhere.
 ### 2.5 Virtual sources and the monitor (planned)
 
 Built so far: the switch, Game, Chat, Music and System with their faders and mute, the
-recording of each one, and the service. The rest is planned. Everything here happens on
-the computer, in PipeWire: nothing new is written to the device.
+recording of each one, the programs in them, and the service. The rest is planned.
+Everything here happens on the computer, in PipeWire: nothing new is written to the
+device.
 
 **Virtual sources**
 
@@ -199,7 +200,9 @@ the computer, in PipeWire: nothing new is written to the device.
   oxicaster warns and limits nothing.
 - Programs are assigned in oxicaster, which remembers them by program, not by window or
   tab. Assigned programs that play nothing stay in sight. A program for which the user
-  chose another sound card is left alone until the user assigns it.
+  chose another sound card is left alone until the user assigns it. Moving a program in
+  the settings of the desktop counts as well: into a virtual source like an assignment,
+  to a sound card as the end of one.
 - Removing a virtual source moves its programs to System. oxicaster asks first when
   there are any.
 - Other programs can record each one by itself, before its fader and mute. The app

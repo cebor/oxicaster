@@ -302,6 +302,181 @@ fn a_recording_has_one_virtual_source_whatever_its_fader_says() {
     assert!(game.peaks().iter().all(|peak| *peak == 0.0));
 }
 
+/// Whether a program is shown in this Virtual source.
+fn is_in(app: &App, program: &str, source: &str) -> bool {
+    let middle = |id: &str| {
+        let reply = app.try_ctl(&["find", id]).ok()?;
+        let numbers: Vec<f32> = reply
+            .split_whitespace()
+            .filter_map(|word| word.parse().ok())
+            .collect();
+        <[f32; 4]>::try_from(numbers).ok()
+    };
+    let (Some([x, y, w, h]), Some([left, top, width, height])) = (
+        middle(&format!("#program-{program}")),
+        middle(&format!("#{source}")),
+    ) else {
+        return false;
+    };
+    let (x, y) = (x + w / 2.0, y + h / 2.0);
+    (left..left + width).contains(&x) && (top..top + height).contains(&y)
+}
+
+fn drag_program(app: &App, program: &str, source: &str) {
+    let middle = |id: String| {
+        let [x, y, w, h] = place(app, &id);
+        ((x + w / 2.0).to_string(), (y + h / 2.0).to_string())
+    };
+    let (x, y) = middle(format!("#program-{program}"));
+    let (to_x, to_y) = middle(format!("#{source}"));
+    app.ctl(&["drag", &x, &y, &to_x, &to_y, "6", "100"]);
+}
+
+#[test]
+fn a_program_plays_where_the_user_drags_it() {
+    let studio = Studio::new();
+    let (app, pipewire) = (&studio.app, &studio.pipewire);
+    studio.turn_on();
+    app.shows("Programs appear here when they play sound.");
+    let window = pipewire.play_tone_as("firefox", "Firefox", &[]);
+    wait_until(|| is_in(app, "firefox", "system"));
+    app.shows("Firefox, plays");
+    app.shows("-6 dB");
+
+    drag_program(app, "firefox", "chat");
+    wait_until(|| is_in(app, "firefox", "chat"));
+    app.tap("#chat-mute");
+    app.shows("silent");
+    // Another window is the same program.
+    let another = pipewire.play_tone_as("firefox", "Firefox", &[]);
+    a_moment();
+    app.shows("silent");
+    assert!(is_in(app, "firefox", "chat"));
+    app.tap("#chat-mute");
+    app.loses("silent");
+
+    // It stays in sight, and can be moved meanwhile.
+    drop((window, another));
+    app.shows("Firefox, silent");
+    drag_program(app, "firefox", "game");
+    wait_until(|| is_in(app, "firefox", "game"));
+    let _window = pipewire.play_tone_as("firefox", "Firefox", &[]);
+    app.shows("Firefox, plays");
+    app.shows("-6 dB");
+    app.tap("#game-mute");
+    app.shows("silent");
+    app.tap("#game-mute");
+    app.shows("-6 dB");
+}
+
+#[test]
+fn the_keyboard_moves_a_program() {
+    let studio = Studio::new();
+    let app = &studio.app;
+    let _program = studio.pipewire.play_tone_as("firefox", "Firefox", &[]);
+    studio.turn_on();
+    wait_until(|| is_in(app, "firefox", "system"));
+    app.tap("#program-firefox");
+    app.ctl(&["wait-for", "#menu"]);
+    app.ctl(&["key", "esc"]);
+    app.hides("id=menu ");
+    // The program has the focus again.
+    app.ctl(&["key", "enter"]);
+    app.ctl(&["wait-for", "#menu"]);
+    app.ctl(&["key", "up"]);
+    app.ctl(&["key", "enter"]);
+    app.hides("id=menu ");
+    wait_until(|| is_in(app, "firefox", "music"));
+    app.tap("#music-mute");
+    app.shows("silent");
+}
+
+#[test]
+fn a_place_outlives_the_service_and_the_program() {
+    let studio = Studio::new();
+    let (app, pipewire) = (&studio.app, &studio.pipewire);
+    studio.turn_on();
+    let window = pipewire.play_tone_as("firefox", "Firefox", &[]);
+    wait_until(|| is_in(app, "firefox", "system"));
+    drag_program(app, "firefox", "game");
+    wait_until(|| is_in(app, "firefox", "game"));
+    // Every change is saved a moment later.
+    a_moment();
+    studio.kill_service();
+    app.reads("virtual-sources", "Off");
+    studio.turn_on();
+    wait_until(|| is_in(app, "firefox", "game"));
+    app.tap("#game-mute");
+    app.shows("silent");
+    drop(window);
+    studio.turn_off();
+    studio.turn_on();
+    app.shows("Firefox, silent");
+    assert!(is_in(app, "firefox", "game"));
+    let _window = pipewire.play_tone_as("firefox", "Firefox", &[]);
+    app.shows("Firefox, plays");
+    a_moment();
+    app.shows("silent");
+    app.tap("#game-mute");
+    app.shows("-6 dB");
+}
+
+/// The session manager takes programs of the same name for one, and would put
+/// the second where the first one was.
+#[test]
+fn a_program_without_a_place_goes_to_system() {
+    let studio = Studio::new();
+    let (app, pipewire) = (&studio.app, &studio.pipewire);
+    studio.turn_on();
+    let first = pipewire.play_tone_as("slack", "Chromium", &[]);
+    wait_until(|| is_in(app, "slack", "system"));
+    drag_program(app, "slack", "chat");
+    wait_until(|| is_in(app, "slack", "chat"));
+    a_moment();
+    drop(first);
+    app.shows("slack, silent");
+    app.tap("#chat-mute");
+    let _second = pipewire.play_tone_as("chromium", "Chromium", &[]);
+    wait_until(|| is_in(app, "chromium", "system"));
+    app.shows("-6 dB");
+}
+
+#[test]
+fn a_program_on_another_sound_card_is_left_there() {
+    let studio = Studio::new();
+    let (app, pipewire) = (&studio.app, &studio.pipewire);
+    studio.turn_on();
+    let speakers = ["--target", "speakers-playback"];
+    let program = pipewire.play_tone_as("vlc", "VLC", &speakers);
+    app.shows("VLC, plays");
+    app.shows("On another sound card");
+    a_moment();
+    app.shows("silent");
+    drag_program(app, "vlc", "music");
+    wait_until(|| is_in(app, "vlc", "music"));
+    app.shows("-6 dB");
+    app.loses("On another sound card");
+    // Also although it asks for the other one again.
+    drop(program);
+    app.shows("VLC, silent");
+    let program = pipewire.play_tone_as("vlc", "VLC", &speakers);
+    app.shows("-6 dB");
+    a_moment();
+
+    // The settings of the desktop count too.
+    pipewire.move_program("vlc", "speakers-playback");
+    app.shows("On another sound card");
+    app.shows("silent");
+    pipewire.move_program("vlc", "oxicaster.game");
+    wait_until(|| is_in(app, "vlc", "game"));
+    app.shows("-6 dB");
+    // It counts once it stays.
+    a_moment();
+    drop(program);
+    app.shows("VLC, silent");
+    assert!(is_in(app, "vlc", "game"));
+}
+
 #[test]
 fn the_sound_goes_on_without_the_window() {
     let studio = Studio::new();

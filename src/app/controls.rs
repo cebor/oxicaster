@@ -114,7 +114,7 @@ impl Oxicaster {
         if source != self.chosen.source {
             self.pointed = None;
         }
-        self.lower = Lower::Effects;
+        self.show_lower(Lower::Effects, cx);
         self.chosen.change(source);
         self.act(cx, |mirror| mirror.select(source));
     }

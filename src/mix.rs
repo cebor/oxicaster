@@ -3,6 +3,7 @@
 //! Here is what the app and the service say to each other.
 
 mod graph;
+mod programs;
 mod saved;
 pub mod service;
 
@@ -28,7 +29,7 @@ pub const MIX: &str = "mix";
 
 /// Changes whenever an app and a service with different ones would not
 /// understand each other.
-const VERSION: u32 = 2;
+const VERSION: u32 = 3;
 
 /// The key of the Virtual source that is the default output. It always exists.
 pub const SYSTEM: &str = "system";
@@ -106,10 +107,22 @@ pub fn first_sources() -> Vec<VirtualSource> {
     .into()
 }
 
+/// A program that plays sound, or that has a place.
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
+pub struct Program {
+    /// Tells it from the others, also after a restart.
+    pub key: String,
+    pub name: String,
+    /// The key of its Virtual source. `None` on another sound card.
+    pub place: Option<String>,
+    pub is_playing: bool,
+}
+
 /// What the service knows.
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
 pub struct State {
     pub sources: Vec<VirtualSource>,
+    pub programs: Vec<Program>,
     /// Whether the sound reaches the Streamer X.
     pub arrives: bool,
     /// Whether the user chose another default output meanwhile.
@@ -135,6 +148,11 @@ pub enum News {
 pub enum Order {
     Slide(String, f64),
     Mute(String, bool),
+    /// Puts a program, by its key, into a Virtual source.
+    Assign {
+        program: String,
+        place: String,
+    },
     /// Turns the Virtual sources off.
     Stop,
 }
