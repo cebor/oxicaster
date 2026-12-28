@@ -104,6 +104,10 @@ _Avoid_: coupled, synced
 Everything the device reports about itself: nested nodes with named, typed properties.
 _Avoid_: config, object tree
 
+**Mirror**:
+The copy of the **State tree** that oxicaster keeps, with its own changes already in it. While it may differ from the device, nothing can be changed.
+_Avoid_: cache, model
+
 **Session**:
 The time from the **Handshake** until the device is closed, in which the device sends its **State tree** and then every change to it.
 _Avoid_: connection

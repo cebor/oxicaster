@@ -10,20 +10,21 @@ use super::mixer::Sizes;
 use super::parts::{BODY, FONT, TITLE, button, panel, primary_button, scroll, tab};
 use super::{
     Cancel, ChooseHeadset, ChooseMicrophone, ChooseWireless, FocusNext, FocusPrevious, Oxicaster,
-    Page, Status, frame, theme,
+    Page, frame, theme,
 };
+use crate::mirror::Status;
 use crate::settings::{self, Group, Source};
 use crate::state::Node;
 
 impl Oxicaster {
     fn header(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let status = match &self.status {
+        let status = match self.mirror.status() {
             Status::Disconnected => "Disconnected",
             Status::Connecting => "Connecting",
             Status::Connected => "Connected",
             Status::Failed(_) => "Not connected",
         };
-        let can_change = Group::ALL.into_iter().any(|group| self.can_change(group));
+        let can_change = Group::ALL.into_iter().any(|group| self.mirror.may(group));
         div()
             .relative()
             .flex()
@@ -39,9 +40,11 @@ impl Oxicaster {
                     .font_weight(FontWeight::SEMIBOLD)
                     .child(text!("oxicaster")),
             )
-            .when(self.tree.is_some(), |header| header.child(self.pages(cx)))
+            .when(self.mirror.tree().is_some(), |header| {
+                header.child(self.pages(cx))
+            })
             .child(div().flex_1())
-            .children(self.device.clone().map(|name| text!(name)))
+            .children(self.mirror.device().map(|name| text!(name.to_owned())))
             .child(
                 div()
                     .flex()
@@ -49,7 +52,7 @@ impl Oxicaster {
                     .gap_2()
                     .text_color(theme::text_muted())
                     .child(text!(status))
-                    .when(matches!(self.status, Status::Connected), |status| {
+                    .when(self.mirror.is_connected(), |status| {
                         status.child(text!(if can_change {
                             "Changes go to the device at once"
                         } else {
@@ -57,9 +60,10 @@ impl Oxicaster {
                         }))
                     }),
             )
-            .when(self.can_connect() && self.tree.is_some(), |header| {
-                header.child(self.connect_button(cx).occlude())
-            })
+            .when(
+                self.mirror.can_connect() && self.mirror.tree().is_some(),
+                |header| header.child(self.connect_button(cx).occlude()),
+            )
             .children(self.window_buttons(false, window, cx))
     }
 
@@ -107,7 +111,7 @@ impl Oxicaster {
     }
 
     fn connect_button(&self, cx: &mut Context<Self>) -> Stateful<Div> {
-        let label = if self.status.can_connect() {
+        let label = if self.mirror.status().can_connect() {
             "Connect"
         } else {
             "Reconnect"
@@ -117,37 +121,39 @@ impl Oxicaster {
     }
 
     fn notices(&self) -> Option<Div> {
-        let failed = match &self.status {
+        let failed = match self.mirror.status() {
             Status::Failed(why) => Some(why.clone()),
             _ => None,
         };
-        let stale = self.tree.is_some() && !matches!(self.status, Status::Connected);
+        let trouble = self.mirror.trouble();
+        let stale = self.mirror.tree().is_some() && !self.mirror.is_connected();
         let notices: Vec<_> = [
             failed,
             stale.then(|| "These are the last known values, not live ones.".into()),
-            (self.lost > 0).then(|| {
+            (trouble.lost > 0).then(|| {
                 format!(
                     "Unreadable messages: {}. The state tree may be out of step.",
-                    self.lost
+                    trouble.lost
                 )
             }),
-            self.write_failed.as_ref().map(|why| {
+            trouble.write.as_ref().map(|why| {
                 format!(
                     "A change could not be sent: {why}. The device may have other values than shown."
                 )
             }),
-            self.kept
+            self.mirror
+                .kept()
                 .map(|slot| format!("The Streamer X did not clear the pad: {}.", slot.name())),
-            self.backup_failed.as_ref().map(|why| {
+            trouble.backup.as_ref().map(|why| {
                 format!("Nothing can be changed without a backup, and it could not be saved: {why}")
             }),
-            self.access.unknown_release.then(|| {
+            self.mirror.unknown_release().then(|| {
                 "The mix levels are read-only: oxicaster does not know this firmware.".into()
             }),
             self.sound_failed
                 .as_ref()
                 // Without a device there is no sound to try again.
-                .filter(|_| matches!(self.status, Status::Connected))
+                .filter(|_| self.mirror.is_connected())
                 .map(|why| format!("No live displays: {why}. Turn Live on to try again.")),
         ]
         .into_iter()
@@ -171,7 +177,7 @@ impl Oxicaster {
 
     /// Before the first state tree.
     fn start_page(&self, cx: &mut Context<Self>) -> Div {
-        let is_connecting = matches!(self.status, Status::Connecting);
+        let is_connecting = matches!(self.mirror.status(), Status::Connecting);
         div().flex_1().flex().items_center().justify_center().child(
             div()
                 .flex()
@@ -210,7 +216,7 @@ impl Oxicaster {
                             "Connect your Streamer X"
                         })),
                 )
-                .when(self.can_connect(), |page| {
+                .when(self.mirror.can_connect(), |page| {
                     page.child(text!("Plug it in over USB, then press Connect."))
                         .child(self.connect_button(cx))
                 }),
@@ -294,8 +300,8 @@ impl Oxicaster {
 
 impl Render for Oxicaster {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let is_mixer = self.page == Page::Mixer && self.tree.is_some();
-        let page = match (&self.tree, self.page) {
+        let is_mixer = self.page == Page::Mixer && self.mirror.tree().is_some();
+        let page = match (self.mirror.tree(), self.page) {
             (None, _) => self.start_page(cx).into_any_element(),
             (Some(tree), Page::Mixer) => self.console(tree, window, cx).into_any_element(),
             (Some(tree), Page::Pads) => self.pads(tree, window, cx).into_any_element(),

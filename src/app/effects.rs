@@ -13,7 +13,7 @@ use super::mixer::{Look, Sizes};
 use super::pads::radio_group;
 use super::parts::{SMALL, any, button, heading, knob, panel, pressable, said, tab, toggled};
 use super::values::{self, Doing, Hand, Notes, large, numbers};
-use super::{Oxicaster, Status, theme};
+use super::{Oxicaster, theme};
 use crate::curves::{self, Dynamics, Now};
 use crate::settings::{ChannelReading, Control, Effect, EffectReading, MicrophoneReading, Reading};
 
@@ -36,7 +36,10 @@ impl Oxicaster {
         };
         let reset = microphone
             .reset
-            .filter(|_| self.usable(&microphone.advanced).is_some());
+            // It says that it is on its way.
+            .filter(|_| {
+                self.usable(&microphone.advanced).is_some() || self.mirror.resetting().is_some()
+            });
         let shows_advanced = self.shows_advanced(channel, microphone);
         let hint = self.hint(microphone, shows_advanced, window, cx);
         let gap = Sizes::new(window).gap;
@@ -67,7 +70,7 @@ impl Oxicaster {
                             .children(hint.map(|hint| said("hint", hint))),
                     )
                     .children(reset.map(|reset| {
-                        let label = if self.resetting.is_some() {
+                        let label = if self.mirror.resetting().is_some() {
                             "Resetting"
                         } else {
                             "Reset effects"
@@ -107,8 +110,8 @@ impl Oxicaster {
     /// Whether the single effects are shown: with Advanced on, or on before a
     /// reset that flips it.
     fn shows_advanced(&self, channel: &ChannelReading, microphone: &MicrophoneReading) -> bool {
-        self.resetting
-            .as_ref()
+        self.mirror
+            .resetting()
             .filter(|resetting| resetting.source == channel.source)
             .map_or(microphone.is_advanced, |resetting| resetting.is_advanced)
     }
@@ -452,7 +455,7 @@ impl Oxicaster {
         }
         let can_listen = self.options.sound.is_some()
             && self.sound_failed.is_none()
-            && matches!(self.status, Status::Connected);
+            && self.mirror.is_connected();
         Some(if !can_listen {
             "There is no live sound"
         } else if self.wants_live {

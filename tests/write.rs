@@ -497,8 +497,9 @@ fn the_effects_are_reset_in_steps_and_advanced_stays_as_it_was() {
     app.tap("#microphone-reset");
     app.tap_when_shown("#confirm");
     app.shows("Resetting");
-    // Everything else waits.
-    app.tap("#microphone-channelBypassProcessing");
+    // Everything else waits, and looks like it.
+    app.hides("id=microphone-channelBypassProcessing ");
+    app.tap("#microphone-channelBypassProcessing-text");
     assert_eq!(link.next_change(), advanced(false));
     // The view does not follow the steps.
     app.hides("id=microphone-channelDepth");

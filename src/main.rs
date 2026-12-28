@@ -3,6 +3,7 @@ mod backup;
 mod cli;
 mod curves;
 mod device;
+mod mirror;
 #[cfg(test)]
 mod samples;
 mod session;

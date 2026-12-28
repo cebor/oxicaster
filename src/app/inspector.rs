@@ -177,15 +177,11 @@ impl Oxicaster {
     }
 
     fn details(&self) -> impl IntoElement {
-        let node = self.tree.as_ref().and_then(|tree| tree.at(&self.selected));
+        let node = self.mirror.tree().and_then(|tree| tree.at(&self.selected));
         panel()
             .flex_1()
             .child(heading("Details"))
-            .children(node.map(|node| {
-                div()
-                    .text_lg()
-                    .child(text!(super::label(node, &self.selected)))
-            }))
+            .children(node.map(|node| div().text_lg().child(text!(node.label(&self.selected)))))
             .child(scroll("details", &self.scrolls.details, |area| {
                 area.children(node.into_iter().flat_map(|node| {
                     node.properties.iter().map(|(name, value)| {

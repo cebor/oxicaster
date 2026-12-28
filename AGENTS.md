@@ -62,13 +62,16 @@ device, and never while the app is open.
 | `src/device.rs` | finds and opens the control interface, sends the handshake and changes, receives reports; the only code that writes to the device |
 | `src/session.rs` | reading thread, messages from reports, the dump at the start |
 | `src/state.rs` | state tree, decoder, changes |
+| `src/mirror.rs` | the state tree with the app's own changes in it, and what may be changed now; without GPUI |
+| `src/mirror/link.rs` | the threads that read a session and send the changes |
+| `src/samples.rs` | state trees for the tests in the crate |
 | `src/settings.rs` | settings of the channels, their source and confirmation; the allowlist and the encoder for changes |
 | `src/settings/pads.rs` | settings of the pads, and which pads can be changed |
 | `src/backup.rs` | the dump saved before anything can be changed |
 | `src/cli.rs` | arguments, `dump` |
 | `src/sound.rs` | the stream mix from PipeWire, its levels and spectrum |
 | `src/curves.rs` | what the effects do to a sound, computed |
-| `src/app/` | the app: `mod.rs` state and updates, `controls.rs` changing settings, `view.rs` the window, `mixer.rs` and `effects.rs` the mixer page, `pads.rs` the page of the pads, `pads/functions.rs` what a pad does as pictures, points and numbers, `frame.rs` shadow, edges and title bar of the window, `graph.rs` pictures of effects, `values.rs` values as points and numbers, `motion.rs` motor faders, `inspector.rs` the device page, `parts.rs` shared parts, `theme.rs` colors |
+| `src/app/` | the app: `mod.rs` state of the view, `controls.rs` hands on controls, `view.rs` the window, `mixer.rs` and `effects.rs` the mixer page, `pads.rs` the page of the pads, `pads/functions.rs` what a pad does as pictures, points and numbers, `frame.rs` shadow, edges and title bar of the window, `graph.rs` pictures of effects, `values.rs` values as points and numbers, `motion.rs` motor faders, `inspector.rs` the device page, `parts.rs` shared parts, `theme.rs` colors |
 | `packaging/` | icon, desktop files, udev rule and the scripts that build the packages, run by `.github/workflows/` |
 | `docs/images/take.sh` | takes the pictures of the README again, headless; run it when the mixer page looks different |
 | `tests/support/` | simulated Streamer X and message encoder |

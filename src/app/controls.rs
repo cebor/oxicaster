@@ -1,28 +1,15 @@
-//! Changing settings: what a hand on a control sends to the device.
+//! Changing settings: what a hand on a control does. What may be changed now, and
+//! what is sent for it, is decided in `mirror`.
 
-use std::sync::mpsc;
-use std::time::Duration;
+use gpui::{Context, KeyDownEvent, MouseDownEvent, Pixels, Point, Window};
 
-use async_channel::Sender;
-use gpui::{Context, KeyDownEvent, MouseDownEvent, Pixels, Point, Task, Window};
-
-use super::{Oxicaster, Status, Update, typed};
-use crate::device::Writer;
+use super::{Oxicaster, typed};
+use crate::mirror::{self, Mirror};
 use crate::settings::{
-    self, Control, Group, NAME_LENGTH, Question, Reset, Setting, Slot, Source, Voice, Write,
+    self, Control, NAME_LENGTH, Question, Reset, Setting, Slot, Source, Voice, Write,
     can_be_in_name,
 };
 use crate::sound;
-
-/// Shortest time between two values of a setting, as in the RØDECaster App.
-const PACE: Duration = Duration::from_millis(20);
-
-/// How long the device gets to change what follows from a change. In the USB
-/// recording of the RØDECaster App it took up to 31 ms.
-const SETTLE: Duration = Duration::from_millis(300);
-
-/// How long the device gets to send its state again.
-const STATE: Duration = Duration::from_secs(5);
 
 /// What the app does when its question is answered with yes.
 #[derive(Clone, Copy)]
@@ -30,21 +17,6 @@ pub enum Asked {
     Flip(Setting),
     Reset(Reset),
     Clear(Slot),
-}
-
-/// A pad that is being cleared. Nothing can be changed until the device has sent
-/// its state again: if it kept the pad, the pads behind it are not where the app
-/// would expect them.
-pub struct Clearing {
-    pub slot: Slot,
-    _timeout: Task<()>,
-}
-
-/// A reset on its way. Its steps flip Advanced; the view stays as it was.
-pub struct Resetting {
-    pub source: Source,
-    pub is_advanced: bool,
-    _steps: Task<()>,
 }
 
 /// The name of a pad or a number while it is typed.
@@ -108,66 +80,15 @@ impl Way {
     }
 }
 
-/// Sends changes until the app or the session drops the other end. Of several
-/// values for one setting that are waiting, only the newest is sent.
-pub fn send_changes(mut writer: Writer, changes: &mpsc::Receiver<Write>, app: &Sender<Update>) {
-    while let Ok(first) = changes.recv() {
-        let mut waiting = vec![first];
-        for newer in changes.try_iter() {
-            waiting.retain(|older| !older.is_same_setting(&newer));
-            waiting.push(newer);
-        }
-        for change in &waiting {
-            let sent = writer.change(change).and_then(|()| {
-                if change.moves_nodes() {
-                    std::thread::sleep(SETTLE);
-                    writer.ask_for_state()?;
-                }
-                Ok(())
-            });
-            if let Err(e) = sent {
-                drop(app.send_blocking(Update::WriteFailed(e.to_string())));
-                return;
-            }
-        }
-        std::thread::sleep(PACE);
-    }
-}
-
 impl Oxicaster {
-    /// Whether the shown state may differ from that of the device, or there is
-    /// no backup of it. Only connecting again gets out of this.
-    pub(super) fn is_stuck(&self) -> bool {
-        self.lost > 0 || self.write_failed.is_some() || self.backup_failed.is_some()
+    /// Whether this setting may be changed now.
+    fn may_change(&self, setting: Setting) -> bool {
+        setting.group().is_some_and(|group| self.mirror.may(group))
     }
 
-    pub(super) fn can_change(&self, group: Group) -> bool {
-        matches!(self.status, Status::Connected)
-            && !self.is_stuck()
-            && self.clearing.is_none()
-            && self.access.groups.contains(&group)
-    }
-
-    fn write(&mut self, writes: Vec<Write>, cx: &mut Context<Self>) {
-        for write in writes {
-            let (Some(tree), Some(link)) = (&self.tree, &self.link) else {
-                return;
-            };
-            if !self.can_change(write.group()) {
-                return;
-            }
-            if write.is_in(tree) {
-                continue;
-            }
-            let (path, change) = write.change();
-            // Fails only after an error that is on its way to the app.
-            if link.changes.send(write).is_err() {
-                return;
-            }
-            self.change(path, change);
-        }
-        self.unmark_later(cx);
-        cx.notify();
+    /// The same, and no hand holds a fader.
+    fn is_free(&self, setting: Setting) -> bool {
+        self.drag.is_none() && self.may_change(setting)
     }
 
     /// Shows a microphone, and selects it on the device if that is possible.
@@ -180,107 +101,63 @@ impl Oxicaster {
             self.pointed = None;
         }
         self.chosen.change(source);
-        let select = self
-            .tree
-            .as_ref()
-            .and_then(|tree| settings::select(tree, source));
-        self.write(select.into_iter().collect(), cx);
-        cx.notify();
+        self.act(cx, |mirror| mirror.select(source));
     }
 
     /// Shows the microphone that is selected on the device.
     pub(super) fn follow_selection(&mut self) {
         if self.drag.is_none()
-            && let Some(source) = self.tree.as_ref().and_then(settings::selected)
+            && let Some(source) = self.mirror.tree().and_then(settings::selected)
         {
             self.chosen.change(source);
         }
     }
 
-    fn slide(&mut self, setting: Setting, position: f64, cx: &mut Context<Self>) {
-        let Some(tree) = &self.tree else { return };
-        let writes: Option<Vec<_>> = [Some(setting), setting.linked(tree)]
-            .into_iter()
-            .flatten()
-            .map(|setting| setting.slide(tree, position))
-            .collect();
-        self.write(writes.unwrap_or_default(), cx);
-    }
-
     /// Moves a slider to a position the user chose.
     pub(super) fn set_to(&mut self, setting: Setting, position: f64, cx: &mut Context<Self>) {
-        if self.drag.is_none() && self.resetting.is_none() {
-            self.slide(setting, position, cx);
+        if self.is_free(setting) {
+            self.act(cx, |mirror| mirror.slide(setting, position));
         }
     }
 
     /// Sets sliders to the defaults of the device.
     pub(super) fn restore(&mut self, settings: &[Setting], cx: &mut Context<Self>) {
-        let Some(tree) = &self.tree else { return };
-        if self.drag.is_some() || self.resetting.is_some() {
-            return;
+        if settings.iter().all(|setting| self.is_free(*setting)) {
+            self.act(cx, |mirror| mirror.restore(settings));
         }
-        let writes: Option<Vec<_>> = settings
-            .iter()
-            .map(|setting| setting.restore(tree))
-            .collect();
-        self.write(writes.unwrap_or_default(), cx);
     }
 
     /// Moves a slider by one step. What was typed for it is gone.
     pub(super) fn nudge(&mut self, setting: Setting, up: bool, cx: &mut Context<Self>) {
-        if self.drag.is_some() || self.resetting.is_some() {
+        if !self.is_free(setting) {
             return;
         }
         self.typing.take_if(|typing| typing.setting == setting);
         if let Some(Control::Slider { position, .. }) =
-            self.tree.as_ref().and_then(|tree| setting.now(tree))
+            self.mirror.tree().and_then(|tree| setting.now(tree))
         {
-            self.slide(setting, setting.step(position, up), cx);
+            let next = setting.step(position, up);
+            self.act(cx, |mirror| mirror.slide(setting, next));
         }
     }
 
     /// Flips a switch, or asks first when that has consequences.
     pub(super) fn flip(&mut self, setting: Setting, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(tree) = &self.tree else { return };
-        if self.resetting.is_some() {
+        let Some(tree) = self.mirror.tree().filter(|_| self.may_change(setting)) else {
             return;
-        }
+        };
         if setting.question(tree).is_some() {
             self.ask(Asked::Flip(setting), window, cx);
         } else {
-            self.flip_now(setting, cx);
-        }
-    }
-
-    fn flip_now(&mut self, setting: Setting, cx: &mut Context<Self>) {
-        let Some(tree) = &self.tree else { return };
-        if let Some(Control::Switch(on)) = setting.now(tree) {
-            // Off before on, like the RØDECaster App.
-            let excluded = if on {
-                Vec::new()
-            } else {
-                setting.excluded(tree)
-            };
-            let writes: Option<Vec<_>> = excluded
-                .into_iter()
-                .map(|other| other.switch(tree, false))
-                .chain([setting.switch(tree, !on)])
-                .collect();
-            self.write(writes.unwrap_or_default(), cx);
+            self.act(cx, |mirror| mirror.flip(setting));
         }
     }
 
     /// Takes one of the choices of a setting.
     pub(super) fn pick(&mut self, setting: Setting, index: usize, cx: &mut Context<Self>) {
-        if self.drag.is_some() || self.resetting.is_some() {
-            return;
+        if self.is_free(setting) {
+            self.act(cx, |mirror| mirror.choose(setting, index));
         }
-        let write = self
-            .tree
-            .as_ref()
-            .and_then(|tree| setting.choose(tree, index));
-        self.write(write.into_iter().collect(), cx);
     }
 
     /// Shows a pad. The device stays at its own bank, and an effect pad stays off.
@@ -299,8 +176,8 @@ impl Oxicaster {
         self.bank = bank;
         self.position = position;
         let on = self
-            .tree
-            .as_ref()
+            .mirror
+            .tree()
             .and_then(|tree| settings::first_voice(tree, Slot::new(bank, position)));
         self.voice = on.unwrap_or(Voice::Reverb);
     }
@@ -324,7 +201,9 @@ impl Oxicaster {
                 if key != "backspace" && typed.is_none() {
                     return;
                 }
-                let Some(tree) = &self.tree else { return };
+                let Some(tree) = self.mirror.tree() else {
+                    return;
+                };
                 let typing = self.typing.get_or_insert_with(|| Typing {
                     setting,
                     text: setting.text(tree).unwrap_or_default(),
@@ -384,20 +263,16 @@ impl Oxicaster {
         };
         if setting.is_typed() {
             if let Ok(number) = text.parse::<u16>() {
-                self.slide(setting, f64::from(number), cx);
+                self.act(cx, |mirror| mirror.slide(setting, f64::from(number)));
             }
         } else {
-            let write = self
-                .tree
-                .as_ref()
-                .and_then(|tree| setting.rename(tree, &text));
-            self.write(write.into_iter().collect(), cx);
+            self.act(cx, |mirror| mirror.rename(setting, &text));
         }
         cx.notify();
     }
 
     pub(super) fn ask(&mut self, what: Asked, window: &mut Window, cx: &mut Context<Self>) {
-        if self.resetting.is_none() {
+        if self.mirror.resetting().is_none() {
             self.asking = Some(what);
             window.focus(&self.dialog_focus, cx);
             cx.notify();
@@ -408,9 +283,9 @@ impl Oxicaster {
     /// that there is nothing to ask any more.
     pub(super) fn open_question(&self) -> Option<Question> {
         match self.asking? {
-            Asked::Flip(setting) => setting.question(self.tree.as_ref()?),
+            Asked::Flip(setting) => setting.question(self.mirror.tree()?),
             Asked::Reset(reset) => Some(reset.question()),
-            Asked::Clear(slot) => slot.clear_question(self.tree.as_ref()?),
+            Asked::Clear(slot) => slot.clear_question(self.mirror.tree()?),
         }
     }
 
@@ -421,7 +296,7 @@ impl Oxicaster {
         window.focus(&self.focus, cx);
         cx.notify();
         match asked {
-            Some(Asked::Flip(setting)) => self.flip_now(setting, cx),
+            Some(Asked::Flip(setting)) => self.act(cx, |mirror| mirror.flip(setting)),
             Some(Asked::Reset(reset)) => self.reset(reset, cx),
             Some(Asked::Clear(slot)) => self.clear(slot, cx),
             None => {}
@@ -429,60 +304,30 @@ impl Oxicaster {
     }
 
     fn clear(&mut self, slot: Slot, cx: &mut Context<Self>) {
-        let Some(write) = self.tree.as_ref().and_then(|tree| slot.clear(tree)) else {
+        if !self.act(cx, |mirror| mirror.clear(slot)) {
             return;
-        };
-        self.write(vec![write], cx);
-        let timeout = cx.spawn(async move |this, cx| {
-            cx.background_executor().timer(STATE).await;
+        }
+        self.waiting = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(mirror::STATE).await;
             // Fails only when the app is gone.
-            let _ = this.update(cx, |this, cx| {
-                if this.clearing.take().is_some() {
-                    this.write_failed = Some(
-                        "the Streamer X did not send its state after a pad was cleared".into(),
-                    );
-                    cx.notify();
-                }
-            });
-        });
-        self.kept = None;
-        self.clearing = Some(Clearing {
-            slot,
-            _timeout: timeout,
-        });
+            let _ = this.update(cx, |this, cx| this.act(cx, Mirror::state_is_late));
+        }));
     }
 
     fn reset(&mut self, reset: Reset, cx: &mut Context<Self>) {
-        let Some(tree) = &self.tree else { return };
-        let steps = reset.steps(tree);
-        let is_advanced = reset.is_advanced(tree);
-        let steps = cx.spawn(async move |this, cx| {
-            for step in steps {
-                let went_on = this.update(cx, |this, cx| {
-                    let writes: Option<Vec<_>> = this
-                        .tree
-                        .as_ref()
-                        .and_then(|tree| step.iter().map(|step| step.write(tree)).collect());
-                    let went_on = writes.is_some();
-                    this.write(writes.unwrap_or_default(), cx);
-                    went_on
-                });
-                if !went_on.unwrap_or(false) {
-                    break;
+        if !self.act(cx, |mirror| mirror.reset(reset)) {
+            return;
+        }
+        self.waiting = Some(cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(mirror::SETTLE).await;
+                let goes_on = this.update(cx, |this, cx| this.act(cx, Mirror::go_on));
+                // Fails only when the app is gone.
+                if !goes_on.unwrap_or(false) {
+                    return;
                 }
-                cx.background_executor().timer(SETTLE).await;
             }
-            // Fails only when the app is gone.
-            let _ = this.update(cx, |this, cx| {
-                this.resetting = None;
-                cx.notify();
-            });
-        });
-        self.resetting = Some(Resetting {
-            source: reset.source(),
-            is_advanced,
-            _steps: steps,
-        });
+        }));
     }
 
     /// Takes a press on values that a double click sets to their defaults. The
@@ -503,8 +348,10 @@ impl Oxicaster {
     }
 
     pub(super) fn grab(&mut self, what: &[(Setting, Way)], from: Point<Pixels>) {
-        let Some(tree) = &self.tree else { return };
-        if self.resetting.is_some() {
+        let Some(tree) = self.mirror.tree() else {
+            return;
+        };
+        if !what.iter().all(|(setting, _)| self.may_change(*setting)) {
             return;
         }
         let held: Option<Vec<_>> = what
@@ -514,10 +361,7 @@ impl Oxicaster {
                     return None;
                 };
                 Some(Held {
-                    settings: [Some(*setting), setting.linked(tree)]
-                        .into_iter()
-                        .flatten()
-                        .collect(),
+                    settings: self.mirror.together(*setting),
                     way: *way,
                     start: position,
                     position: None,
@@ -537,7 +381,7 @@ impl Oxicaster {
     }
 
     pub(super) fn drag_to(&mut self, to: Point<Pixels>, cx: &mut Context<Self>) {
-        let (Some(drag), Some(tree)) = (&mut self.drag, &self.tree) else {
+        let (Some(drag), Some(tree)) = (&mut self.drag, self.mirror.tree()) else {
             return;
         };
         let mut moves = Vec::new();
@@ -558,7 +402,7 @@ impl Oxicaster {
             }
         }
         for (setting, position) in moves {
-            self.slide(setting, position, cx);
+            self.act(cx, |mirror| mirror.slide(setting, position));
         }
     }
 
@@ -575,7 +419,7 @@ impl Oxicaster {
         if let Some(drag) = self.drag.take() {
             self.has_moved = drag.has_moved();
             if self.has_moved {
-                self.write(drag.before, cx);
+                self.act(cx, |mirror| mirror.send_back(drag.before));
             }
             self.follow_selection();
         }

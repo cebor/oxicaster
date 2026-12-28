@@ -112,6 +112,19 @@ impl Node {
             .find_map(|(n, value)| (n == name).then_some(value))
     }
 
+    /// The name of this node, which is at `path`, with what tells it from others of
+    /// the same name.
+    pub fn label(&self, path: &[usize]) -> String {
+        let id = ["inputId", "channelInputSource", "padIdx"]
+            .into_iter()
+            .find_map(|key| Some(format!(" {key}={}", self.property(key)?)))
+            .unwrap_or_default();
+        match path.last() {
+            Some(index) => format!("{}{id} [{index}]", self.name),
+            None => self.name.clone(),
+        }
+    }
+
     /// Applies a change below this node. False when it does not fit the tree,
     /// which is then unchanged.
     #[must_use]
@@ -155,17 +168,6 @@ pub enum Shift {
     Added(usize),
     Removed(usize),
     Moved { from: usize, to: usize },
-}
-
-impl Change {
-    pub fn shift(&self) -> Option<Shift> {
-        match *self {
-            Self::PropertySet { .. } | Self::PropertyRemoved { .. } => None,
-            Self::ChildAdded { index, .. } => Some(Shift::Added(index)),
-            Self::ChildRemoved { index } => Some(Shift::Removed(index)),
-            Self::ChildMoved { from, to } => Some(Shift::Moved { from, to }),
-        }
-    }
 }
 
 impl Shift {

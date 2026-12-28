@@ -19,19 +19,19 @@ use std::rc::Rc;
 use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
 
-use async_channel::{Receiver, Sender};
+use async_channel::Receiver;
 use gpui::{
     App, Bounds, Context, FocusHandle, KeyBinding, KeyDownEvent, Pixels, ScrollHandle, Size, Task,
     TitlebarOptions, UniformListScrollHandle, Window, WindowBackgroundAppearance, WindowBounds,
     WindowDecorations, WindowOptions, actions, prelude::*, px, size,
 };
 
-use crate::backup;
-use crate::device::{Access, Source};
-use crate::session::{Dump, Error, Event, Session};
-use crate::settings::{self, Effect, Setting, Voice, Write};
+use crate::device::Source;
+use crate::mirror::link::{Update, run_session};
+use crate::mirror::{Changed, Mirror, News, What};
+use crate::settings::{self, Effect, Setting, Voice};
 use crate::sound::{self, Feed, Frame};
-use crate::state::{Change, Message, Node, Path, Shift, Value};
+use crate::state::{Node, Path, Shift, Value};
 
 actions!(
     oxicaster,
@@ -113,37 +113,6 @@ fn open(options: Options, cx: &mut App) {
     cx.activate(true);
 }
 
-enum Status {
-    Disconnected,
-    Connecting,
-    Connected,
-    /// There is no state tree of the device as it is now, and why.
-    Failed(String),
-}
-
-impl Status {
-    fn can_connect(&self) -> bool {
-        matches!(self, Self::Disconnected | Self::Failed(_))
-    }
-}
-
-/// What the session thread tells the app.
-enum Update {
-    /// The handshake was sent: from now on the device is read.
-    Opened(Access),
-    Dump {
-        dump: Dump,
-        /// Why there is no backup of the dump.
-        backup_failed: Option<String>,
-    },
-    /// There was no usable dump, but the device is still read.
-    NoDump(Error),
-    Event(Event),
-    /// A change could not be sent, and why. None is sent after it.
-    WriteFailed(String),
-    Ended(Error),
-}
-
 /// A row in the list of the latest changes.
 struct Recent {
     /// Stays the same while the row collects changes.
@@ -161,7 +130,6 @@ struct Recent {
 /// until the last receiver is gone or the device is.
 struct Link {
     updates: Receiver<Update>,
-    changes: mpsc::Sender<Write>,
     _taking: Task<()>,
 }
 
@@ -212,15 +180,11 @@ pub struct Oxicaster {
     listening: Option<Listening>,
     /// Why there is no sound for the live displays.
     sound_failed: Option<String>,
-    status: Status,
+    mirror: Mirror,
     link: Option<Link>,
-    device: Option<String>,
-    tree: Option<Node>,
-    /// Messages that could not be read or did not fit the tree.
-    lost: usize,
-    access: Access,
-    write_failed: Option<String>,
-    backup_failed: Option<String>,
+    /// Goes on with what the mirror waits for: the next steps of a reset, or the
+    /// end of the time for the state after a pad was cleared.
+    waiting: Option<Task<()>>,
     drag: Option<controls::Drag>,
     /// Whether the last drag moved something.
     has_moved: bool,
@@ -228,11 +192,6 @@ pub struct Oxicaster {
     pointed: Option<Setting>,
     /// What was asked for, while the app asks whether to go on.
     asking: Option<controls::Asked>,
-    /// Resets effects step by step. The controls wait for it.
-    resetting: Option<controls::Resetting>,
-    clearing: Option<controls::Clearing>,
-    /// A pad the device did not clear.
-    kept: Option<settings::Slot>,
     /// The name of a pad or one of its numbers, while it is typed.
     typing: Option<controls::Typing>,
     name_focus: FocusHandle,
@@ -295,21 +254,13 @@ impl Oxicaster {
             wants_live: true,
             listening: None,
             sound_failed: None,
-            status: Status::Disconnected,
+            mirror: Mirror::default(),
             link: None,
-            device: None,
-            tree: None,
-            lost: 0,
-            access: Access::default(),
-            write_failed: None,
-            backup_failed: None,
+            waiting: None,
             drag: None,
             has_moved: false,
             pointed: None,
             asking: None,
-            resetting: None,
-            clearing: None,
-            kept: None,
             typing: None,
             name_focus,
             number_focus,
@@ -330,31 +281,24 @@ impl Oxicaster {
         }
     }
 
-    fn can_connect(&self) -> bool {
-        self.status.can_connect() || (matches!(self.status, Status::Connected) && self.is_stuck())
-    }
-
     fn connect(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.can_connect() {
+        if !self.mirror.can_connect() {
             return;
         }
         // The button goes away.
         window.focus(&self.focus, cx);
         #[cfg(feature = "remote")]
         if gpui_remote::is_headless() && matches!(self.options.source, Source::Usb) {
-            self.status = Status::Failed("Headless, oxicaster needs --simulate.".into());
+            self.mirror
+                .fail("Headless, oxicaster needs --simulate.".into());
             cx.notify();
             return;
         }
-        self.status = Status::Connecting;
-        self.access = Access::default();
-        self.write_failed = None;
-        self.backup_failed = None;
+        let (changes, to_send) = mpsc::channel();
+        self.mirror.connect(changes);
+        self.waiting = None;
         self.drag = None;
         self.asking = None;
-        self.resetting = None;
-        self.clearing = None;
-        self.kept = None;
         self.typing = None;
         self.sound_failed = None;
         cx.notify();
@@ -363,7 +307,6 @@ impl Oxicaster {
         // new one does, so that the device is never left unread.
         let previous = self.link.take().map(|link| link.updates);
         let (sender, updates) = async_channel::unbounded();
-        let (changes, to_send) = mpsc::channel();
         let source = self.options.source.clone();
         std::thread::spawn(move || {
             if let Err(e) = run_session(&source, previous, to_send, &sender) {
@@ -374,10 +317,12 @@ impl Oxicaster {
         let taking = cx.spawn(async move |this, cx| {
             while let Ok(update) = taken.recv().await {
                 let known = this.update(cx, |this, cx| {
-                    this.take(update);
+                    this.mirror.take(update);
+                    this.catch_up();
                     // Everything that came meanwhile is drawn at once.
                     while let Ok(update) = taken.try_recv() {
-                        this.take(update);
+                        this.mirror.take(update);
+                        this.catch_up();
                     }
                     this.listen(cx);
                     this.unmark_later(cx);
@@ -390,16 +335,14 @@ impl Oxicaster {
         });
         self.link = Some(Link {
             updates,
-            changes,
             _taking: taking,
         });
     }
 
     /// Listens as long as the live displays are wanted and the device is there.
     fn listen(&mut self, cx: &mut Context<Self>) {
-        let is_wanted = self.wants_live
-            && self.sound_failed.is_none()
-            && matches!(self.status, Status::Connected);
+        let is_wanted =
+            self.wants_live && self.sound_failed.is_none() && self.mirror.is_connected();
         if !is_wanted {
             self.listening = None;
         }
@@ -452,118 +395,82 @@ impl Oxicaster {
         cx.notify();
     }
 
-    fn take(&mut self, update: Update) {
-        let is_connected = matches!(self.status, Status::Connected);
-        match update {
-            Update::Opened(access) => self.access = access,
-            Update::Dump {
-                dump,
-                backup_failed,
-            } => {
-                self.device = dump.device.or(self.device.take());
-                self.backup_failed = backup_failed;
-                self.start(dump.state);
-            }
-            Update::NoDump(why) => self.status = Status::Failed(why.to_string()),
-            Update::Event(Event::Name(name)) => self.device = Some(name),
-            // Without a dump, the tree is that of an earlier session.
-            Update::Event(_) if !is_connected => {}
-            Update::Event(Event::Message(Message::State(tree))) => {
-                if let Some(clearing) = self.clearing.take() {
-                    self.kept = Some(clearing.slot).filter(|slot| slot.is_taken(&tree));
+    /// Does something with the mirror, and lets the view follow.
+    fn act<R>(&mut self, cx: &mut Context<Self>, what: impl FnOnce(&mut Mirror) -> R) -> R {
+        let result = what(&mut self.mirror);
+        self.catch_up();
+        self.unmark_later(cx);
+        cx.notify();
+        result
+    }
+
+    /// Takes over what happened in the mirror.
+    fn catch_up(&mut self) {
+        for news in self.mirror.news() {
+            match news {
+                News::Started => {
+                    self.latest.clear();
+                    self.replace_tree();
+                    let bank = self.mirror.tree().and_then(settings::device_bank);
+                    self.look_at(bank.unwrap_or(self.bank), 0);
                 }
-                self.replace_tree(tree);
-            }
-            // The state that is on its way contains it, and until then the paths
-            // of the device may differ from those of the app.
-            Update::Event(Event::Message(Message::Change { .. })) if self.clearing.is_some() => {}
-            Update::Event(Event::Unreadable(_)) => self.lost += 1,
-            Update::Event(Event::Message(Message::Change { path, change })) => {
-                self.change(path, change);
-            }
-            Update::WriteFailed(why) => self.write_failed = Some(why),
-            Update::Ended(why) => {
-                self.status = Status::Failed(why.to_string());
-                self.marked.clear();
+                News::Replaced => self.replace_tree(),
+                News::Changed(changed) => self.change(changed),
+                News::Ended => self.marked.clear(),
             }
         }
-        if self.is_stuck() || !matches!(self.status, Status::Connected) {
+        if !self.mirror.is_open() {
             self.drag = None;
             self.asking = None;
-            self.resetting = None;
-            self.clearing = None;
             self.typing = None;
         }
     }
 
-    fn start(&mut self, tree: Node) {
-        self.status = Status::Connected;
-        self.lost = 0;
-        self.latest.clear();
-        let bank = settings::device_bank(&tree);
-        self.replace_tree(tree);
-        self.look_at(bank.unwrap_or(self.bank), 0);
-    }
-
-    fn replace_tree(&mut self, tree: Node) {
+    fn replace_tree(&mut self) {
         self.marked.clear();
         // What it would bring back has the paths of the old tree.
         self.drag = None;
-        self.expanded.retain(|path| tree.at(path).is_some());
-        if tree.at(&self.selected).is_none() {
-            self.selected.clear();
+        if let Some(tree) = self.mirror.tree() {
+            self.expanded.retain(|path| tree.at(path).is_some());
+            if tree.at(&self.selected).is_none() {
+                self.selected.clear();
+            }
         }
-        self.tree = Some(tree);
         self.follow_selection();
     }
 
-    fn change(&mut self, path: Path, change: Change) {
-        let Some(tree) = &mut self.tree else { return };
-        let Some(node) = tree.at(&path) else {
-            self.lost += 1;
-            return;
-        };
-        let shift = change.shift();
-        let property = match &change {
-            Change::PropertySet { name, value } => Some((
-                name.clone(),
-                node.property(name).cloned(),
-                Some(value.clone()),
-            )),
-            Change::PropertyRemoved { name } => {
-                Some((name.clone(), node.property(name).cloned(), None))
+    fn change(&mut self, changed: Changed) {
+        let Changed {
+            path,
+            node,
+            is_meter,
+            what,
+        } = changed;
+        match what {
+            What::Moved(shift) => {
+                // What it would bring back may have moved to another place.
+                self.drag = None;
+                self.follow(&path, shift);
             }
-            _ => None,
-        };
-        let label = label(node, &path);
-        let is_meter = node.name == "METER";
-        if !tree.apply(&path, change) {
-            self.lost += 1;
-            return;
-        }
-        if let Some(shift) = shift {
-            // What it would bring back may have moved to another place.
-            self.drag = None;
-            self.follow(&path, shift);
-        }
-        if let Some((property, old, new)) = property {
-            if property == settings::SELECTED {
-                self.follow_selection();
+            What::Property { name, old, new } => {
+                if name == settings::SELECTED {
+                    self.follow_selection();
+                }
+                let show = |value: Option<Value>| value.map_or("none".into(), |v| v.to_string());
+                let at = Instant::now();
+                self.marked.insert((path.clone(), name.clone()), at);
+                self.next_recent += 1;
+                self.remember(Recent {
+                    id: self.next_recent,
+                    path,
+                    node,
+                    is_meter,
+                    property: name,
+                    old: show(old),
+                    new: show(new),
+                    at,
+                });
             }
-            let show = |value: Option<Value>| value.map_or("none".into(), |v| v.to_string());
-            let at = Instant::now();
-            self.marked.insert((path.clone(), property.clone()), at);
-            self.next_recent += 1;
-            self.remember(Recent {
-                id: self.next_recent,
-                path,
-                node: label,
-                is_meter,
-                property,
-                old: show(old),
-                new: show(new),
-                at,
-            });
         }
     }
 
@@ -666,76 +573,6 @@ fn typed(event: &KeyDownEvent) -> Option<&str> {
     is_text.then_some(text)
 }
 
-/// Runs a session on its own thread, apart from the drawing, until the device
-/// or the app is gone. `previous` ends once this session is open. `changes` are
-/// sent to the device.
-fn run_session(
-    source: &Source,
-    previous: Option<Receiver<Update>>,
-    changes: mpsc::Receiver<Write>,
-    app: &Sender<Update>,
-) -> Result<(), Error> {
-    let (mut session, writer) = Session::open_writable(source)?;
-    drop(previous);
-    // The app is gone when sending fails; the loop below notices that.
-    let send = |update| drop(app.send_blocking(update));
-    let access = match writer {
-        Ok(writer) => {
-            let access = writer.access().clone();
-            let app = app.clone();
-            std::thread::spawn(move || controls::send_changes(writer, &changes, &app));
-            access
-        }
-        Err(e) => {
-            send(Update::WriteFailed(e.to_string()));
-            Access::default()
-        }
-    };
-    let start = |dump| {
-        let backup_failed = backup::save(&dump, source).err();
-        send(Update::Dump {
-            dump,
-            backup_failed,
-        });
-    };
-    send(Update::Opened(access));
-    let mut has_dump = false;
-    match session.dump() {
-        Ok(dump) => {
-            has_dump = true;
-            start(dump);
-        }
-        Err(e @ (Error::NoAnswer | Error::Incomplete(_))) => send(Update::NoDump(e)),
-        Err(e) => return Err(e),
-    }
-    while !app.is_closed() {
-        match session.next(Duration::from_secs(1))? {
-            Some(Event::Message(Message::State(state))) if !has_dump => {
-                has_dump = true;
-                start(Dump {
-                    device: None,
-                    state,
-                });
-            }
-            Some(event) => send(Update::Event(event)),
-            None => {}
-        }
-    }
-    Ok(())
-}
-
-/// The name of a node with what tells it from others of the same name.
-fn label(node: &Node, path: &[usize]) -> String {
-    let id = ["inputId", "channelInputSource", "padIdx"]
-        .into_iter()
-        .find_map(|key| Some(format!(" {key}={}", node.property(key)?)))
-        .unwrap_or_default();
-    match path.last() {
-        Some(index) => format!("{}{id} [{index}]", node.name),
-        None => node.name.clone(),
-    }
-}
-
 /// A row of the state tree view.
 struct Row {
     path: Path,
@@ -750,7 +587,7 @@ impl Oxicaster {
     /// nodes above it.
     fn rows(&self) -> Vec<Row> {
         let mut rows = Vec::new();
-        if let Some(tree) = &self.tree {
+        if let Some(tree) = self.mirror.tree() {
             let search = self.search.to_lowercase();
             self.collect(tree, &mut Path::new(), &search, &mut rows);
         }
@@ -764,7 +601,7 @@ impl Oxicaster {
         let is_open = searching || self.expanded.contains(path);
         rows.push(Row {
             path: path.clone(),
-            label: label(node, path),
+            label: node.label(path),
             is_open,
             has_children: !node.children.is_empty(),
             is_marked: self.marked.keys().any(|(marked, _)| {

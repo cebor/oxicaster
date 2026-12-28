@@ -533,7 +533,7 @@ impl Oxicaster {
     /// The control of a setting, unless nothing may be changed now.
     pub(super) fn usable(&self, reading: &Reading) -> Option<Control> {
         let group = reading.setting.group()?;
-        reading.control.filter(|_| self.can_change(group))
+        reading.control.filter(|_| self.mirror.may(group))
     }
 
     pub(super) fn is_movable(&self, reading: &Reading) -> bool {

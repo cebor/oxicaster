@@ -332,10 +332,10 @@ impl Oxicaster {
         cx: &mut Context<Self>,
     ) -> Div {
         let slot = pad.slot;
-        let can_clear = self.can_change(Group::ClearPads)
+        let can_clear = self.mirror.may(Group::ClearPads)
             && self
-                .tree
-                .as_ref()
+                .mirror
+                .tree()
                 .is_some_and(|tree| slot.clear(tree).is_some());
         let words = if pad.is_active {
             "On now".into()
