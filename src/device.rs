@@ -140,14 +140,16 @@ struct Found {
     node: PathBuf,
     /// The kernel's name for this plug, such as `0003:19F7:0038.000D`; never used twice.
     plug: PathBuf,
+    is_known_release: bool,
 }
 
 fn find() -> Result<Found, OpenError> {
+    find_in(Path::new("/sys/class/hidraw"))
+}
+
+fn find_in(hidraw: &Path) -> Result<Found, OpenError> {
     let mut problem = OpenError::NotConnected;
-    for entry in fs::read_dir("/sys/class/hidraw")
-        .map_err(OpenError::Io)?
-        .flatten()
-    {
+    for entry in fs::read_dir(hidraw).map_err(OpenError::Io)?.flatten() {
         let Ok(plug) = fs::canonicalize(entry.path().join("device")) else {
             continue;
         };
@@ -173,6 +175,7 @@ fn find() -> Result<Found, OpenError> {
         }
         return Ok(Found {
             node: Path::new("/dev").join(entry.file_name()),
+            is_known_release: release(&plug).as_deref() == Some(KNOWN_RELEASE),
             plug,
         });
     }
@@ -203,6 +206,16 @@ pub struct Access {
     pub groups: Vec<Group>,
     /// The mix levels are approved, but not for the firmware of this device.
     pub unknown_release: bool,
+}
+
+impl Access {
+    fn new(approved: &[Group], is_known_release: bool) -> Self {
+        let is_usable = |group: &Group| is_known_release || *group != Group::MixLevels;
+        Self {
+            groups: approved.iter().copied().filter(is_usable).collect(),
+            unknown_release: !approved.iter().all(is_usable),
+        }
+    }
 }
 
 /// The way to change settings of a device while another thread reads it.
@@ -276,13 +289,9 @@ impl Device {
             Link::Socket(socket) => (Link::Socket(socket.try_clone()?), Group::ALL.as_slice()),
             Link::Recording(file) => (Link::Recording(file.try_clone()?), Group::ALL.as_slice()),
         };
-        let is_usable = |group: &Group| self.is_known_release || *group != Group::MixLevels;
         Ok(Writer {
             link,
-            access: Access {
-                groups: approved.iter().copied().filter(is_usable).collect(),
-                unknown_release: !approved.iter().all(is_usable),
-            },
+            access: Access::new(approved, self.is_known_release),
         })
     }
 
@@ -348,8 +357,7 @@ fn open_usb() -> Result<(File, bool), OpenError> {
         return Err(OpenError::Replaced);
     }
     keep_open(&file).map_err(OpenError::Io)?;
-    let is_known_release = release(&found.plug).as_deref() == Some(KNOWN_RELEASE);
-    Ok((file, is_known_release))
+    Ok((file, found.is_known_release))
 }
 
 /// The command of the process that `keep_open` starts. Not for users.
@@ -444,4 +452,196 @@ fn read_report(stream: &mut impl Read) -> io::Result<Option<Vec<u8>>> {
     report[0] = id[0];
     stream.read_exact(&mut report[1..])?;
     Ok(Some(report))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::os::unix::fs::symlink;
+    use std::sync::atomic::{AtomicU32, Ordering};
+
+    use super::*;
+    use crate::samples;
+    use crate::settings::{self, Source as Channel};
+
+    /// What the kernel shows of one HID device. `None` for a file that is missing.
+    #[derive(Clone, Copy)]
+    struct Hid {
+        ids: &'static str,
+        interface: Option<&'static str>,
+        release: Option<&'static str>,
+        descriptor: &'static [u8],
+    }
+
+    /// The control interface of Felix's Streamer X.
+    const CONTROL: Hid = Hid {
+        ids: "000019F7:00000038",
+        interface: Some("06\n"),
+        release: Some("0121\n"),
+        descriptor: &DESCRIPTOR,
+    };
+
+    /// A directory laid out like `/sys`.
+    struct Sys(PathBuf);
+
+    impl Sys {
+        fn new(hids: &[Hid]) -> Self {
+            static NEXT: AtomicU32 = AtomicU32::new(0);
+            let id = NEXT.fetch_add(1, Ordering::Relaxed);
+            let name = format!("oxicaster-sys-{}-{id}", std::process::id());
+            let sys = Self(std::env::temp_dir().join(name));
+            fs::create_dir_all(sys.hidraw()).unwrap();
+            for (i, hid) in hids.iter().enumerate() {
+                let usb = sys.0.join(format!("devices/1-{i}"));
+                let interface = usb.join(format!("1-{i}:1.6"));
+                let plug = interface.join(format!("0003:19F7:0038.000{i}"));
+                let class = sys.hidraw().join(format!("hidraw{i}"));
+                fs::create_dir_all(&plug).unwrap();
+                fs::create_dir_all(&class).unwrap();
+                symlink(&plug, class.join("device")).unwrap();
+                let uevent = format!("DRIVER=hid-generic\nHID_ID=0003:{}\n", hid.ids);
+                fs::write(plug.join("uevent"), uevent).unwrap();
+                fs::write(plug.join("report_descriptor"), hid.descriptor).unwrap();
+                if let Some(number) = hid.interface {
+                    fs::write(interface.join("bInterfaceNumber"), number).unwrap();
+                }
+                if let Some(release) = hid.release {
+                    fs::write(usb.join("bcdDevice"), release).unwrap();
+                }
+            }
+            sys
+        }
+
+        fn hidraw(&self) -> PathBuf {
+            self.0.join("class/hidraw")
+        }
+
+        fn find(&self) -> Result<Found, OpenError> {
+            find_in(&self.hidraw())
+        }
+    }
+
+    impl Drop for Sys {
+        fn drop(&mut self) {
+            // Only a directory is left behind if this fails.
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn finds_the_control_interface_of_the_known_release() {
+        // Another interface of the same device, and another device before it.
+        let other = Hid {
+            ids: "0000046D:0000C52B",
+            ..CONTROL
+        };
+        let sound = Hid {
+            interface: Some("05\n"),
+            ..CONTROL
+        };
+        let found = Sys::new(&[other, sound, CONTROL]).find().unwrap();
+        assert_eq!(found.node, Path::new("/dev/hidraw2"));
+        assert!(found.plug.ends_with("0003:19F7:0038.0002"));
+        assert!(found.is_known_release);
+    }
+
+    #[test]
+    fn another_or_a_missing_release_is_not_the_known_one() {
+        for release in [Some("0122\n"), None] {
+            let found = Sys::new(&[Hid { release, ..CONTROL }]).find().unwrap();
+            assert!(!found.is_known_release, "{release:?}");
+        }
+    }
+
+    #[test]
+    fn everything_else_stays_closed() {
+        assert!(matches!(Sys::new(&[]).find(), Err(OpenError::NotConnected)));
+        let multitrack = Hid {
+            ids: "000019F7:00000055",
+            ..CONTROL
+        };
+        assert!(matches!(
+            Sys::new(&[multitrack]).find(),
+            Err(OpenError::Multitrack)
+        ));
+        let changed = Hid {
+            descriptor: &DESCRIPTOR[..45],
+            ..CONTROL
+        };
+        assert!(matches!(
+            Sys::new(&[changed]).find(),
+            Err(OpenError::UnknownInterface)
+        ));
+        for hid in [
+            Hid {
+                interface: Some("05\n"),
+                ..CONTROL
+            },
+            Hid {
+                interface: None,
+                ..CONTROL
+            },
+            // Another device of RØDE, and one of somebody else.
+            Hid {
+                ids: "000019F7:00000030",
+                ..CONTROL
+            },
+            Hid {
+                ids: "0000046D:00000038",
+                ..CONTROL
+            },
+        ] {
+            assert!(matches!(
+                Sys::new(&[hid]).find(),
+                Err(OpenError::NotConnected)
+            ));
+        }
+    }
+
+    #[test]
+    fn an_unknown_release_locks_the_mix_levels_only() {
+        let known = Access::new(APPROVED, true);
+        assert_eq!(known.groups, APPROVED);
+        assert!(!known.unknown_release);
+
+        let unknown = Access::new(APPROVED, false);
+        let others: Vec<_> = APPROVED
+            .iter()
+            .copied()
+            .filter(|group| *group != Group::MixLevels)
+            .collect();
+        assert_eq!(unknown.groups, others);
+        assert!(unknown.unknown_release);
+
+        // Nothing is lost with it.
+        let access = Access::new(&[Group::Gain], false);
+        assert_eq!(access.groups, [Group::Gain]);
+        assert!(!access.unknown_release);
+    }
+
+    #[test]
+    fn only_approved_settings_reach_the_device() {
+        let tree = samples::streamer_x();
+        let channels = settings::read(&tree);
+        let microphone = channels
+            .iter()
+            .find(|channel| channel.source == Channel::Microphone)
+            .and_then(|channel| channel.microphone.as_ref())
+            .unwrap();
+        let gain = microphone.gain.setting.slide(&tree, 55.0).unwrap();
+        let (ours, mut device) = UnixStream::pair().unwrap();
+        device.set_nonblocking(true).unwrap();
+        let mut writer = Writer {
+            link: Link::Socket(ours),
+            access: Access::new(&[Group::Effects], true),
+        };
+        let mut received = [0; 512];
+        assert!(writer.change(&gain).is_err());
+        let nothing = device.read(&mut received).unwrap_err();
+        assert_eq!(nothing.kind(), io::ErrorKind::WouldBlock);
+
+        writer.access = Access::new(&[Group::Gain], true);
+        writer.change(&gain).unwrap();
+        let length = device.read(&mut received).unwrap();
+        assert_eq!(&received[..length], gain.report());
+    }
 }
