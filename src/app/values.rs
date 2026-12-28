@@ -15,8 +15,13 @@ use super::{Oxicaster, theme};
 use crate::curves;
 use crate::settings::{Reading, Setting};
 
-/// What a hand moves at a point.
-pub type Moves = Vec<(Setting, Way)>;
+/// What a hand takes at a point of a picture.
+pub struct Hand<'a> {
+    /// In the order of the ways of the point.
+    pub values: Vec<&'a Reading>,
+    pub label: Option<&'static str>,
+    pub cursor: CursorStyle,
+}
 
 /// What an effect does to the sound right now, and whether it does anything.
 pub struct Doing {
@@ -153,10 +158,6 @@ pub fn large(
         })
 }
 
-pub fn handles(picture: Option<Picture>) -> Vec<(f32, f32)> {
-    picture.map_or(Vec::new(), |picture| picture.handles())
-}
-
 pub fn numbers(numbers: impl IntoIterator<Item = Stateful<Div>>) -> Div {
     div()
         .flex()
@@ -179,19 +180,53 @@ impl Oxicaster {
         Some(value.setting.amount(min + drawn * (max - min)))
     }
 
-    /// A point in a large picture that moves these values. It is named after the
-    /// first. The keyboard has them elsewhere. `hand` is the cursor and what a hand
-    /// moves there; while that cannot be moved, the point only shows where they
-    /// stand.
-    pub(super) fn handle(
+    /// The points of a large picture, for the hands that take them in the same
+    /// order. `area` is its place in `pictures`.
+    pub(super) fn points<'a>(
         &self,
-        values: &[&Reading],
-        (x, y): (f32, f32),
-        label: Option<&'static str>,
+        picture: Option<Picture>,
+        area: usize,
+        hands: impl IntoIterator<Item = Hand<'a>>,
         color: Rgba,
-        (cursor, moves): (CursorStyle, impl Fn(&Self) -> Moves + 'static),
+        cx: &mut Context<Self>,
+    ) -> Vec<Stateful<Div>> {
+        let Some(picture) = picture else {
+            return Vec::new();
+        };
+        picture
+            .handles(self.pictures[area].get())
+            .into_iter()
+            .zip(hands)
+            .enumerate()
+            .map(|(i, (handle, hand))| {
+                let settings: Vec<_> = hand.values.iter().map(|value| value.setting).collect();
+                let moves = move |this: &Self| {
+                    // Before the first drawing, the size was not known.
+                    let mut handles = picture.handles(this.pictures[area].get());
+                    let ways = handles.swap_remove(i).ways;
+                    settings.iter().copied().zip(ways).collect()
+                };
+                self.handle(hand, handle.at, color, moves, cx)
+            })
+            .collect()
+    }
+
+    /// A point that moves its values as `moves` tells. It is named after the first.
+    /// The keyboard has them elsewhere. While one cannot be moved, the point only
+    /// shows where they stand.
+    fn handle(
+        &self,
+        hand: Hand,
+        (x, y): (f32, f32),
+        color: Rgba,
+        moves: impl Fn(&Self) -> Vec<(Setting, Way)> + 'static,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
+        let Hand {
+            values,
+            label,
+            cursor,
+        } = hand;
         let is_usable = values.iter().all(|value| self.is_movable(value));
         let is_lit = values
             .iter()
@@ -450,4 +485,61 @@ fn scale(picture: &Picture) -> impl Iterator<Item = Div> + use<> {
             mark(right).right_0().bottom_0(),
         ],
     })
+}
+
+#[cfg(test)]
+pub mod tests {
+    use gpui::{Point, point, size};
+
+    use super::*;
+
+    /// How far a hand goes, as a part of the picture: to the right and up.
+    const BY: f32 = 0.05;
+
+    /// How far a point goes when a hand takes it that far. `picture` makes the
+    /// picture from what the values stand for.
+    pub fn movement(
+        picture: impl Fn(&dyn Fn(&Reading) -> Option<f64>) -> Option<Picture>,
+        handle: usize,
+        values: &[&Reading],
+    ) -> ((f32, f32), Vec<Way>) {
+        let area = size(px(600.0), px(300.0));
+        let by: Point<Pixels> = point(area.width * BY, area.height * -BY);
+        let amount = |value: &Reading| Some(value.setting.amount(value.position?));
+        let mut before = picture(&amount).unwrap().handles(area);
+        let before = before.swap_remove(handle);
+        assert_eq!(before.ways.len(), values.len());
+        let moved: Vec<_> = values
+            .iter()
+            .zip(&before.ways)
+            .map(|(value, way)| {
+                let (min, max) = value.setting.range();
+                let to = way.moved(value.setting, value.position.unwrap(), by);
+                (value.setting, to.clamp(min, max))
+            })
+            .collect();
+        let after = picture(&|value| {
+            let moved = moved.iter().find(|(setting, _)| *setting == value.setting);
+            moved.map_or(amount(value), |(setting, to)| Some(setting.amount(*to)))
+        });
+        let after = after.unwrap().handles(area).swap_remove(handle);
+        let movement = (after.at.0 - before.at.0, after.at.1 - before.at.1);
+        (movement, before.ways)
+    }
+
+    /// Checks that a point stays under the hand, in the directions it can go.
+    pub fn follows(
+        picture: impl Fn(&dyn Fn(&Reading) -> Option<f64>) -> Option<Picture>,
+        handle: usize,
+        values: &[&Reading],
+    ) {
+        let ((right, up), ways) = movement(picture, handle, values);
+        let goes = |is_there| if is_there { BY } else { 0.0 };
+        let is_aside = |way: &Way| matches!(way, Way::Right(_) | Way::Pitch(_));
+        let to_the_right = goes(ways.iter().any(is_aside));
+        let to_the_top = goes(!ways.iter().all(is_aside));
+        let title = &values[0].title;
+        assert!((right - to_the_right).abs() < 0.01, "{title}: {right}");
+        assert!((up - to_the_top).abs() < 0.01, "{title}: {up}");
+    }
 }

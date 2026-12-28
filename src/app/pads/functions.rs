@@ -10,18 +10,16 @@ use gpui::{
     Stateful, Window, div, prelude::*, px, relative, text,
 };
 
-use super::super::controls::Way;
 use super::super::graph::{self, Picture};
 use super::super::mixer::Sizes;
 use super::super::parts::{SMALL, TITLE, any, icon, said, toggled};
-use super::super::values::{Notes, handles, large, numbers};
+use super::super::values::{Hand, Notes, large, numbers};
 use super::super::{Oxicaster, theme};
 use super::{locked, note, radio_group, stand_in};
 use crate::settings::{
     Control, Function, Message, MixerReading, PadReading, Reading, Send, Slot, Trigger, Voice,
     VoiceReading,
 };
-use crate::sound;
 
 const ESTIMATE: &str = "Estimate: the device does not tell the exact curve.";
 
@@ -120,6 +118,62 @@ fn mixer_picture(function: &Function, amount: impl Fn(&Reading) -> Option<f64>) 
         MixerReading::Ducking { depth } => Picture::Ducking(amount(depth)?),
         MixerReading::Censor { trim, .. } => Picture::Censor(amount(trim)?),
     })
+}
+
+/// What reverb and echo let through.
+fn cuts_picture(
+    low: &Reading,
+    high: &Reading,
+    amount: impl Fn(&Reading) -> Option<f64>,
+) -> Option<Picture> {
+    Some(Picture::Cuts {
+        low: amount(low)?,
+        high: amount(high)?,
+    })
+}
+
+const UP: CursorStyle = CursorStyle::ResizeUpDown;
+const ASIDE: CursorStyle = CursorStyle::ResizeLeftRight;
+
+/// A point without a label, for these values.
+fn hand<const N: usize>(cursor: CursorStyle, values: [&Reading; N]) -> Hand<'_> {
+    Hand {
+        values: values.into(),
+        label: None,
+        cursor,
+    }
+}
+
+/// What the points of `voice_picture` move.
+fn voice_hands(reading: &VoiceReading) -> Option<Vec<Hand<'_>>> {
+    let value = |name| reading.value(name);
+    Some(match reading.voice {
+        Voice::Reverb => vec![hand(UP, [value("reverbMix")?])],
+        Voice::Echo => vec![
+            hand(
+                CursorStyle::ClosedHand,
+                [value("echoDelay")?, value("echoMix")?],
+            ),
+            hand(UP, [value("echoDecay")?]),
+        ],
+        Voice::PitchShift => vec![hand(ASIDE, [value("pitchShiftSemitones")?])],
+        Voice::Megaphone | Voice::Robot | Voice::Disguise => Vec::new(),
+    })
+}
+
+/// What the points of `cuts_picture` move.
+fn cuts_hands<'a>(low: &'a Reading, high: &'a Reading) -> [Hand<'a>; 2] {
+    [low, high].map(|value| hand(ASIDE, [value]))
+}
+
+/// What the points of `mixer_picture` move.
+fn mixer_hands(does: &MixerReading) -> Vec<Hand<'_>> {
+    match does {
+        MixerReading::Fade { out, into, .. } => vec![hand(ASIDE, [out]), hand(ASIDE, [into])],
+        MixerReading::Censor { trim: value, .. } | MixerReading::Ducking { depth: value } => {
+            vec![hand(UP, [value])]
+        }
+    }
 }
 
 /// The name of a voice effect where there is little room.
@@ -296,13 +350,7 @@ impl Oxicaster {
     ) -> Option<Div> {
         let level = reading.value("reverbMix")?;
         let picture = voice_picture(reading, |value| self.drawn(value, window));
-        let up = CursorStyle::ResizeUpDown;
-        let setting = level.setting;
-        let moves =
-            move |this: &Self| vec![(setting, Way::Up(this.pictures[0].get().height * 0.9))];
-        let points = handles(picture)
-            .first()
-            .map(|at| self.handle(&[level], *at, None, color, (up, moves), cx));
+        let points = self.points(picture, 0, voice_hands(reading)?, color, cx);
         let numbers = numbers([self.number(level, None, false, window, cx)]);
         Some(self.pictured(picture, color, &self.pictures[0], points, numbers, window))
     }
@@ -314,41 +362,11 @@ impl Oxicaster {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> Option<Div> {
-        let values = ["echoMix", "echoDelay", "echoDecay"].map(|name| reading.value(name));
-        let [Some(level), Some(delay), Some(decay)] = values else {
-            return None;
-        };
+        let level = reading.value("echoMix")?;
+        let delay = reading.value("echoDelay")?;
+        let decay = reading.value("echoDecay")?;
         let picture = voice_picture(reading, |value| self.drawn(value, window));
-        let mut points = Vec::new();
-        if let [first, second] = handles(picture)[..] {
-            let settings = (delay.setting, level.setting, decay.setting);
-            points.push(self.handle(
-                &[delay, level],
-                first,
-                None,
-                color,
-                (CursorStyle::ClosedHand, move |this| {
-                    let area = this.pictures[0].get();
-                    vec![
-                        (settings.0, Way::Right(area.width * 0.24)),
-                        (settings.1, Way::Up(area.height * 0.9)),
-                    ]
-                }),
-                cx,
-            ));
-            // It is as high as the first at most. A quiet one would jump.
-            let reach = 0.81 * level.position.unwrap_or(1.0).max(0.25) as f32;
-            points.push(self.handle(
-                &[decay],
-                second,
-                None,
-                color,
-                (CursorStyle::ResizeUpDown, move |this| {
-                    vec![(settings.2, Way::Up(this.pictures[0].get().height * reach))]
-                }),
-                cx,
-            ));
-        }
+        let points = self.points(picture, 0, voice_hands(reading)?, color, cx);
         let numbers =
             numbers([level, delay, decay].map(|value| self.number(value, None, false, window, cx)));
         Some(self.pictured(picture, color, &self.pictures[0], points, numbers, window))
@@ -363,24 +381,8 @@ impl Oxicaster {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> Div {
-        let drawn = |value| self.drawn(value, window);
-        let picture = drawn(low)
-            .zip(drawn(high))
-            .map(|(low, high)| Picture::Cuts { low, high });
-        let ends = [(low, graph::LOW_CUT), (high, graph::HIGH_CUT)];
-        let points: Vec<_> = handles(picture)
-            .into_iter()
-            .zip(ends)
-            .map(|(at, (value, (from, to)))| {
-                let setting = value.setting;
-                let way = sound::place(to) - sound::place(from);
-                let moves = move |this: &Self| {
-                    vec![(setting, Way::Right(this.pictures[1].get().width * way))]
-                };
-                let hand = (CursorStyle::ResizeLeftRight, moves);
-                self.handle(&[value], at, None, color, hand, cx)
-            })
-            .collect();
+        let picture = cuts_picture(low, high, |value| self.drawn(value, window));
+        let points = self.points(picture, 1, cuts_hands(low, high), color, cx);
         let numbers = numbers([low, high].map(|value| self.number(value, None, false, window, cx)));
         self.pictured(picture, color, &self.pictures[1], points, numbers, window)
     }
@@ -393,38 +395,27 @@ impl Oxicaster {
         cx: &mut Context<Self>,
     ) -> Option<Div> {
         let value = reading.value("pitchShiftSemitones")?;
-        let setting = value.setting;
         let picture = voice_picture(reading, |value| self.drawn(value, window));
-        let points: Vec<_> = handles(picture)
-            .into_iter()
-            .flat_map(|(x, y)| {
-                let width = px(80.0);
-                let words = div()
-                    .id("semitones")
-                    .absolute()
-                    .left(relative(x))
-                    .bottom(relative(y + graph::TICK))
-                    .w(width)
-                    .ml(-width / 2.0)
-                    .mb(px(4.0))
-                    .text_center()
-                    .text_size(TITLE)
-                    .line_height(relative(1.2))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child(text!(self.words(value)));
-                let moves = move |this: &Self| {
-                    vec![(
-                        setting,
-                        Way::Right(this.pictures[0].get().width * graph::PITCH),
-                    )]
-                };
-                let cursor = CursorStyle::ResizeLeftRight;
-                [
-                    words,
-                    self.handle(&[value], (x, y), None, color, (cursor, moves), cx),
-                ]
-            })
-            .collect();
+        let mut points = self.points(picture, 0, voice_hands(reading)?, color, cx);
+        if let Some(picture) = picture {
+            let (x, y) = picture.handles(self.pictures[0].get())[0].at;
+            let width = px(80.0);
+            let words = div()
+                .id("semitones")
+                .absolute()
+                .left(relative(x))
+                .bottom(relative(y + graph::TICK))
+                .w(width)
+                .ml(-width / 2.0)
+                .mb(px(4.0))
+                .text_center()
+                .text_size(TITLE)
+                .line_height(relative(1.2))
+                .font_weight(FontWeight::SEMIBOLD)
+                .child(text!(self.words(value)));
+            // Behind the point.
+            points.insert(0, words);
+        }
         let numbers = numbers([self.number(value, None, false, window, cx)]);
         Some(self.pictured(picture, color, &self.pictures[0], points, numbers, window))
     }
@@ -508,41 +499,24 @@ impl Oxicaster {
             return Some(body);
         };
         let picture = mixer_picture(&pad.function, |value| self.drawn(value, window));
-        let (values, exclude, words) = match does {
-            MixerReading::Censor { trim, .. } => {
-                (vec![trim], None, "Trim is how loud the tone is.")
-            }
-            MixerReading::Fade { out, into, exclude } => (vec![out, into], Some(exclude), ESTIMATE),
-            MixerReading::Ducking { depth } => (vec![depth], None, ESTIMATE),
-        };
-        let is_fade = matches!(does, MixerReading::Fade { .. });
-        let points: Vec<_> = handles(picture)
-            .into_iter()
-            .zip(&values)
-            .map(|(at, value)| {
-                let setting = value.setting;
-                let moves = move |this: &Self| {
-                    let area = this.pictures[0].get();
-                    vec![(
-                        setting,
-                        if is_fade {
-                            Way::Right(area.width * graph::FADE)
-                        } else {
-                            Way::Up(area.height * graph::LEVEL)
-                        },
-                    )]
-                };
-                let cursor = if is_fade {
-                    CursorStyle::ResizeLeftRight
-                } else {
-                    CursorStyle::ResizeUpDown
-                };
-                self.handle(&[value], at, None, color, (cursor, moves), cx)
-            })
+        let hands = mixer_hands(does);
+        let values: Vec<_> = hands
+            .iter()
+            .flat_map(|hand| &hand.values)
+            .copied()
             .collect();
+        let points = self.points(picture, 0, hands, color, cx);
+        let exclude = match does {
+            MixerReading::Fade { exclude, .. } => Some(exclude),
+            _ => None,
+        };
+        let words = match does {
+            MixerReading::Censor { .. } => "Trim is how loud the tone is.",
+            _ => ESTIMATE,
+        };
         let numbers = numbers(
             values
-                .iter()
+                .into_iter()
                 .map(|value| self.number(value, None, false, window, cx)),
         )
         .children(exclude.map(|exclude| self.switch(exclude, color, cx)));
@@ -790,6 +764,7 @@ fn example(mode: usize, color: Rgba) -> Option<AnyElement> {
 
 #[cfg(test)]
 mod tests {
+    use super::super::super::values::tests::follows;
     use super::*;
     use crate::samples::{EFFECT, MIDI, MIXER, set, with_pad};
     use crate::settings::read_pads;
@@ -909,5 +884,44 @@ mod tests {
             assert_eq!((out, into, is_latching), (0.5, 1.5, latches));
         }
         assert!(picture(3, 0).is_none());
+    }
+
+    #[test]
+    fn the_points_stay_under_the_hand() {
+        let Function::Effect { voices, .. } = read(&with_pad(EFFECT)).function else {
+            panic!("not an effect pad");
+        };
+        for reading in &voices {
+            let hands = voice_hands(reading).unwrap();
+            for (i, hand) in hands.iter().enumerate() {
+                follows(|amount| voice_picture(reading, amount), i, &hand.values);
+            }
+        }
+        for (voice, low, high) in [
+            (Voice::Reverb, "reverbLowCut", "reverbHighCut"),
+            (Voice::Echo, "echoLowCut", "echoHighCut"),
+        ] {
+            let reading = voices.iter().find(|reading| reading.voice == voice);
+            let value = |name| reading.unwrap().value(name).unwrap();
+            let (low, high) = (value(low), value(high));
+            for (i, hand) in cuts_hands(low, high).iter().enumerate() {
+                follows(|amount| cuts_picture(low, high, amount), i, &hand.values);
+            }
+        }
+        for mode in [0, 2, 4] {
+            let mut tree = with_pad(MIXER);
+            set(&mut tree, &[217, 8], "padMixerMode", Value::Int(mode));
+            set(&mut tree, &[1], "duckerDepth", Value::Double(-6.0));
+            let function = read(&tree).function;
+            let Function::Mixer {
+                does: Some(does), ..
+            } = &function
+            else {
+                panic!("not a mixer pad");
+            };
+            for (i, hand) in mixer_hands(does).iter().enumerate() {
+                follows(|amount| mixer_picture(&function, amount), i, &hand.values);
+            }
+        }
     }
 }

@@ -8,39 +8,40 @@ use gpui::{
     canvas, fill, linear_color_stop, linear_gradient, point, prelude::*, px, quad, relative, size,
 };
 
+use super::controls::Way;
 use super::{Listening, theme};
 use crate::curves;
 use crate::sound::{self, BANDS, HISTORY, SILENCE};
 
 /// The levels the pictures of gate and compressor show, in dB.
-pub const FLOOR: f64 = -72.0;
+const FLOOR: f64 = -72.0;
 
 /// How far the gate closes below its threshold with 100 % hysteresis, in dB. The
 /// device tells no dB. In RØDE's help for the RØDECaster Pro II (help.rode.com,
 /// article 17366175928207) the line is 4.4 dB lower at 20 %; between the two, it
 /// is assumed to be linear.
-pub const HYSTERESIS: f64 = 22.0;
+const HYSTERESIS: f64 = 22.0;
 
 /// The highest level behind a compressor in the picture of how much it takes.
-pub const LOUDEST: f64 = 9.0;
+const LOUDEST: f64 = 9.0;
 
 /// The heights of a pause in dB, from the lowest level to 0 dB.
 const PAUSE: (f32, f32) = (0.2, 0.78);
 const LOWEST: f64 = -100.0;
 /// The part of the picture a pause travels.
-pub const PAUSES: f32 = PAUSE.1 - PAUSE.0;
+const PAUSES: f32 = PAUSE.1 - PAUSE.0;
 
 /// The levels in the picture of the times.
 const OPEN: f32 = 0.64;
 const SHUT: f32 = 0.18;
 /// The parts of the picture attack, hold and release of a gate travel, and attack
 /// and release of a compressor.
-pub const GATE_TIMES: [f32; 3] = [0.22, 0.20, 0.26];
-pub const TIMES: [f32; 2] = [0.32, 0.28];
+const GATE_TIMES: [f32; 3] = [0.22, 0.20, 0.26];
+const TIMES: [f32; 2] = [0.32, 0.28];
 
 /// The height of 100 % harmonics, and how far from the edge they are reached.
-pub const HARMONICS: f32 = 0.85;
-pub const RAMP: f32 = 0.3;
+const HARMONICS: f32 = 0.85;
+const RAMP: f32 = 0.3;
 
 const POINTS: usize = 96;
 
@@ -147,8 +148,8 @@ pub enum Picture {
 }
 
 /// The ranges of the cuts in Hz, with 0 and 1 at their ends.
-pub const LOW_CUT: (f32, f32) = (20.0, 500.0);
-pub const HIGH_CUT: (f32, f32) = (1000.0, 20_000.0);
+const LOW_CUT: (f32, f32) = (20.0, 500.0);
+const HIGH_CUT: (f32, f32) = (1000.0, 20_000.0);
 
 /// How many lights the megaphone has.
 pub const LIGHTS: usize = 10;
@@ -158,6 +159,10 @@ const VOICE: f32 = 0.9;
 /// Where the voice begins, and how wide it and its repeats are.
 const VOICE_AT: f32 = 0.03;
 const BAR: f32 = 0.035;
+/// How much further apart the repeats of an echo are with the longest delay, and
+/// what is left of one in the next with the longest decay.
+const APART: f32 = 0.24;
+const FADING: f32 = 0.9;
 
 /// How long the rooms sound, the smallest first.
 const ROOMS: [f32; 5] = [0.3, 0.42, 0.55, 0.7, 0.9];
@@ -168,14 +173,14 @@ const LOUD: f32 = 0.72;
 const QUIET: f32 = 0.08;
 /// Where the two fades begin, how long the longest is, and its seconds.
 const FADES: [f32; 2] = [0.08, 0.58];
-pub const FADE: f32 = 0.34;
+const FADE: f32 = 0.34;
 const LONGEST: f64 = 3.0;
 
 /// The semitones a pitch goes up and down, and the place of its scale.
 const OCTAVE: f64 = 12.0;
 const PITCHES: (f32, f32) = (0.04, 0.96);
 /// The part of the picture all semitones take, and how far the longest ticks go.
-pub const PITCH: f32 = PITCHES.1 - PITCHES.0;
+const PITCH: f32 = PITCHES.1 - PITCHES.0;
 pub const TICK: f32 = 0.14;
 const PITCH_AT: f32 = 0.45;
 
@@ -192,7 +197,7 @@ const SIDE: f32 = 0.1;
 const SPEAKING: (f32, f32) = (0.3, 0.72);
 
 /// The part of the picture a level travels, from its lowest to 0 dB.
-pub const LEVEL: f32 = LEVELS.1 - LEVELS.0;
+const LEVEL: f32 = LEVELS.1 - LEVELS.0;
 
 fn cut_place(range: (f32, f32), at: f64) -> f32 {
     let (from, to) = (sound::place(range.0), sound::place(range.1));
@@ -241,11 +246,25 @@ fn level_height(level: f64, lowest: f64) -> f32 {
     LEVELS.0 + LEVEL * share(level, lowest, 0.0)
 }
 
+/// Where the two fades end.
+fn fades(out: f64, into: f64) -> [(f32, f32); 2] {
+    let end = |from, seconds| from + FADE * share(seconds, 0.0, LONGEST);
+    [(end(FADES[0], out), QUIET), (end(FADES[1], into), LOUD)]
+}
+
 /// The left edge and the height of a repeat of an echo, counted from 1.
 fn repeat(level: f64, delay: f64, decay: f64, n: u8) -> (f32, f32) {
-    let apart = 0.06 + 0.24 * delay as f32;
-    let height = VOICE * level as f32 * (0.9 * decay as f32).powi(i32::from(n) - 1);
+    let apart = 0.06 + APART * delay as f32;
+    let height = VOICE * level as f32 * (FADING * decay as f32).powi(i32::from(n) - 1);
     (VOICE_AT + f32::from(n) * apart, height)
+}
+
+/// A point in a picture, and how a hand moves the values that are set there.
+pub struct Handle {
+    /// As parts of the area, up is 1.
+    pub at: (f32, f32),
+    /// One for each value of the point, in the order `Picture::handles` tells.
+    pub ways: Vec<Way>,
 }
 
 impl Picture {
@@ -267,88 +286,169 @@ impl Picture {
         }
     }
 
-    /// Where the values that are set in the picture stand, as parts of the area, up
-    /// is 1.
-    pub fn handles(&self) -> Vec<(f32, f32)> {
-        let mut points = self.places();
-        for (_, y) in &mut points {
-            *y = y.clamp(0.0, 1.0);
-        }
-        points
-    }
-
-    fn places(&self) -> Vec<(f32, f32)> {
+    /// The points in the picture when its area has this size. Each value moves so
+    /// that its point stays under the hand.
+    pub fn handles(&self, area: Size<Pixels>) -> Vec<Handle> {
+        let Size { width, height } = area;
+        let handle = |(x, y): (f32, f32), ways| Handle {
+            at: (x, y.clamp(0.0, 1.0)),
+            ways,
+        };
         match *self {
             // The frequency of a filter is where it takes 3 dB.
-            Self::HighPass { frequency, .. } => vec![(
-                sound::place(frequency as f32),
-                share(-3.0, PASSED.0, PASSED.1),
+            Self::HighPass { frequency, .. } => vec![handle(
+                (
+                    sound::place(frequency as f32),
+                    share(-3.0, PASSED.0, PASSED.1),
+                ),
+                vec![Way::Pitch(width)],
             )],
-            Self::Equalizer { low, mid, high } => [low, mid, high].map(band_point).into(),
+            // Frequency and gain of each band.
+            Self::Equalizer { low, mid, high } => [low, mid, high]
+                .map(|band| {
+                    let gain = Way::Level(height / (2.0 * GAINS) as f32);
+                    handle(band_point(band), vec![Way::Pitch(width), gain])
+                })
+                .into(),
+            // Frequency and threshold.
             Self::DeEsser {
                 frequency,
                 threshold,
-            } => vec![(
-                sound::place(frequency as f32),
-                level_share(threshold as f32),
+            } => vec![handle(
+                (
+                    sound::place(frequency as f32),
+                    level_share(threshold as f32),
+                ),
+                vec![Way::Pitch(width), Way::Level(height / -SILENCE)],
             )],
+            // Threshold, then hysteresis.
             Self::NoiseGate {
                 threshold,
                 hysteresis,
                 ..
             } => vec![
-                (0.88, share(threshold, FLOOR, 0.0)),
-                (0.5, share(threshold - hysteresis * HYSTERESIS, FLOOR, 0.0)),
+                handle(
+                    (0.88, share(threshold, FLOOR, 0.0)),
+                    vec![Way::Level(height / -FLOOR as f32)],
+                ),
+                handle(
+                    (0.5, share(threshold - hysteresis * HYSTERESIS, FLOOR, 0.0)),
+                    vec![Way::Up(height * (HYSTERESIS / FLOOR) as f32)],
+                ),
             ],
-            Self::Compressor { threshold, .. } => vec![(0.88, share(threshold, FLOOR, 0.0))],
-            // The gain where nothing is taken away, the ratio where most is.
+            Self::Compressor { threshold, .. } => vec![handle(
+                (0.88, share(threshold, FLOOR, 0.0)),
+                vec![Way::Level(height / -FLOOR as f32)],
+            )],
+            // The gain where nothing is taken away, the ratio where most is. The
+            // whole range of a ratio is only a few dB in the picture, too little
+            // for a hand: the point moves slower than that.
             Self::Even {
                 threshold,
                 ratio,
                 gain,
-            } => [f64::midpoint(FLOOR, threshold), FLOOR * 0.05]
-                .map(|level| {
-                    let behind = curves::compress(threshold, ratio, gain, level);
-                    (share(level, FLOOR, 0.0), share(behind, FLOOR, LOUDEST))
-                })
-                .into(),
-            Self::Pause(range) => vec![(0.79, pause_height(range))],
+            } => [
+                (
+                    f64::midpoint(FLOOR, threshold),
+                    Way::Level(height / (LOUDEST - FLOOR) as f32),
+                ),
+                (FLOOR * 0.05, Way::Up(height * -0.6)),
+            ]
+            .map(|(level, way)| {
+                let behind = curves::compress(threshold, ratio, gain, level);
+                let at = (share(level, FLOOR, 0.0), share(behind, FLOOR, LOUDEST));
+                handle(at, vec![way])
+            })
+            .into(),
+            Self::Pause(range) => vec![handle(
+                (0.79, pause_height(range)),
+                vec![Way::Level(height * PAUSES / -LOWEST as f32)],
+            )],
+            // Attack, hold if there is one, release.
             Self::Times {
                 attack,
                 hold,
                 release,
             } => {
                 let [first, second, last] = times(attack, hold, release);
+                let handles = |ends: &[(f32, f32)], travels: &[f32]| {
+                    ends.iter()
+                        .zip(travels)
+                        .map(|(at, travel)| handle(*at, vec![Way::Right(width * *travel)]))
+                        .collect()
+                };
                 if hold.is_some() {
-                    vec![first, second, last]
+                    handles(&[first, second, last], &GATE_TIMES)
                 } else {
-                    vec![first, last]
+                    handles(&[first, last], &TIMES)
                 }
             }
-            Self::Exciter { low, high } => vec![harmonics(low, 0.0), harmonics(high, 1.0)],
-            Self::Panning(side) => vec![(0.5 + side as f32 / 2.0, 0.5)],
+            // Where each side begins, and how much of it there is. The point stands
+            // on the ramp, which gets shorter on its way.
+            Self::Exciter { low, high } => [(low, 0.0), (high, 1.0)]
+                .map(|(side, end)| {
+                    let edge = Way::Pitch(width * (1.0 - RAMP));
+                    handle(
+                        harmonics(side, end),
+                        vec![edge, Way::Up(height * HARMONICS)],
+                    )
+                })
+                .into(),
+            Self::Panning(side) => {
+                vec![handle(
+                    (0.5 + side as f32 / 2.0, 0.5),
+                    vec![Way::Right(width)],
+                )]
+            }
+            // Delay and level, then decay.
             Self::Echo {
                 level,
                 delay,
                 decay,
-            } => [1, 2]
-                .map(|n| {
+            } => {
+                let place = |n| {
                     let (left, height) = repeat(level, delay, decay, n);
                     (left + BAR / 2.0, height)
+                };
+                // It is as high as the first at most. A quiet one would jump.
+                let reach = VOICE * FADING * level.max(0.25) as f32;
+                vec![
+                    handle(
+                        place(1),
+                        vec![Way::Right(width * APART), Way::Up(height * VOICE)],
+                    ),
+                    handle(place(2), vec![Way::Up(height * reach)]),
+                ]
+            }
+            Self::Reverb { level, .. } => vec![handle(
+                (ROOM_AT, VOICE * level as f32),
+                vec![Way::Up(height * VOICE)],
+            )],
+            Self::Cuts { low, high } => [(LOW_CUT, low), (HIGH_CUT, high)]
+                .map(|(range, at)| {
+                    let travel = cut_place(range, 1.0) - cut_place(range, 0.0);
+                    handle(
+                        (cut_place(range, at), CUTS / 2.0),
+                        vec![Way::Right(width * travel)],
+                    )
                 })
                 .into(),
-            Self::Reverb { level, .. } => vec![(ROOM_AT, VOICE * level as f32)],
-            Self::Cuts { low, high } => [(LOW_CUT, low), (HIGH_CUT, high)]
-                .map(|(range, at)| (cut_place(range, at), CUTS / 2.0))
+            Self::Pitch(semitones) => vec![handle(
+                (pitch_place(semitones), PITCH_AT),
+                vec![Way::Right(width * PITCH)],
+            )],
+            Self::Fade { out, into, .. } => fades(out, into)
+                .map(|end| handle(end, vec![Way::Right(width * FADE)]))
                 .into(),
-            Self::Pitch(semitones) => vec![(pitch_place(semitones), PITCH_AT)],
-            Self::Fade { out, into, .. } => {
-                let end = |from, seconds| from + FADE * share(seconds, 0.0, LONGEST);
-                vec![(end(FADES[0], out), QUIET), (end(FADES[1], into), LOUD)]
-            }
-            Self::Ducking(depth) => vec![(0.53, level_height(depth, DEEPEST))],
-            Self::Censor(trim) => vec![(0.5, level_height(trim, FAINTEST))],
-            _ => Vec::new(),
+            Self::Ducking(depth) => vec![handle(
+                (0.53, level_height(depth, DEEPEST)),
+                vec![Way::Up(height * LEVEL)],
+            )],
+            Self::Censor(trim) => vec![handle(
+                (0.5, level_height(trim, FAINTEST)),
+                vec![Way::Up(height * LEVEL)],
+            )],
+            Self::Tone { .. } | Self::Dynamics { .. } | Self::Steps(_) => Vec::new(),
         }
     }
 
@@ -487,7 +587,7 @@ pub fn without(level: f32, offset: f64) -> f64 {
 pub const PAD: Pixels = px(8.0);
 
 /// The gains the picture of the equalizer goes to, in dB.
-pub const GAINS: f64 = 15.0;
+const GAINS: f64 = 15.0;
 
 /// The gains the picture of the high-pass filter shows, in dB.
 const PASSED: (f64, f64) = (-36.0, 6.0);
@@ -571,7 +671,7 @@ impl Ink {
                 });
                 if !self.is_small {
                     // The curve is all bands together; a point is one of them.
-                    for (x, y) in picture.handles() {
+                    for (x, y) in [low, mid, high].map(band_point) {
                         self.line(window, &[self.at(x, 0.5), self.at(x, y)], self.color, 1.0);
                     }
                 }
@@ -725,7 +825,7 @@ impl Ink {
                         break;
                     }
                     // Fades as it gets quieter.
-                    let alpha = 0.35 + 0.65 * (0.9 * decay as f32).powi(i32::from(n) - 1);
+                    let alpha = 0.35 + 0.65 * (FADING * decay as f32).powi(i32::from(n) - 1);
                     let color = theme::faint(self.color, alpha);
                     self.block(window, (left, left + BAR), height, color);
                 }
@@ -771,7 +871,10 @@ impl Ink {
                 }
             }
             Picture::Fade {
-                keeps_microphone, ..
+                out,
+                into,
+                keeps_microphone,
+                ..
             } => {
                 if keeps_microphone {
                     let color = theme::faint(theme::text(), 0.6);
@@ -779,7 +882,7 @@ impl Ink {
                     self.line(window, &ends, color.into(), 1.5);
                 }
                 let mut points = vec![self.at(0.0, LOUD)];
-                for (from, (end, height)) in FADES.into_iter().zip(picture.handles()) {
+                for (from, (end, height)) in FADES.into_iter().zip(fades(out, into)) {
                     // The one before it is over: it begins at the other level.
                     points.push(self.at(from, LOUD + QUIET - height));
                     points.push(self.at(end, height));

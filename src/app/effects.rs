@@ -3,16 +3,16 @@
 //! Depth, Sparkle and Punch do, in two pictures.
 
 use gpui::{
-    AnyElement, Context, CursorStyle, Div, FontWeight, KeyDownEvent, Pixels, Rgba, Role, Size,
-    Stateful, Window, div, prelude::*, px, relative,
+    AnyElement, Context, CursorStyle, Div, FontWeight, KeyDownEvent, Rgba, Role, Stateful, Window,
+    div, prelude::*, px, relative,
 };
 
-use super::controls::{Asked, Way};
+use super::controls::Asked;
 use super::graph::{self, Live, Picture};
 use super::mixer::{Look, Sizes};
 use super::pads::radio_group;
 use super::parts::{SMALL, any, button, heading, knob, panel, pressable, said, tab, toggled};
-use super::values::{self, Doing, Notes, handles, large, numbers};
+use super::values::{self, Doing, Hand, Notes, large, numbers};
 use super::{Oxicaster, Status, theme};
 use crate::curves;
 use crate::settings::{ChannelReading, Control, Effect, EffectReading, MicrophoneReading, Reading};
@@ -190,7 +190,7 @@ impl Oxicaster {
         let is_chosen = self.effect == effect;
         let is_on = reading.switch.is_on();
         let color = if is_on { color } else { theme::unlit() };
-        let picture = self.picture(reading, window);
+        let picture = picture(reading, |value| self.drawn(value, window));
         let switch = self.tile_switch(&reading.switch, color, cx);
         tab(format!("effect-{}", effect.id()), effect.name(), is_chosen)
             .flex_1()
@@ -259,7 +259,8 @@ impl Oxicaster {
         let is_on = reading.switch.is_on();
         let lit = if is_on { color } else { theme::unlit() };
         let sizes = Sizes::new(window);
-        let picture = self.picture(reading, window);
+        let drawn = |value: &Reading| self.drawn(value, window);
+        let picture = picture(reading, drawn);
         let offset = self.on_the_way(channel, microphone);
         let is_working = is_on && microphone.processing.is_on() && offset.is_some();
         let mut live = self.listening.as_ref().and_then(|listening| {
@@ -288,20 +289,23 @@ impl Oxicaster {
                 let picture = if i == 0 {
                     picture
                 } else {
-                    self.side(reading, i, window)
+                    side(reading, i, drawn)
                 };
                 let notes = Notes {
                     title: stage.title,
                     status: doing.take(),
                     missing: missing.take(),
                 };
-                let points = handles(picture)
-                    .into_iter()
-                    .zip(stage.points)
-                    .filter_map(|(at, hand)| {
-                        self.hand(reading, (i, hand), at, lit, sizes.is_low, cx)
+                let hands = stage.points.iter().map_while(|point| {
+                    Some(Hand {
+                        values: point.values(reading)?,
+                        // The points of the times come too close to each other in a
+                        // low window, and to the title. The numbers below name them.
+                        label: point.label.filter(|_| i < 2 || !sizes.is_low),
+                        cursor: point.cursor,
                     })
-                    .collect();
+                });
+                let points = self.points(picture, i, hands, lit, cx);
                 let numbers = numbers(
                     stage
                         .numbers
@@ -326,72 +330,6 @@ impl Oxicaster {
                     ))
                     .child(numbers)
             }))
-    }
-
-    /// The second or third picture of an effect.
-    fn side(&self, reading: &EffectReading, stage: usize, window: &Window) -> Option<Picture> {
-        let amount = |name: &str| self.drawn(reading.value(name)?, window);
-        let position = |name: &str| {
-            let value = reading.value(name)?;
-            Some(value.setting.position_of(self.drawn(value, window)?))
-        };
-        Some(match (reading.effect, stage) {
-            (Effect::NoiseGate, 1) => Picture::Pause(amount("noiseGateRange")?),
-            (Effect::NoiseGate, 2) => Picture::Times {
-                attack: position("noiseGateAttack")?,
-                hold: Some(position("noiseGateHold")?),
-                release: position("noiseGateRelease")?,
-            },
-            (Effect::Compressor, 1) => Picture::Even {
-                threshold: amount("compressorThreshold")?,
-                ratio: amount("compressorRatio")?,
-                gain: amount("compressorGain")?,
-            },
-            (Effect::Compressor, 2) => Picture::Times {
-                attack: position("compressorAttack")?,
-                hold: None,
-                release: position("compressorRelease")?,
-            },
-            (Effect::DeEsser, 1) => Picture::Even {
-                threshold: amount("deesserThreshold")?,
-                ratio: amount("deesserRatio")?,
-                gain: amount("deesserGain")?,
-            },
-            (Effect::DeEsser, 2) => Picture::Times {
-                attack: position("deesserAttack")?,
-                hold: None,
-                release: position("deesserRelease")?,
-            },
-            _ => return None,
-        })
-    }
-
-    /// A point in the picture of a stage.
-    fn hand(
-        &self,
-        reading: &EffectReading,
-        (stage, hand): (usize, &'static Hand),
-        at: (f32, f32),
-        color: Rgba,
-        is_low: bool,
-        cx: &mut Context<Self>,
-    ) -> Option<Stateful<Div>> {
-        let values: Option<Vec<_>> = hand
-            .moves
-            .iter()
-            .map(|(name, _)| reading.value(name))
-            .collect();
-        let values = values?;
-        let settings: Vec<_> = values.iter().map(|value| value.setting).collect();
-        // The points of the times come too close to each other in a low window, and
-        // to the title. The numbers below name them.
-        let label = hand.label.filter(|_| stage < 2 || !is_low);
-        let moves = move |this: &Self| {
-            let area = this.pictures[stage].get();
-            let travels = hand.moves.iter().map(|(_, travel)| travel(area));
-            settings.iter().copied().zip(travels).collect()
-        };
-        Some(self.handle(&values, at, label, color, (hand.cursor, moves), cx))
     }
 
     /// A value of an effect below its picture.
@@ -781,7 +719,7 @@ impl Oxicaster {
     ) -> Option<Option<Picture>> {
         let reading = microphone.effect(effect)?;
         if reading.switch.is_on() {
-            self.picture(reading, window).map(Some)
+            picture(reading, |value| self.drawn(value, window)).map(Some)
         } else {
             reading.switch.is_off().then_some(None)
         }
@@ -861,41 +799,6 @@ impl Oxicaster {
         })
     }
 
-    /// `None` when the device does not have the effect as expected.
-    fn picture(&self, reading: &EffectReading, window: &Window) -> Option<Picture> {
-        let amount = |name: &str| self.drawn(reading.value(name)?, window);
-        Some(match reading.effect {
-            Effect::HighPass => Picture::HighPass {
-                frequency: amount("hpfFrequency")?,
-                slope: amount("hpfSlope")?,
-            },
-            Effect::DeEsser => Picture::DeEsser {
-                frequency: amount("deesserFrequency")?,
-                threshold: amount("deesserThreshold")?,
-            },
-            Effect::NoiseGate => Picture::NoiseGate {
-                threshold: amount("noiseGateThreshold")?,
-                range: amount("noiseGateRange")?,
-                hysteresis: amount("noiseGateHysteresis")?,
-            },
-            Effect::Compressor => Picture::Compressor {
-                threshold: amount("compressorThreshold")?,
-                ratio: amount("compressorRatio")?,
-                gain: amount("compressorGain")?,
-            },
-            Effect::Equalizer => Picture::Equalizer {
-                low: (amount("eqLowShelf")?, amount("eqLowGain")?),
-                mid: (amount("eqMidBell")?, amount("eqMidGain")?),
-                high: (amount("eqHighBell")?, amount("eqHighGain")?),
-            },
-            Effect::Exciter => Picture::Exciter {
-                low: (amount("aphexBBTune")?, amount("aphexBBDrive")?),
-                high: (amount("aphexAETune")?, amount("aphexAEMix")?),
-            },
-            Effect::Panning => Picture::Panning(amount("channelPan")?),
-        })
-    }
-
     /// What the mix level adds to the microphone on its way into the stream mix.
     /// `None` when nothing of it arrives there.
     fn on_the_way(&self, channel: &ChannelReading, microphone: &MicrophoneReading) -> Option<f64> {
@@ -955,6 +858,83 @@ impl Oxicaster {
     }
 }
 
+/// `None` when the device does not have the effect as expected.
+fn picture(reading: &EffectReading, amount: impl Fn(&Reading) -> Option<f64>) -> Option<Picture> {
+    let amount = |name: &str| amount(reading.value(name)?);
+    Some(match reading.effect {
+        Effect::HighPass => Picture::HighPass {
+            frequency: amount("hpfFrequency")?,
+            slope: amount("hpfSlope")?,
+        },
+        Effect::DeEsser => Picture::DeEsser {
+            frequency: amount("deesserFrequency")?,
+            threshold: amount("deesserThreshold")?,
+        },
+        Effect::NoiseGate => Picture::NoiseGate {
+            threshold: amount("noiseGateThreshold")?,
+            range: amount("noiseGateRange")?,
+            hysteresis: amount("noiseGateHysteresis")?,
+        },
+        Effect::Compressor => Picture::Compressor {
+            threshold: amount("compressorThreshold")?,
+            ratio: amount("compressorRatio")?,
+            gain: amount("compressorGain")?,
+        },
+        Effect::Equalizer => Picture::Equalizer {
+            low: (amount("eqLowShelf")?, amount("eqLowGain")?),
+            mid: (amount("eqMidBell")?, amount("eqMidGain")?),
+            high: (amount("eqHighBell")?, amount("eqHighGain")?),
+        },
+        Effect::Exciter => Picture::Exciter {
+            low: (amount("aphexBBTune")?, amount("aphexBBDrive")?),
+            high: (amount("aphexAETune")?, amount("aphexAEMix")?),
+        },
+        Effect::Panning => Picture::Panning(amount("channelPan")?),
+    })
+}
+
+/// The second or third picture of an effect.
+fn side(
+    reading: &EffectReading,
+    stage: usize,
+    amount: impl Fn(&Reading) -> Option<f64>,
+) -> Option<Picture> {
+    let position = |name: &str| {
+        let value = reading.value(name)?;
+        Some(value.setting.position_of(amount(value)?))
+    };
+    let amount = |name: &str| amount(reading.value(name)?);
+    Some(match (reading.effect, stage) {
+        (Effect::NoiseGate, 1) => Picture::Pause(amount("noiseGateRange")?),
+        (Effect::NoiseGate, 2) => Picture::Times {
+            attack: position("noiseGateAttack")?,
+            hold: Some(position("noiseGateHold")?),
+            release: position("noiseGateRelease")?,
+        },
+        (Effect::Compressor, 1) => Picture::Even {
+            threshold: amount("compressorThreshold")?,
+            ratio: amount("compressorRatio")?,
+            gain: amount("compressorGain")?,
+        },
+        (Effect::Compressor, 2) => Picture::Times {
+            attack: position("compressorAttack")?,
+            hold: None,
+            release: position("compressorRelease")?,
+        },
+        (Effect::DeEsser, 1) => Picture::Even {
+            threshold: amount("deesserThreshold")?,
+            ratio: amount("deesserRatio")?,
+            gain: amount("deesserGain")?,
+        },
+        (Effect::DeEsser, 2) => Picture::Times {
+            attack: position("deesserAttack")?,
+            hold: None,
+            release: position("deesserRelease")?,
+        },
+        _ => return None,
+    })
+}
+
 fn not_heard(channel: &ChannelReading) -> String {
     format!("{} is not in the stream mix now", channel.source.name())
 }
@@ -982,25 +962,33 @@ struct Stage {
     /// Its part of the width.
     share: f32,
     /// In the order of `Picture::handles`.
-    points: &'static [Hand],
+    points: &'static [StageHand],
     numbers: &'static [&'static str],
 }
 
 /// A point, and what a hand moves there.
-struct Hand {
+struct StageHand {
     label: Option<&'static str>,
     cursor: CursorStyle,
-    moves: &'static [Move],
+    /// In the order of the ways of its handle.
+    values: &'static [&'static str],
 }
 
-/// A value, and how it follows the hand in a picture of this size.
-type Move = (&'static str, fn(Size<Pixels>) -> Way);
+impl StageHand {
+    fn values<'a>(&self, reading: &'a EffectReading) -> Option<Vec<&'a Reading>> {
+        self.values.iter().map(|name| reading.value(name)).collect()
+    }
+}
 
-const fn hand(label: &'static str, cursor: CursorStyle, moves: &'static [Move]) -> Hand {
-    Hand {
+const fn hand(
+    label: &'static str,
+    cursor: CursorStyle,
+    values: &'static [&'static str],
+) -> StageHand {
+    StageHand {
         label: Some(label),
         cursor,
-        moves,
+        values,
     }
 }
 
@@ -1008,30 +996,10 @@ const UP: CursorStyle = CursorStyle::ResizeUpDown;
 const ASIDE: CursorStyle = CursorStyle::ResizeLeftRight;
 const BOTH: CursorStyle = CursorStyle::ClosedHand;
 
-/// A level in the pictures of the last seconds.
-const LEVEL: fn(Size<Pixels>) -> Way = |area| Way::Level(area.height / -graph::FLOOR as f32);
-/// A level behind a compressor.
-const BEHIND: fn(Size<Pixels>) -> Way =
-    |area| Way::Level(area.height / (graph::LOUDEST - graph::FLOOR) as f32);
-/// The whole range of a ratio is only a few dB in the picture, too little for a
-/// hand: the point moves slower than that.
-const RATIO: fn(Size<Pixels>) -> Way = |area| Way::Up(area.height * -0.6);
-/// The gain of a band: the picture goes further than the band.
-const BAND: fn(Size<Pixels>) -> Way = |area| {
-    const RANGE: f64 = 24.0;
-    Way::Up(area.height * (RANGE / (2.0 * graph::GAINS)) as f32)
-};
-const PITCH: fn(Size<Pixels>) -> Way = |area| Way::Pitch(area.width);
-/// The point of the exciter stands on the ramp, which gets shorter on its way.
-const EDGE: fn(Size<Pixels>) -> Way = |area| Way::Pitch(area.width * (1.0 - graph::RAMP));
-const HARMONICS: fn(Size<Pixels>) -> Way = |area| Way::Up(area.height * graph::HARMONICS);
-const ATTACK: fn(Size<Pixels>) -> Way = |area| Way::Right(area.width * graph::TIMES[0]);
-const RELEASE: fn(Size<Pixels>) -> Way = |area| Way::Right(area.width * graph::TIMES[1]);
-
 static HIGH_PASS: [Stage; 1] = [Stage {
     title: None,
     share: 1.0,
-    points: &[hand("Frequency", ASIDE, &[("hpfFrequency", PITCH)])],
+    points: &[hand("Frequency", ASIDE, &["hpfFrequency"])],
     numbers: &["hpfFrequency", "hpfSlope"],
 }];
 
@@ -1042,12 +1010,7 @@ static DE_ESSER: [Stage; 3] = [
         points: &[hand(
             "S sounds",
             BOTH,
-            &[
-                ("deesserFrequency", PITCH),
-                ("deesserThreshold", |area| {
-                    Way::Level(area.height / -SILENCE)
-                }),
-            ],
+            &["deesserFrequency", "deesserThreshold"],
         )],
         numbers: &["deesserThreshold", "deesserFrequency"],
     },
@@ -1055,8 +1018,8 @@ static DE_ESSER: [Stage; 3] = [
         title: Some("How much"),
         share: 30.0,
         points: &[
-            hand("Gain", UP, &[("deesserGain", BEHIND)]),
-            hand("Ratio", UP, &[("deesserRatio", RATIO)]),
+            hand("Gain", UP, &["deesserGain"]),
+            hand("Ratio", UP, &["deesserRatio"]),
         ],
         numbers: &["deesserRatio", "deesserGain"],
     },
@@ -1064,8 +1027,8 @@ static DE_ESSER: [Stage; 3] = [
         title: Some("How fast"),
         share: 30.0,
         points: &[
-            hand("Attack", ASIDE, &[("deesserAttack", ATTACK)]),
-            hand("Release", ASIDE, &[("deesserRelease", RELEASE)]),
+            hand("Attack", ASIDE, &["deesserAttack"]),
+            hand("Release", ASIDE, &["deesserRelease"]),
         ],
         numbers: &["deesserAttack", "deesserRelease"],
     },
@@ -1076,54 +1039,24 @@ static NOISE_GATE: [Stage; 3] = [
         title: Some("When"),
         share: 40.0,
         points: &[
-            hand("Threshold", UP, &[("noiseGateThreshold", LEVEL)]),
-            hand(
-                "Estimate: closes here",
-                UP,
-                &[("noiseGateHysteresis", |area| {
-                    Way::Up(area.height * (graph::HYSTERESIS / graph::FLOOR) as f32)
-                })],
-            ),
+            hand("Threshold", UP, &["noiseGateThreshold"]),
+            hand("Estimate: closes here", UP, &["noiseGateHysteresis"]),
         ],
         numbers: &["noiseGateThreshold", "noiseGateHysteresis"],
     },
     Stage {
         title: Some("How much"),
         share: 20.0,
-        points: &[hand(
-            "Range",
-            UP,
-            &[("noiseGateRange", |area| {
-                Way::Level(area.height * graph::PAUSES / 100.0)
-            })],
-        )],
+        points: &[hand("Range", UP, &["noiseGateRange"])],
         numbers: &["noiseGateRange"],
     },
     Stage {
         title: Some("How fast"),
         share: 40.0,
         points: &[
-            hand(
-                "Attack",
-                ASIDE,
-                &[("noiseGateAttack", |area| {
-                    Way::Right(area.width * graph::GATE_TIMES[0])
-                })],
-            ),
-            hand(
-                "Hold",
-                ASIDE,
-                &[("noiseGateHold", |area| {
-                    Way::Right(area.width * graph::GATE_TIMES[1])
-                })],
-            ),
-            hand(
-                "Release",
-                ASIDE,
-                &[("noiseGateRelease", |area| {
-                    Way::Right(area.width * graph::GATE_TIMES[2])
-                })],
-            ),
+            hand("Attack", ASIDE, &["noiseGateAttack"]),
+            hand("Hold", ASIDE, &["noiseGateHold"]),
+            hand("Release", ASIDE, &["noiseGateRelease"]),
         ],
         numbers: &["noiseGateAttack", "noiseGateHold", "noiseGateRelease"],
     },
@@ -1133,15 +1066,15 @@ static COMPRESSOR: [Stage; 3] = [
     Stage {
         title: Some("When"),
         share: 44.0,
-        points: &[hand("Threshold", UP, &[("compressorThreshold", LEVEL)])],
+        points: &[hand("Threshold", UP, &["compressorThreshold"])],
         numbers: &["compressorThreshold"],
     },
     Stage {
         title: Some("How much"),
         share: 28.0,
         points: &[
-            hand("Gain", UP, &[("compressorGain", BEHIND)]),
-            hand("Ratio", UP, &[("compressorRatio", RATIO)]),
+            hand("Gain", UP, &["compressorGain"]),
+            hand("Ratio", UP, &["compressorRatio"]),
         ],
         numbers: &["compressorRatio", "compressorGain"],
     },
@@ -1149,8 +1082,8 @@ static COMPRESSOR: [Stage; 3] = [
         title: Some("How fast"),
         share: 28.0,
         points: &[
-            hand("Attack", ASIDE, &[("compressorAttack", ATTACK)]),
-            hand("Release", ASIDE, &[("compressorRelease", RELEASE)]),
+            hand("Attack", ASIDE, &["compressorAttack"]),
+            hand("Release", ASIDE, &["compressorRelease"]),
         ],
         numbers: &["compressorAttack", "compressorRelease"],
     },
@@ -1160,9 +1093,9 @@ static EQUALIZER: [Stage; 1] = [Stage {
     title: None,
     share: 1.0,
     points: &[
-        hand("Low", BOTH, &[("eqLowShelf", PITCH), ("eqLowGain", BAND)]),
-        hand("Mid", BOTH, &[("eqMidBell", PITCH), ("eqMidGain", BAND)]),
-        hand("High", BOTH, &[("eqHighBell", PITCH), ("eqHighGain", BAND)]),
+        hand("Low", BOTH, &["eqLowShelf", "eqLowGain"]),
+        hand("Mid", BOTH, &["eqMidBell", "eqMidGain"]),
+        hand("High", BOTH, &["eqHighBell", "eqHighGain"]),
     ],
     numbers: &[
         "eqLowShelf",
@@ -1178,16 +1111,8 @@ static EXCITER: [Stage; 1] = [Stage {
     title: None,
     share: 1.0,
     points: &[
-        hand(
-            "Big Bottom",
-            BOTH,
-            &[("aphexBBTune", EDGE), ("aphexBBDrive", HARMONICS)],
-        ),
-        hand(
-            "Aural Exciter",
-            BOTH,
-            &[("aphexAETune", EDGE), ("aphexAEMix", HARMONICS)],
-        ),
+        hand("Big Bottom", BOTH, &["aphexBBTune", "aphexBBDrive"]),
+        hand("Aural Exciter", BOTH, &["aphexAETune", "aphexAEMix"]),
     ],
     numbers: &["aphexBBTune", "aphexBBDrive", "aphexAETune", "aphexAEMix"],
 }];
@@ -1195,10 +1120,10 @@ static EXCITER: [Stage; 1] = [Stage {
 static PANNING: [Stage; 1] = [Stage {
     title: None,
     share: 1.0,
-    points: &[Hand {
+    points: &[StageHand {
         label: None,
         cursor: ASIDE,
-        moves: &[("channelPan", |area| Way::Right(area.width))],
+        values: &["channelPan"],
     }],
     numbers: &["channelPan"],
 }];
@@ -1259,5 +1184,54 @@ fn tile_name(effect: Effect) -> &'static str {
     match effect {
         Effect::HighPass => "High-pass",
         _ => effect.name(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::values::tests::{follows, movement};
+    use super::*;
+    use crate::samples::{set, streamer_x};
+    use crate::settings;
+    use crate::state::Value;
+
+    #[test]
+    fn the_points_stay_under_the_hand() {
+        let mut tree = streamer_x();
+        let [channel, ..] = &settings::read(&tree)[..] else {
+            panic!("no channels");
+        };
+        let effects = &channel.microphone.as_ref().unwrap().effects;
+        for value in effects.iter().flat_map(|effect| &effect.values) {
+            let name = value.setting.name();
+            set(&mut tree, &[28], name, Value::Double(0.5));
+        }
+
+        let [channel, ..] = &settings::read(&tree)[..] else {
+            panic!("no channels");
+        };
+        for reading in &channel.microphone.as_ref().unwrap().effects {
+            for (i, stage) in stages(reading.effect).iter().enumerate() {
+                let make = |amount: &dyn Fn(&Reading) -> Option<f64>| match i {
+                    0 => picture(reading, amount),
+                    _ => side(reading, i, amount),
+                };
+                let amount = |value: &Reading| value.position;
+                let handles = make(&amount).unwrap().handles(Default::default());
+                let name = reading.effect.name();
+                assert_eq!(handles.len(), stage.points.len(), "{name} {i}");
+                for (handle, hand) in stage.points.iter().enumerate() {
+                    let values = hand.values(reading).unwrap();
+                    if hand.label == Some("Ratio") {
+                        // Slower than the hand.
+                        let ((right, up), _) = movement(make, handle, &values);
+                        assert_eq!(right, 0.0, "{name}");
+                        assert!(up > 0.0, "{name}: {up}");
+                    } else {
+                        follows(make, handle, &values);
+                    }
+                }
+            }
+        }
     }
 }

@@ -90,6 +90,24 @@ pub enum Way {
     Pitch(Pixels),
 }
 
+impl Way {
+    /// Where a slider is that was at `start` before the hand moved `by`. This may
+    /// be beyond its ends.
+    pub fn moved(self, setting: Setting, start: f64, by: Point<Pixels>) -> f64 {
+        let (min, max) = setting.range();
+        match self {
+            Self::Up(travel) => start + f64::from(-by.y / travel) * (max - min),
+            Self::Level(per_db) => setting.raised(start, f64::from(-by.y / per_db)),
+            Self::Right(travel) => start + f64::from(by.x / travel) * (max - min),
+            Self::Pitch(width) => {
+                let place = sound::place(setting.amount(start) as f32);
+                let frequency = sound::frequency(place + by.x / width);
+                setting.position_of(f64::from(frequency))
+            }
+        }
+    }
+}
+
 /// Sends changes until the app or the session drops the other end. Of several
 /// values for one setting that are waiting, only the newest is sent.
 pub fn send_changes(mut writer: Writer, changes: &mpsc::Receiver<Write>, app: &Sender<Update>) {
@@ -528,22 +546,7 @@ impl Oxicaster {
             let Some(Control::Slider { min, max, .. }) = setting.now(tree) else {
                 continue;
             };
-            let position = match held.way {
-                Way::Up(travel) => {
-                    held.start + f64::from((drag.from.y - to.y) / travel) * (max - min)
-                }
-                Way::Level(per_db) => {
-                    setting.raised(held.start, f64::from((drag.from.y - to.y) / per_db))
-                }
-                Way::Right(travel) => {
-                    held.start + f64::from((to.x - drag.from.x) / travel) * (max - min)
-                }
-                Way::Pitch(width) => {
-                    let place = sound::place(setting.amount(held.start) as f32);
-                    let frequency = sound::frequency(place + (to.x - drag.from.x) / width);
-                    setting.position_of(f64::from(frequency))
-                }
-            };
+            let position = held.way.moved(setting, held.start, to - drag.from);
             let position = setting.snap_by_hand(position).clamp(min, max);
             // A click that trembles changes nothing.
             if held.position.is_none() && position == setting.snap_by_hand(held.start) {
