@@ -7,6 +7,7 @@ apt-get update
 apt-get install -y --no-install-recommends \
     build-essential ca-certificates curl git jq pkg-config \
     libxkbcommon-x11-dev libwayland-dev libfontconfig-dev libx11-xcb-dev libxcb1-dev \
+    libpipewire-0.3-dev clang \
     appstream desktop-file-utils file librsvg2-bin patchelf
 
 fetch() { # url sha256 file

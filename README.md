@@ -92,8 +92,9 @@ brings its own glibc.
 | **AppImage** | `chmod +x oxicaster-*-x86_64.AppImage`, then start it | [by hand](#the-udev-rule) |
 | **tar.gz** | `sudo tar -xzf oxicaster-*-x86_64.tar.gz -C /usr/local --strip-components=1` | included, plug the device in again |
 
-The live displays also need PipeWire, and outside the Flatpak its tools `pw-cat`
-and `pw-dump`.
+oxicaster needs the library of PipeWire (`libpipewire-0.3.so.0`), which nearly every
+desktop has. The deb and the Flatpak bring it. The live displays also need PipeWire to
+run, and outside the Flatpak its tools `pw-cat` and `pw-dump`.
 
 Loading sounds on pads needs UDisks2, which nearly every desktop has.
 

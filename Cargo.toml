@@ -16,6 +16,7 @@ gpui_platform = { version = "0.3", features = ["wayland", "x11"] }
 gpui_remote = { version = "0.1", optional = true }
 async-channel = "2"
 jiff = "0.2"
+pipewire = "0.10"
 realfft = "3"
 rustix = { version = "1", features = ["event", "fs"] }
 serde = "1"

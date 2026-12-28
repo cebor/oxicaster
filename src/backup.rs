@@ -20,6 +20,11 @@ pub fn save(dump: &Dump, source: &Source) -> Result<(), String> {
 
 /// Where the backups of this device go.
 pub fn directory(source: &Source) -> Option<PathBuf> {
+    folder(matches!(source, Source::Usb))
+}
+
+/// Where oxicaster keeps what belongs to the real device, or to simulated ones.
+pub fn folder(is_real: bool) -> Option<PathBuf> {
     let absolute = |name| {
         std::env::var_os(name)
             .map(PathBuf::from)
@@ -28,10 +33,11 @@ pub fn directory(source: &Source) -> Option<PathBuf> {
     let state = absolute("XDG_STATE_HOME")
         .or_else(|| absolute("HOME").map(|home| home.join(".local/state")))?;
     let dir = state.join("oxicaster");
-    Some(match source {
-        Source::Usb => dir,
+    Some(if is_real {
+        dir
+    } else {
         // Kept apart, so that they never push out a real one.
-        Source::Simulated(_) => dir.join("simulated"),
+        dir.join("simulated")
     })
 }
 

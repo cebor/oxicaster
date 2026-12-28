@@ -4,6 +4,7 @@ mod cli;
 mod curves;
 mod device;
 mod mirror;
+mod mix;
 #[cfg(test)]
 mod samples;
 mod session;
@@ -25,6 +26,15 @@ fn main() -> ExitCode {
         return match device::hold() {
             Ok(()) => ExitCode::SUCCESS,
             Err(_) => ExitCode::FAILURE,
+        };
+    }
+    if std::env::args_os()
+        .nth(1)
+        .is_some_and(|arg| arg == mix::MIX)
+    {
+        return match mix::service::run(std::env::args_os().nth(2).map(Into::into)) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(()) => ExitCode::FAILURE,
         };
     }
     // `ctl` talks to a running headless app and never starts one.

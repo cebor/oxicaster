@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 
 use gpui::{Context, KeyDownEvent, MouseDownEvent, PathPromptOptions, Pixels, Point, Window};
 
+use super::sources::Lower;
 use super::{Oxicaster, typed};
 use crate::mirror::{self, Mirror};
 use crate::settings::{
@@ -107,12 +108,13 @@ impl Oxicaster {
     /// Shows a microphone, and selects it on the device if that is possible.
     pub(super) fn choose(&mut self, source: Source, cx: &mut Context<Self>) {
         // A held fader belongs to the microphone it was grabbed at.
-        if self.drag.is_some() {
+        if self.drag.is_some() || self.mixing.is_held() {
             return;
         }
         if source != self.chosen.source {
             self.pointed = None;
         }
+        self.lower = Lower::Effects;
         self.chosen.change(source);
         self.act(cx, |mirror| mirror.select(source));
     }
@@ -506,6 +508,7 @@ impl Oxicaster {
     }
 
     pub(super) fn drag_to(&mut self, to: Point<Pixels>, cx: &mut Context<Self>) {
+        self.pull_to(to.y, cx);
         let (Some(drag), Some(tree)) = (&mut self.drag, self.mirror.tree()) else {
             return;
         };
@@ -532,6 +535,7 @@ impl Oxicaster {
     }
 
     pub(super) fn let_go(&mut self, cx: &mut Context<Self>) {
+        self.end_pull(cx);
         if let Some(drag) = self.drag.take() {
             self.has_moved = drag.has_moved();
             self.follow_selection();
@@ -541,6 +545,7 @@ impl Oxicaster {
 
     /// Ends a drag and brings back the values from before.
     pub(super) fn cancel_drag(&mut self, cx: &mut Context<Self>) {
+        self.cancel_pull(cx);
         if let Some(drag) = self.drag.take() {
             self.has_moved = drag.has_moved();
             if self.has_moved {

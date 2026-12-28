@@ -27,13 +27,15 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
-      # GPUI's Linux platform, Mesa's software Vulkan driver for the headless
-      # app, because the runner has no GPU, and a PipeWire for the tests.
+      # GPUI's Linux platform, PipeWire with clang for its bindings, Mesa's
+      # software Vulkan driver for the headless app, because the runner has no
+      # GPU, and a PipeWire for the tests.
       - name: System packages
         run: |
           sudo apt-get update
           sudo apt-get install -y mesa-vulkan-drivers libvulkan1 libxkbcommon-x11-dev \
             libwayland-dev libfontconfig-dev libx11-xcb-dev libxcb1-dev \
+            libpipewire-0.3-dev clang \
             pipewire pipewire-bin wireplumber
 
       - uses: dtolnay/rust-toolchain@stable
