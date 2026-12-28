@@ -12,7 +12,7 @@ use super::{
     Cancel, ChooseHeadset, ChooseMicrophone, ChooseWireless, FocusNext, FocusPrevious, Oxicaster,
     Page, frame, theme,
 };
-use crate::mirror::Status;
+use crate::mirror::{PadTrouble, Status};
 use crate::settings::{self, Group, Source};
 use crate::state::Node;
 
@@ -141,14 +141,26 @@ impl Oxicaster {
                     "A change could not be sent: {why}. The device may have other values than shown."
                 )
             }),
-            self.mirror
-                .kept()
-                .map(|slot| format!("The Streamer X did not clear the pad: {}.", slot.name())),
+            self.mirror.pad_trouble().map(|trouble| match trouble {
+                PadTrouble::Kept(slot) => {
+                    format!("The Streamer X did not clear the pad: {}.", slot.name())
+                }
+                PadTrouble::Missing(slot) => {
+                    format!("The Streamer X did not make the pad: {}.", slot.name())
+                }
+                PadTrouble::Different(slot) => format!(
+                    "The new pad is not as oxicaster made it: {}. Clear it, or look at it in the \
+                     RØDECaster App.",
+                    slot.name()
+                ),
+            }),
             trouble.backup.as_ref().map(|why| {
                 format!("Nothing can be changed without a backup, and it could not be saved: {why}")
             }),
             self.mirror.unknown_release().then(|| {
-                "The mix levels are read-only: oxicaster does not know this firmware.".into()
+                "The mix levels are read-only and no pads can be made: oxicaster does not know \
+                 this firmware."
+                    .into()
             }),
             self.sound_failed
                 .as_ref()

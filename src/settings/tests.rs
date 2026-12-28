@@ -2,11 +2,11 @@
 //! together by hand here, so that a mistake of the encoder shows.
 
 use super::{
-    ChannelReading, Control, Effect, Function, MicrophoneReading, MixerReading, PadReading,
+    ChannelReading, Control, Effect, Function, Kind, MicrophoneReading, MixerReading, PadReading,
     Reading, Setting, Slot, Source, Write, read, read_pads, select,
 };
 use crate::samples::{EFFECT, MIDI, MIXER, SOUND, add, pad, set, streamer_x, voices, with_pad};
-use crate::state::{Change, Node, Value};
+use crate::state::{Change, Message, Node, Value};
 
 /// The message of a write, unpacked from its report.
 #[track_caller]
@@ -793,4 +793,306 @@ fn a_slope_has_four_stops() {
     let shown: Vec<_> = slope.stops().map(|stop| slope.show(stop)).collect();
     assert_eq!(shown, ["6 dB/Oct", "12 dB/Oct", "18 dB/Oct", "24 dB/Oct"]);
     assert!(slope.stops().all(|stop| slope.snap(stop) == stop));
+}
+
+/// Bottom left on bank 3: empty on Felix's device.
+fn place() -> Slot {
+    Slot::new(2, 1)
+}
+
+/// The new pad on `place`, in the order of the USB recording of the RØDECaster App.
+fn recorded_pad() -> Vec<(&'static str, Value)> {
+    let (int, double) = (Value::Int, Value::Double);
+    let (off, empty) = (|| Value::Bool(false), || text(""));
+    vec![
+        ("padColourIndex", int(0)),
+        ("padActive", off()),
+        ("padLoop", off()),
+        ("padReplay", off()),
+        ("padType", int(0)),
+        ("padName", empty()),
+        ("padProgress", double(0.0)),
+        ("padFilePath", empty()),
+        ("padPlayMode", int(0)),
+        ("padEnvStart", double(0.0)),
+        ("padEnvFadeIn", double(0.0)),
+        ("padEnvFadeOut", double(0.0)),
+        ("padEnvStop", double(0.0)),
+        ("padMixerMode", int(0)),
+        ("padMixerTriggerMode", int(0)),
+        ("padMixerCensorCustom", off()),
+        ("padMixerCensorFilePath", empty()),
+        ("padMixerFadeInSeconds", double(0.0)),
+        ("padMixerFadeOutSeconds", double(0.0)),
+        ("padMixerFadeExcludeHost", off()),
+        ("padMixerBackChannelMic2", off()),
+        ("padMixerBackChannelMic3", off()),
+        ("padMixerBackChannelMic4", off()),
+        ("padMixerBackChannelUsb1Comms", off()),
+        ("padMixerBackChannelUsb2Main", off()),
+        ("padMixerBackChannelBluetooth", off()),
+        ("padMixerBackChannelCallMe1", off()),
+        ("padMixerBackChannelCallMe2", off()),
+        ("padMixerBackChannelCallMe3", off()),
+        ("padRCVSyncPadType", int(0)),
+        ("padEffectInput", int(0)),
+        ("padEffectTriggerMode", int(0)),
+        ("padSIPPhoneBookEntry", int(0)),
+        ("padSIPCallSlot", int(0)),
+        ("padSIPFlashState", int(0)),
+        ("padSIPQdLock", off()),
+        ("padTriggerMode", int(1)),
+        ("padTriggerSend", int(2)),
+        ("padTriggerType", int(0)),
+        ("padTriggerCustom", off()),
+        ("padTriggerControl", int(9)),
+        ("padTriggerChannel", int(1)),
+        ("padTriggerOn", int(127)),
+        ("padTriggerOff", int(0)),
+        ("padIsInternal", off()),
+        ("padGain", double(-12.0)),
+        ("padIdx", int(9)),
+    ]
+}
+
+/// Its voice effects.
+fn recorded_voices() -> Vec<(&'static str, Value)> {
+    let off = || Value::Bool(false);
+    vec![
+        ("reverbOn", off()),
+        ("reverbMix", level(0.5)),
+        ("reverbLowCut", Value::Double(0.6661456227302551)),
+        ("reverbHighCut", Value::Double(0.3333245515823364)),
+        ("reverbModel", level(0.6)),
+        ("echoOn", off()),
+        ("echoLowCut", level(0.5)),
+        ("echoHighCut", level(0.5)),
+        ("echoDelay", level(0.165)),
+        ("echoMix", level(0.5)),
+        ("echoDecay", level(0.5)),
+        ("pitchShiftOn", off()),
+        ("pitchShiftSemitones", level(7.0)),
+        ("distortionOn", off()),
+        ("distortionIntensity", level(0.7)),
+        ("robotOn", off()),
+        ("robotMix", level(0.0)),
+        ("robotLevel", level(0.0)),
+        ("voiceDisguiseOn", off()),
+        ("effectsIdx", Value::Int(9)),
+    ]
+}
+
+const ADD_PAD: &[u8] = b"\x03\x01\x01\x01\xd9\x01\x08PAD\0\0\0";
+const ADD_VOICES: &[u8] = b"\x03\x01\x01\x01\xdb\x01\x02EFFECTS_PARAMETERS\0\0\0";
+
+/// The messages that set these properties.
+fn sets(path: &[u8], properties: &[(&str, Value)]) -> Vec<Vec<u8>> {
+    properties
+        .iter()
+        .map(|(name, value)| expected(path, name, value))
+        .collect()
+}
+
+/// The messages that make a pad on `place`.
+#[track_caller]
+fn made(tree: &Node, kind: Kind) -> Vec<Vec<u8>> {
+    let writes = place().make(tree, kind).expect("cannot be made");
+    let asking = writes.iter().position(Write::asks_for_state);
+    assert_eq!(asking, Some(writes.len() - 1));
+    writes.into_iter().map(|write| sent(Some(write))).collect()
+}
+
+#[test]
+fn a_pad_is_made_like_in_the_rodecaster_app() {
+    let own = |code, name| {
+        vec![
+            ("padType", Value::Int(code)),
+            ("padName", text(name)),
+            ("padColourIndex", Value::Int(9)),
+        ]
+    };
+    let mut effect = vec![
+        ("padEffectInput", Value::Int(7)),
+        ("padEffectTriggerMode", Value::Int(1)),
+    ];
+    effect.extend(own(EFFECT, "Effect10"));
+    for (kind, own, count) in [
+        (Kind::Effect, effect, 74),
+        (Kind::Mixer, own(MIXER, "Mixer10"), 72),
+        (Kind::Midi, own(MIDI, "MIDI10"), 72),
+    ] {
+        let messages = made(&streamer_x(), kind);
+        let mut wanted = vec![ADD_PAD.to_vec()];
+        wanted.extend(sets(&PAD, &recorded_pad()));
+        wanted.push(ADD_VOICES.to_vec());
+        wanted.extend(sets(&VOICES, &recorded_voices()));
+        wanted.extend(sets(&PAD, &own));
+        assert_eq!(messages, wanted, "{kind:?}");
+        assert_eq!(messages.len(), count);
+        // As they were recorded, byte for byte.
+        assert_eq!(
+            messages[1],
+            b"\x01\x01\x02\x01\xd9\x01\x08padColourIndex\0\x01\x05\x01\0\0\0\0"
+        );
+        assert_eq!(
+            messages[2],
+            b"\x01\x01\x02\x01\xd9\x01\x08padActive\0\x01\x01\x03"
+        );
+    }
+}
+
+/// What the device would have after these messages.
+fn after(mut tree: Node, messages: &[Vec<u8>]) -> Node {
+    for message in messages {
+        let Ok(Message::Change { path, change }) = Message::decode(message) else {
+            panic!("{message:?}");
+        };
+        assert!(tree.apply(&path, change));
+    }
+    tree
+}
+
+#[test]
+fn a_new_pad_has_the_properties_of_the_others() {
+    let shape = |node: &Node| {
+        let mut shape: Vec<_> = node
+            .properties
+            .iter()
+            .map(|(name, value)| (name.clone(), std::mem::discriminant(value)))
+            .collect();
+        shape.sort_by(|a, b| a.0.cmp(&b.0));
+        shape
+    };
+    let tree = after(streamer_x(), &made(&streamer_x(), Kind::Effect));
+    for (new, old) in [([217, 8], [217, 0]), ([219, 2], [219, 0])] {
+        let (new, old) = (tree.at(&new).unwrap(), tree.at(&old).unwrap());
+        assert_eq!(new.name, old.name);
+        assert_eq!(shape(new), shape(old));
+    }
+    assert!(matches!(read_pad(&tree).function, Function::Effect { .. }));
+}
+
+/// The place is empty, but an earlier pad left its voice effects.
+fn with_left_voices() -> Node {
+    let mut tree = streamer_x();
+    add(&mut tree, &[219], 2, voices(9));
+    set(&mut tree, &[219, 2], "reverbOn", Value::Bool(true));
+    tree
+}
+
+#[test]
+fn left_voice_effects_are_set_to_their_defaults_first() {
+    let tree = with_left_voices();
+    for kind in Kind::ALL {
+        let messages = made(&tree, kind);
+        let left = [
+            ("reverbOn", Value::Bool(false)),
+            ("reverbLowCut", Value::Double(0.6661456227302551)),
+            ("reverbHighCut", Value::Double(0.3333245515823364)),
+            ("reverbModel", level(0.6)),
+            ("echoDelay", level(0.165)),
+            ("pitchShiftSemitones", level(7.0)),
+            ("distortionIntensity", level(0.7)),
+        ];
+        assert_eq!(messages[..left.len()], sets(&VOICES, &left));
+        assert_eq!(messages[left.len()], ADD_PAD);
+        assert!(!messages.iter().any(|message| message == ADD_VOICES));
+
+        let tree = after(tree.clone(), &messages);
+        let block = tree.at(&[219, 2]).unwrap();
+        for (name, value) in recorded_voices() {
+            assert_eq!(block.property(name), Some(&value), "{name}");
+        }
+        assert_eq!(tree.at(&[219]).unwrap().children.len(), 3);
+    }
+}
+
+#[test]
+fn a_pad_is_only_made_where_everything_is_as_expected() {
+    let is_open = |tree: &Node, slot: Slot| {
+        let made = Kind::ALL.map(|kind| slot.make(tree, kind).is_some());
+        assert!(made.iter().all(|is_made| *is_made == made[0]));
+        made[0]
+    };
+    let empty = {
+        let mut tree = streamer_x();
+        for node in [217, 219] {
+            while !tree.at(&[node]).unwrap().children.is_empty() {
+                assert!(tree.apply(&[node], Change::ChildRemoved { index: 0 }));
+            }
+        }
+        tree
+    };
+    for bank in 0..5 {
+        for position in 0..4 {
+            let slot = Slot::new(bank, position);
+            assert!(is_open(&empty, slot), "{}", slot.name());
+        }
+    }
+
+    assert!(!is_open(&with_pad(EFFECT), place()));
+
+    let mut tree = streamer_x();
+    let mut nameless = pad(9, EFFECT);
+    nameless.properties.retain(|(name, _)| name != "padIdx");
+    add(&mut tree, &[217], 8, nameless);
+    assert!(!is_open(&tree, place()));
+
+    let mut tree = with_left_voices();
+    assert!(is_open(&tree, place()));
+    add(&mut tree, &[219], 3, voices(9));
+    assert!(!is_open(&tree, place()));
+
+    let mut tree = streamer_x();
+    let mut block = voices(9);
+    block.properties.retain(|(name, _)| name != "robotMix");
+    add(&mut tree, &[219], 2, block);
+    assert!(!is_open(&tree, place()));
+    set(&mut tree, &[219, 2], "robotMix", Value::Int(0));
+    assert!(!is_open(&tree, place()));
+    set(&mut tree, &[219, 2], "robotMix", Value::Double(0.0));
+    assert!(is_open(&tree, place()));
+}
+
+#[test]
+fn only_a_pad_that_can_be_cleared_and_made_changes_its_type() {
+    let codes = [EFFECT, MIXER, MIDI];
+    for (now, code) in Kind::ALL.into_iter().zip(codes) {
+        let tree = with_pad(code);
+        for kind in Kind::ALL {
+            let question = place().change_question(&tree, kind);
+            assert_eq!(question.is_some(), kind != now, "{now:?} to {kind:?}");
+        }
+    }
+    let is_locked = |tree: &Node, slot: Slot| {
+        let mut kinds = Kind::ALL.into_iter();
+        kinds.all(|kind| slot.change_question(tree, kind).is_none())
+    };
+    assert!(is_locked(&with_pad(SOUND), place()));
+    for name in ["padActive", "padMixerCensorCustom"] {
+        let mut tree = with_pad(MIXER);
+        set(&mut tree, &[217, 8], name, Value::Bool(true));
+        assert!(is_locked(&tree, place()), "{name}");
+    }
+    // Two blocks of voice effects: it can be cleared, but no new one made.
+    let mut tree = with_pad(EFFECT);
+    add(&mut tree, &[219], 3, voices(9));
+    assert!(place().clear(&tree).is_some());
+    assert!(is_locked(&tree, place()));
+}
+
+#[test]
+fn the_colors_of_new_pads_start_again_after_the_last() {
+    for (bank, position, color) in [(0, 0, 0), (2, 3, 11), (3, 0, 0), (4, 1, 5)] {
+        let slot = Slot::new(bank, position);
+        let mut tree = streamer_x();
+        while !tree.at(&[217]).unwrap().children.is_empty() {
+            assert!(tree.apply(&[217], Change::ChildRemoved { index: 0 }));
+        }
+        let writes = slot.make(&tree, Kind::Mixer).unwrap();
+        assert_eq!(
+            sent(writes.last().cloned()),
+            expected(&[217, 0], "padColourIndex", &Value::Int(color))
+        );
+    }
 }

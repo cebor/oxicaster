@@ -3,7 +3,7 @@
 //! oxicaster may change.
 //!
 //! Everything here is confirmed on Felix's Streamer X (firmware 1.2.1) by dumps
-//! and USB recordings of the RØDECaster App, of 2026-12-23, 24 and 27. `SPEC.md`
+//! and USB recordings of the RØDECaster App, of 2026-12-23, 24, 27 and 28. `SPEC.md`
 //! has the evidence.
 //!
 //! A `Write` can only be made here, for a setting marked as `changeable`. The
@@ -14,7 +14,7 @@ mod pads;
 mod tests;
 
 pub use pads::{
-    Dot, Function, Message, MixerReading, NAME_LENGTH, PadReading, Send, Slot, Trigger,
+    Dot, Function, Kind, Message, MixerReading, NAME_LENGTH, PadReading, Send, Slot, Trigger,
     TriggerReading, Voice, VoiceReading, can_be_in_name, count_banks, device_bank, first_voice,
     read_dots, read_pads,
 };
@@ -201,10 +201,12 @@ pub enum Group {
     Pads,
     /// Taking pads away.
     ClearPads,
+    /// Making pads.
+    MakePads,
 }
 
 impl Group {
-    pub const ALL: [Self; 7] = [
+    pub const ALL: [Self; 8] = [
         Self::MixLevels,
         Self::Gain,
         Self::Effects,
@@ -212,6 +214,7 @@ impl Group {
         Self::Input,
         Self::Pads,
         Self::ClearPads,
+        Self::MakePads,
     ];
 }
 
@@ -897,20 +900,9 @@ impl Setting {
     ) -> Option<Write> {
         let control = self.control(nodes)?;
         let (spot, node) = self.node(nodes)?;
-        let path = spot.path();
-        let value = new(control, node.property(self.property.name)?)?;
-        let mut message = encode_start(1, &path);
-        encode_text(&mut message, self.property.name);
-        encode_value(&mut message, &value)?;
-        Some(Write {
-            group: self.property.group?,
-            path,
-            edit: Edit::Set {
-                name: self.property.name,
-                value,
-            },
-            report: frame(&message)?,
-        })
+        let name = self.property.name;
+        let value = new(control, node.property(name)?)?;
+        Write::new(self.property.group?, spot.path(), Edit::Set { name, value })
     }
 }
 
@@ -937,17 +929,54 @@ pub struct Write {
     path: Path,
     edit: Edit,
     report: [u8; 256],
+    asks_for_state: bool,
 }
 
 #[derive(Clone)]
 enum Edit {
-    /// A new value for a property the device has, in the type it has there.
+    /// A new value for a property the device has, in the type it has there, or one
+    /// of a node that was just added.
     Set { name: &'static str, value: Value },
     /// Takes the child with this index away.
     Remove { index: usize },
+    /// Adds an empty child with this name at this index.
+    Add { index: usize, node: &'static str },
 }
 
 impl Write {
+    /// `None` when it does not fit into one report.
+    fn new(group: Group, path: Path, edit: Edit) -> Option<Self> {
+        let message = match &edit {
+            Edit::Set { name, value } => {
+                let mut message = encode_start(1, &path);
+                encode_text(&mut message, name);
+                encode_value(&mut message, value)?;
+                message
+            }
+            Edit::Remove { index } => {
+                let mut message = encode_start(4, &path);
+                encode_size(&mut message, *index);
+                message
+            }
+            Edit::Add { index, node } => {
+                let mut message = encode_start(3, &path);
+                encode_size(&mut message, *index);
+                encode_text(&mut message, node);
+                // No properties and no children.
+                encode_size(&mut message, 0);
+                encode_size(&mut message, 0);
+                message
+            }
+        };
+        Some(Self {
+            group,
+            report: frame(&message)?,
+            asks_for_state: matches!(edit, Edit::Remove { .. }),
+            path,
+            edit,
+        })
+    }
+
     pub fn group(&self) -> Group {
         self.group
     }
@@ -957,7 +986,12 @@ impl Write {
         &self.report
     }
 
+    /// Never true while a pad is made: some of its properties are written twice, and
+    /// the device has to get both.
     pub fn is_same_setting(&self, other: &Self) -> bool {
+        if [self.group, other.group].contains(&Group::MakePads) {
+            return false;
+        }
         match (&self.edit, &other.edit) {
             (
                 Edit::Set { name, .. },
@@ -969,18 +1003,22 @@ impl Write {
         }
     }
 
-    /// Whether other nodes have another path after it.
-    pub fn moves_nodes(&self) -> bool {
-        matches!(self.edit, Edit::Remove { .. })
+    /// Whether the device has to send its state again after it.
+    pub fn asks_for_state(&self) -> bool {
+        self.asks_for_state
     }
 
-    /// Whether the state tree already has this value.
+    /// Whether the state tree already has this value. Like in `is_same_setting`,
+    /// never true while a pad is made.
     pub fn is_in(&self, tree: &Node) -> bool {
+        if self.group == Group::MakePads {
+            return false;
+        }
         match &self.edit {
             Edit::Set { name, value } => {
                 tree.at(&self.path).and_then(|node| node.property(name)) == Some(value)
             }
-            Edit::Remove { .. } => false,
+            Edit::Remove { .. } | Edit::Add { .. } => false,
         }
     }
 
@@ -992,6 +1030,14 @@ impl Write {
                 value: value.clone(),
             },
             Edit::Remove { index } => Change::ChildRemoved { index: *index },
+            Edit::Add { index, node } => Change::ChildAdded {
+                index: *index,
+                node: Node {
+                    name: (*node).to_owned(),
+                    properties: Vec::new(),
+                    children: Vec::new(),
+                },
+            },
         };
         (self.path.clone(), change)
     }

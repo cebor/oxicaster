@@ -32,6 +32,7 @@ const APPROVED: &[Group] = &[
     Group::Input,
     Group::Pads,
     Group::ClearPads,
+    Group::MakePads,
 ];
 
 const VENDOR: &str = "000019F7";
@@ -41,7 +42,8 @@ const STREAMER_X_MULTITRACK: &str = "00000055";
 const CONTROL_INTERFACE: &str = "06";
 
 /// The `bcdDevice` of the release on which the positions of the mix levels were
-/// confirmed (`docs/adr/0001-write-mix-levels-by-position.md`).
+/// confirmed (`docs/adr/0001-write-mix-levels-by-position.md`), and from which the
+/// properties of a new pad are known.
 const KNOWN_RELEASE: &str = "0121";
 
 /// The report descriptor of the control interface, read from a Streamer X
@@ -204,13 +206,15 @@ pub struct Device {
 #[derive(Clone, Debug, Default)]
 pub struct Access {
     pub groups: Vec<Group>,
-    /// The mix levels are approved, but not for the firmware of this device.
+    /// Mix levels or new pads are approved, but not for the firmware of this device.
     pub unknown_release: bool,
 }
 
 impl Access {
     fn new(approved: &[Group], is_known_release: bool) -> Self {
-        let is_usable = |group: &Group| is_known_release || *group != Group::MixLevels;
+        let is_usable = |group: &Group| {
+            is_known_release || !matches!(group, Group::MixLevels | Group::MakePads)
+        };
         Self {
             groups: approved.iter().copied().filter(is_usable).collect(),
             unknown_release: !approved.iter().all(is_usable),
@@ -598,7 +602,7 @@ mod tests {
     }
 
     #[test]
-    fn an_unknown_release_locks_the_mix_levels_only() {
+    fn an_unknown_release_locks_mix_levels_and_new_pads() {
         let known = Access::new(APPROVED, true);
         assert_eq!(known.groups, APPROVED);
         assert!(!known.unknown_release);
@@ -607,7 +611,7 @@ mod tests {
         let others: Vec<_> = APPROVED
             .iter()
             .copied()
-            .filter(|group| *group != Group::MixLevels)
+            .filter(|group| ![Group::MixLevels, Group::MakePads].contains(group))
             .collect();
         assert_eq!(unknown.groups, others);
         assert!(unknown.unknown_release);

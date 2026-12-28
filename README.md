@@ -74,7 +74,7 @@ Punch set the effects for you.
 | Effect, mixer and MIDI pads that exist | ✅ | ✅ |
 | Sound pads | name and color | – |
 | Clearing effect, mixer and MIDI pads | – | ✅ |
-| Making pads | – | – |
+| Making effect, mixer and MIDI pads, and changing their type | – | ✅ |
 
 Out of scope: firmware updates and the multitrack mode.
 

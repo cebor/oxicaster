@@ -10,11 +10,15 @@ use super::SETTLE;
 use crate::backup;
 use crate::device::{Access, Source, Writer};
 use crate::session::{Dump, Error, Event, Session};
-use crate::settings::Write;
+use crate::settings::{Group, Write};
 use crate::state::Message;
 
 /// Shortest time between two values of a setting, as in the RØDECaster App.
 const PACE: Duration = Duration::from_millis(20);
+
+/// Time between two messages that make a pad. The RØDECaster App leaves 1 to
+/// 100 ms; bursts made nodes twice (reported: CasterManager c01b150).
+const STEP: Duration = Duration::from_millis(5);
 
 /// What the session thread tells the app.
 pub enum Update {
@@ -96,9 +100,11 @@ fn send_changes(mut writer: Writer, changes: &mpsc::Receiver<Write>, app: &Sende
     while let Ok(first) = changes.recv() {
         for change in &newest(first, changes.try_iter()) {
             let sent = writer.change(change).and_then(|()| {
-                if change.moves_nodes() {
+                if change.asks_for_state() {
                     std::thread::sleep(SETTLE);
                     writer.ask_for_state()?;
+                } else if change.group() == Group::MakePads {
+                    std::thread::sleep(STEP);
                 }
                 Ok(())
             });
@@ -125,7 +131,7 @@ fn newest(first: Write, newer: impl Iterator<Item = Write>) -> Vec<Write> {
 mod tests {
     use super::*;
     use crate::samples::{EFFECT, with_pad};
-    use crate::settings::{self, Slot};
+    use crate::settings::{self, Kind, Slot};
 
     #[test]
     fn only_the_newest_value_of_a_setting_is_sent() {
@@ -163,5 +169,8 @@ mod tests {
             sent(vec![clear(), level(0.1), clear()]),
             reports(vec![clear(), level(0.1), clear()])
         );
+        // Some properties of a new pad are written twice.
+        let make = || Slot::new(2, 0).make(&tree, Kind::Effect).unwrap();
+        assert_eq!(sent(make()), reports(make()));
     }
 }

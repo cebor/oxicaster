@@ -321,7 +321,7 @@ fn sound_pads_and_empty_places_can_only_be_looked_at() {
     app.ctl(&["type", "x"]);
     app.ctl(&["key", "enter"]);
     app.tap("#pad-8");
-    app.shows("This pad is empty. oxicaster cannot make pads yet.");
+    app.shows("What should this pad do?");
     app.ctl(&["type", "x"]);
     app.ctl(&["key", "enter"]);
     assert_eq!(link.changes(), NOTHING);
@@ -427,6 +427,192 @@ fn clears_a_pad_and_reads_the_state_again() {
     let trim = property_changed(&[1, 0], "padGain", level(-11.9));
     assert_eq!(link.changes(), [trim]);
     app.hides("did not clear");
+}
+
+/// The pad oxicaster makes bottom left on bank 3.
+fn new_pad(kind: i32, name: &'static str) -> N {
+    let mut props = vec![
+        ("padColourIndex", V::Int(9)),
+        ("padType", V::Int(kind)),
+        ("padName", V::Text(name)),
+        ("padTriggerMode", V::Int(1)),
+        ("padTriggerSend", V::Int(2)),
+        ("padTriggerControl", V::Int(9)),
+        ("padTriggerChannel", V::Int(1)),
+        ("padTriggerOn", V::Int(127)),
+        ("padGain", V::Double(-12.0)),
+        ("padIdx", V::Int(9)),
+    ];
+    for name in [
+        "padPlayMode",
+        "padMixerMode",
+        "padMixerTriggerMode",
+        "padRCVSyncPadType",
+        "padEffectInput",
+        "padEffectTriggerMode",
+        "padSIPPhoneBookEntry",
+        "padSIPCallSlot",
+        "padSIPFlashState",
+        "padTriggerType",
+        "padTriggerOff",
+    ] {
+        props.push((name, V::Int(0)));
+    }
+    for name in [
+        "padProgress",
+        "padEnvStart",
+        "padEnvFadeIn",
+        "padEnvFadeOut",
+        "padEnvStop",
+        "padMixerFadeInSeconds",
+        "padMixerFadeOutSeconds",
+    ] {
+        props.push((name, V::Double(0.0)));
+    }
+    for name in ["padFilePath", "padMixerCensorFilePath"] {
+        props.push((name, V::Text("")));
+    }
+    for name in [
+        "padActive",
+        "padLoop",
+        "padReplay",
+        "padMixerCensorCustom",
+        "padMixerFadeExcludeHost",
+        "padMixerBackChannelMic2",
+        "padMixerBackChannelMic3",
+        "padMixerBackChannelMic4",
+        "padMixerBackChannelUsb1Comms",
+        "padMixerBackChannelUsb2Main",
+        "padMixerBackChannelBluetooth",
+        "padMixerBackChannelCallMe1",
+        "padMixerBackChannelCallMe2",
+        "padMixerBackChannelCallMe3",
+        "padSIPQdLock",
+        "padTriggerCustom",
+        "padIsInternal",
+    ] {
+        props.push((name, V::Bool(false)));
+    }
+    n("PAD", props, vec![])
+}
+
+/// What the device has after a new pad was made in `two_pads(false)`.
+fn with_new_pad(kind: i32, name: &'static str) -> N {
+    let mut tree = two_pads(false);
+    tree.children[1].children.push(new_pad(kind, name));
+    let block = &mut tree.children[2].children[0];
+    for (name, value) in &mut block.props {
+        *value = match *name {
+            "reverbLowCut" => V::Double(0.6661456227302551),
+            "reverbHighCut" => V::Double(0.3333245515823364),
+            "reverbModel" => level(0.6),
+            "echoDelay" => level(0.165),
+            "pitchShiftSemitones" => V::Double(7.0),
+            "distortionIntensity" => level(0.7),
+            _ => continue,
+        };
+    }
+    tree
+}
+
+/// Takes the messages that make a pad in `two_pads(false)`, and the question for
+/// the state after them.
+fn expect_new_pad(link: &mut Link, kind: i32, name: &'static str) {
+    let set = |name, v| property_changed(&[1, 1], name, v);
+    // The voice effects that are not at their defaults.
+    for _ in 0..6 {
+        let message = link.next_change();
+        assert_eq!(message[..7], [1, 1, 2, 1, 2, 0, message[6]]);
+    }
+    assert_eq!(
+        link.next_change(),
+        child_added(&[1], 1, &n("PAD", vec![], vec![]))
+    );
+    let messages: Vec<_> = (0..50).map(|_| link.next_change()).collect();
+    assert_eq!(messages[46], set("padIdx", V::Int(9)));
+    assert_eq!(
+        messages[47..],
+        [
+            set("padType", V::Int(kind)),
+            set("padName", V::Text(name)),
+            set("padColourIndex", V::Int(9)),
+        ]
+    );
+    link.expect_handshake();
+}
+
+#[test]
+fn makes_a_pad_and_reads_the_state_again() {
+    for is_made in [true, false] {
+        let (app, mut link, _device, _scratch) = connected(&two_pads(false));
+        app.tap("#page-pads");
+        app.tap("#pad-9");
+        app.shows("What should this pad do?");
+        app.tap("#make-mixer");
+        expect_new_pad(&mut link, MIXER, "Mixer10");
+        app.tap("#pad-8");
+        app.shows("Waiting for the Streamer X.");
+        app.hides("id=make-mixer ");
+        app.tap("#pad-9");
+        app.hides("id=clear-pad ");
+        app.hides("id=pad-kind-midi ");
+        assert_eq!(link.changes(), NOTHING);
+
+        if is_made {
+            link.send(&full_sync(&with_new_pad(MIXER, "Mixer10")));
+            app.ctl(&["wait-for", "#clear-pad"]);
+            app.shows("Mixer pad");
+            app.shows("Mixer10");
+            app.hides("did not make");
+            app.hides("not as oxicaster made it");
+        } else {
+            link.send(&full_sync(&two_pads(false)));
+            app.shows("The Streamer X did not make the pad: Bank 3, bottom left.");
+            app.shows("What should this pad do?");
+        }
+        assert_eq!(link.changes(), NOTHING);
+    }
+}
+
+#[test]
+fn a_pad_changes_its_type() {
+    let (app, mut link, _device, _scratch) = clearing();
+    app.tap("#pad-kind-effect");
+    app.hides("id=confirm ");
+    app.tap("#pad-kind-midi");
+    app.shows_part("on bank 3 to a MIDI pad? Its name, color and values are lost.");
+    app.tap("#cancel");
+    app.ctl(&["wait-gone", "#cancel"]);
+    assert_eq!(link.changes(), NOTHING);
+
+    app.tap("#pad-kind-midi");
+    app.tap_when_shown("#confirm");
+    assert_eq!(link.next_change(), child_removed(&[1], 0));
+    link.expect_handshake();
+    assert_eq!(link.changes(), NOTHING);
+    link.send(&full_sync(&two_pads(false)));
+    expect_new_pad(&mut link, MIDI, "MIDI10");
+    link.send(&full_sync(&with_new_pad(MIDI, "MIDI10")));
+    app.ctl(&["wait-for", "#clear-pad"]);
+    app.shows("MIDI pad");
+    app.shows("MIDI10");
+    app.hides("did not make");
+    app.hides("not as oxicaster made it");
+    assert_eq!(link.changes(), NOTHING);
+}
+
+#[test]
+fn pads_are_made_on_every_bank_with_known_pads() {
+    let (app, mut link, _device, _scratch) = connected(&two_pads(true));
+    app.tap("#page-pads");
+    for bank in ["#bank-1", "#bank-4"] {
+        app.tap(bank);
+        app.ctl(&["wait-for", "#make-effect"]);
+    }
+    link.send(&child_added(&[1], 2, &n("PAD", vec![], vec![])));
+    app.shows("The pads on the device are not as oxicaster knows them, so it makes none.");
+    app.hides("id=make-");
+    assert_eq!(link.changes(), NOTHING);
 }
 
 /// What the RØDECaster App sent when it cleared the pad.

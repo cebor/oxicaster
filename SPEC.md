@@ -12,7 +12,7 @@ What oxicaster does, the protocol it speaks, and the evidence for both. As of
 
 **Evidence.** Unless marked, a statement about the device is confirmed on Felix's
 Streamer X, by a dump, by the USB recording of the RØDECaster App or by a test
-with oxicaster, of 2026-12-23, 24 and 27. Other statements carry a mark:
+with oxicaster, of 2026-12-23, 24, 27 and 28. Other statements carry a mark:
 
 - **Reported**: from another project, mostly about a RØDECaster Pro II or Duo.
   The project is named; its commit is under [Sources](#sources).
@@ -34,7 +34,7 @@ physical faders, and RØDE makes the RØDECaster App only for Windows and macOS.
 | Effect, mixer and MIDI pads that exist | yes | yes |
 | Sound pads | name, color | not yet; loading sounds comes last |
 | Clearing effect, mixer and MIDI pads | – | yes |
-| Making pads and changing their type | – | not yet |
+| Making effect, mixer and MIDI pads, and changing their type | – | yes |
 
 Out of scope: firmware updates (they can brick the device) and UNIFY/multitrack.
 
@@ -86,7 +86,12 @@ Fixed decisions:
   ([ADR 0001](docs/adr/0001-write-mix-levels-by-position.md)).
 - **Only approved groups** (`APPROVED` in `src/device.rs`) reach the real device:
   mix levels, gain, effects, selection, input, pads. Of the pads, only effect, mixer
-  and MIDI pads that exist, on every bank since the test on bank 3.
+  and MIDI pads: changing, clearing and making them on every bank since the tests on
+  bank 3.
+- **Nodes are removed and added only for pads**: "child removed" clears one, "child
+  added" makes one. All other changes are "property changed". What is sent for a new pad
+  are the constants of the recording ([4.7](#47-pads)), only when all pads and effect
+  blocks in the tree look as expected, and only on `bcdDevice` 0x0121.
 - **A backup first.** Each connect saves the dump to `oxicaster/` in the state
   directory of the user, readable only by the user. The last ten stay. Without a
   backup, nothing can be changed.
@@ -120,8 +125,9 @@ Fixed decisions:
 - Choosing a microphone in the app selects it on the device, and the app follows
   when it is selected there.
 - The page of the pads shows a bank without changing the one on the device, and
-  choosing an effect pad leaves it off. `padEffectInput`, `padActive`,
-  `GUI.selectedBank` and `SYSTEM.transferModeType` are never written.
+  choosing an effect pad leaves it off. `GUI.selectedBank` and
+  `SYSTEM.transferModeType` are never written, `padEffectInput` and `padActive` (only as
+  `false`) only while a pad is made.
 - A name of a pad is sent once, when the user leaves the field, with at most 40
   characters. The numbers of a MIDI pad can be typed too: they are sent once, with Enter
   or when the user leaves the field, and are brought into their range; Escape discards
@@ -130,7 +136,13 @@ Fixed decisions:
 - "Clear pad" asks first. It is offered only for a pad that is off and plays no sound
   of its own, because the recording shows no other case. Then oxicaster reads the
   whole state again
-  ([ADR 0002](docs/adr/0002-read-the-state-again-after-clearing-a-pad.md)).
+  ([ADR 0002](docs/adr/0002-read-the-state-again-after-clearing-or-making-a-pad.md)).
+- An empty place shows three tiles: effect, mixer and MIDI pad. One click makes the pad,
+  with the values of the RØDECaster App. oxicaster then reads the state again and
+  compares the pad with what it sent; it reports a difference and repairs nothing.
+- The type of a pad can be changed where "Clear pad" is offered and pads can be made. It
+  asks first, because everything of the old pad is lost. The new pad is made only when
+  the state shows that the old one is gone.
 - When nodes move in the state tree, a held fader is dropped.
 - A change made on the device moves the control in the app, except while the user
   holds it.
@@ -473,8 +485,9 @@ reached again with oxicaster.
 
 ### 4.7 Pads
 
-oxicaster changes the values of effect, mixer and MIDI pads that exist.
-The device takes them with `transferModeType` 0 (own dumps of 2026-12-27).
+oxicaster changes the values of effect, mixer and MIDI pads, clears them and makes them.
+The device takes all of this with `transferModeType` 0 (own dumps of 2026-12-27 and, for
+making pads and changing their type, of 2026-12-28).
 Recorded on 2026-12-27: the RØDECaster App made one pad on bank 3 an effect, mixer and
 MIDI pad in turn and moved every control. Sound pads and the custom sound of censor were
 left out.
@@ -499,13 +512,29 @@ in the `EFFECTS_PARAMETERS` of `PADEFFECTS` with the same `effectsIdx`.
   it closes. Changes of values and clearing do not need this. Pads and ducking could be heard
   meanwhile.
 - **New pad**: "child added" with an empty node, then one "property changed" for each
-  property, `padIdx` last. The same for the effect block, if there is none.
+  property, `padIdx` last. The same for the effect block, if there is none. Then the
+  type's own properties, `padType`, `padName` and `padColourIndex`.
 - **Other type**: the effect block back to its defaults, `PAD` removed, and a new one
   added. Name, color and all values are lost, so the app asks first.
 - **Clear**: `PAD` removed (`04 01 01 01 d9 01 08` for child 8 of node 217). The effect
   block stays, and is used again by the next pad there. It was still in the dump
   afterwards.
 - Choosing an effect pad or its Latching sets `padActive` to `true`.
+
+**New pad.** The values the RØDECaster App starts with, which oxicaster sends too. The full
+lists are `new_pad` and `new_voices` in `src/settings/pads.rs`. What is not named here is 0,
+`false` or empty.
+
+|Where|Values|
+|---|---|
+|All pads|`padGain` -12, `padTriggerMode` 1, `padTriggerSend` 2, `padTriggerControl` = `padIdx`, `padTriggerChannel` 1, `padTriggerOn` 127|
+|Effect block|`reverbMix`, `echoMix`, `echoLowCut`, `echoHighCut`, `echoDecay` 0.5, `reverbLowCut` 0.666, `reverbHighCut` 0.333, `reverbModel` 0.6, `echoDelay` 0.165, `pitchShiftSemitones` 7, `distortionIntensity` 0.7|
+|Effect pad|`padEffectInput` 7, `padEffectTriggerMode` 1|
+|Name|`Effect`, `Mixer` or `Trigger` and `padIdx` + 1; oxicaster writes `MIDI` instead of `Trigger`|
+|Color|`padIdx`, seen for 9 to 11; oxicaster takes it modulo 12 (assumed)|
+
+oxicaster leaves `padActive` of a new effect pad `false`. An effect block that is left from
+an earlier pad is set to these values first.
 
 **All pads:**
 
@@ -598,6 +627,7 @@ Take this into account when comparing dumps around a session of that app.
 |P48, Instrument, gain for instruments|a dump after each write, with P48 on its own and in both orders with Instrument; after putting everything back, 0 of 3164 entries differed|
 |USB recording of the RØDECaster App with one pad on bank 3|no write to a pad of bank 1 or 2; the dump after it differed from the one before only in the effect block left behind and the value of [4.9](#49-what-the-rødecaster-app-writes-when-it-connects)|
 |Values of an effect, mixer and MIDI pad on bank 3, changed with oxicaster in two rounds|the dumps after them differed from the ones before in 25 and 16 values: only of these three pads, the effect block of the first, and `duckerDepth`. The second has a new name, the excluded Microphone, and the MIDI message, channel and values|
+|An effect pad and a mixer pad made on bank 3, the second then changed to a MIDI pad|the dump after it differed from the one before only in these two pads, their effect blocks, which had the values sent, and the selected bank|
 |An effect pad cleared with oxicaster, then the color of the mixer pad behind it|the dump after it differed from the one before only in the missing `PAD` and that color|
 |Live displays|tested with Felix's voice|
 
@@ -617,7 +647,6 @@ and conversion, and is done when a fresh dump has the written value.
 - Is the gain of Wireless in dB?
 - Do mix levels follow the dB table of the Pro II?
 - What is the HID interface of `19f7:0051` for?
-- Can pads be made without `transferModeType` 2?
 - Does the device show another empty bank once bank 4 has a pad?
 - What does `padEffectInput` 7 mean, and does an effect pad act on Headset and Wireless?
 - How do the cuts, delay and decay of reverb and echo convert between their ends?

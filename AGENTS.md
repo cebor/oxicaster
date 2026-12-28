@@ -23,15 +23,18 @@ These rules outrank every task:
   Even then Felix makes the changes, in the app: an agent never changes a
   setting of the real device unless he allows that very test.
 - **`padMixerMode` 3 is never offered**: it reset a Streamer X. Only effect, mixer
-  and MIDI pads that exist are written or cleared (`settings/pads.rs`). After
-  clearing one, nothing is written until the state was read again
-  (`docs/adr/0002-read-the-state-again-after-clearing-a-pad.md`).
+  and MIDI pads are written, cleared or made (`settings/pads.rs`). Pads are made, and
+  get another type, through `Slot::make` only, with the constants from the USB
+  recording. `padType` of an existing pad and `transferModeType` are never written. After
+  clearing or making a pad, nothing is written until the state was read again
+  (`docs/adr/0002-read-the-state-again-after-clearing-or-making-a-pad.md`).
 - **Never touch firmware.** Report 1 sends `N` (0x4E) and nothing else: `U`
   (0x55) starts a firmware flash, `M` (0x4D) update mode. The code has a fixed
   command for it, no function that takes a byte.
 - **Property writes go through an allowlist** (`changeable` in `settings.rs`),
   and only to properties the node already has in the current state tree, in
-  the same type. No command writes a setting. Blind writes left permanent
+  the same type; the one exception is a node that `Slot::make` has just added.
+  No command writes a setting. Blind writes left permanent
   bogus properties on a Pro II.
 - **Find nodes at run time** by name plus `inputId`/`channelInputSource`,
   never by a fixed index. The mix levels have no such id: `settings.rs` finds
@@ -66,7 +69,7 @@ device, and never while the app is open.
 | `src/mirror/link.rs` | the threads that read a session and send the changes |
 | `src/samples.rs` | state trees for the tests in the crate |
 | `src/settings.rs` | settings of the channels, their source and confirmation; the allowlist and the encoder for changes |
-| `src/settings/pads.rs` | settings of the pads, and which pads can be changed |
+| `src/settings/pads.rs` | settings of the pads, which pads can be changed, and clearing and making them |
 | `src/backup.rs` | the dump saved before anything can be changed |
 | `src/cli.rs` | arguments, `dump` |
 | `src/sound.rs` | the stream mix from PipeWire, its levels and spectrum |

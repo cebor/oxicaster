@@ -2,7 +2,8 @@
 //! in it, and the rules for what may be changed now.
 //!
 //! The device does not confirm a change. While the mirror may differ from it,
-//! nothing can be changed: `docs/adr/0002-read-the-state-again-after-clearing-a-pad.md`.
+//! nothing can be changed:
+//! `docs/adr/0002-read-the-state-again-after-clearing-or-making-a-pad.md`.
 
 pub mod link;
 
@@ -13,7 +14,7 @@ use std::time::Duration;
 use self::link::Update;
 use crate::device::Access;
 use crate::session::Event;
-use crate::settings::{self, Control, Group, Reset, Setting, Slot, Source, Step, Write};
+use crate::settings::{self, Control, Group, Kind, Reset, Setting, Slot, Source, Step, Write};
 use crate::state::{Change, Message, Node, Path, Shift, Value};
 
 /// How long the device gets to change what follows from a change. In the USB
@@ -57,6 +58,17 @@ impl Trouble {
     }
 }
 
+/// What the device did not do with a pad as it was told.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum PadTrouble {
+    /// It did not clear it.
+    Kept(Slot),
+    /// It did not make it.
+    Missing(Slot),
+    /// It made it with other values.
+    Different(Slot),
+}
+
 /// A reset of effects on its way. Its steps flip Advanced.
 pub struct Resetting {
     pub source: Source,
@@ -69,7 +81,13 @@ pub struct Resetting {
 enum Busy {
     /// A pad is being cleared, and the device has not sent its state again: if it
     /// kept the pad, the pads behind it are not where the mirror has them.
-    Clearing(Slot),
+    Clearing {
+        slot: Slot,
+        /// What to make there once the old pad is gone.
+        then: Option<Kind>,
+    },
+    /// A pad is being made, and the device has not sent its state again.
+    Making(Slot),
     Resetting(Resetting),
 }
 
@@ -109,7 +127,7 @@ pub struct Mirror {
     tree: Option<Node>,
     access: Access,
     trouble: Trouble,
-    kept: Option<Slot>,
+    pad_trouble: Option<PadTrouble>,
     busy: Option<Busy>,
     changes: Option<mpsc::Sender<Write>>,
     news: Vec<News>,
@@ -133,12 +151,17 @@ impl Mirror {
         &self.trouble
     }
 
-    /// A pad the device did not clear.
-    pub fn kept(&self) -> Option<Slot> {
-        self.kept
+    /// What went wrong with the last pad that was cleared or made.
+    pub fn pad_trouble(&self) -> Option<PadTrouble> {
+        self.pad_trouble
     }
 
-    /// Whether the mix levels are locked because of the firmware.
+    /// Whether the state is awaited after a pad was cleared or made.
+    pub fn is_waiting(&self) -> bool {
+        matches!(self.busy, Some(Busy::Clearing { .. } | Busy::Making(_)))
+    }
+
+    /// Whether mix levels and new pads are locked because of the firmware.
     pub fn unknown_release(&self) -> bool {
         self.access.unknown_release
     }
@@ -169,7 +192,7 @@ impl Mirror {
             None => true,
             // It is no part of what is reset.
             Some(Busy::Resetting(_)) => group == Group::Selection,
-            Some(Busy::Clearing(_)) => false,
+            Some(Busy::Clearing { .. } | Busy::Making(_)) => false,
         };
         is_free && self.is_approved(group)
     }
@@ -196,7 +219,7 @@ impl Mirror {
         self.access = Access::default();
         self.trouble.write = None;
         self.trouble.backup = None;
-        self.kept = None;
+        self.pad_trouble = None;
         self.busy = None;
         self.changes = Some(changes);
     }
@@ -224,18 +247,10 @@ impl Mirror {
             Update::Event(Event::Name(name)) => self.device = Some(name),
             // Without a dump, the tree is that of an earlier session.
             Update::Event(_) if !self.is_connected() => {}
-            Update::Event(Event::Message(Message::State(tree))) => {
-                if let Some(Busy::Clearing(slot)) = self.busy {
-                    self.kept = Some(slot).filter(|slot| slot.is_taken(&tree));
-                    self.busy = None;
-                }
-                self.tree = Some(tree);
-                self.news.push(News::Replaced);
-            }
+            Update::Event(Event::Message(Message::State(tree))) => self.replace(tree),
             // The state that is on its way contains it, and until then the paths
             // of the device may differ from those of the mirror.
-            Update::Event(Event::Message(Message::Change { .. }))
-                if matches!(self.busy, Some(Busy::Clearing(_))) => {}
+            Update::Event(Event::Message(Message::Change { .. })) if self.is_waiting() => {}
             Update::Event(Event::Message(Message::Change { path, change })) => {
                 self.change(path, change);
             }
@@ -248,6 +263,41 @@ impl Mirror {
         }
         if !self.is_open() {
             self.busy = None;
+        }
+    }
+
+    /// Takes the state the device sent again, and goes on with what waited for it.
+    fn replace(&mut self, tree: Node) {
+        let mut next = None;
+        match self.busy {
+            Some(Busy::Clearing { slot, then }) => {
+                self.busy = None;
+                if slot.is_taken(&tree) {
+                    self.pad_trouble = Some(PadTrouble::Kept(slot));
+                } else {
+                    next = then.map(|kind| (slot, kind));
+                }
+            }
+            Some(Busy::Making(slot)) => {
+                self.busy = None;
+                // Until now the mirror has the pad as it was sent.
+                let made = self.tree.as_ref();
+                self.pad_trouble = if !slot.is_taken(&tree) {
+                    Some(PadTrouble::Missing(slot))
+                } else if !made.is_some_and(|made| slot.is_as_made(made, &tree)) {
+                    Some(PadTrouble::Different(slot))
+                } else {
+                    None
+                };
+            }
+            Some(Busy::Resetting(_)) | None => {}
+        }
+        self.tree = Some(tree);
+        self.news.push(News::Replaced);
+        if let Some((slot, kind)) = next
+            && !self.make(slot, kind)
+        {
+            self.pad_trouble = Some(PadTrouble::Missing(slot));
         }
     }
 
@@ -348,21 +398,50 @@ impl Mirror {
     /// Clears a pad. True when it was sent: then nothing can be changed until the
     /// device has sent its state again, or `state_is_late`.
     pub fn clear(&mut self, slot: Slot) -> bool {
-        let is_sent = self.write(|tree| Some(vec![slot.clear(tree)?]));
+        self.take_away(slot, None)
+    }
+
+    /// Makes a pad on an empty place. True as in `clear`.
+    pub fn make(&mut self, slot: Slot, kind: Kind) -> bool {
+        let is_sent = self.write(|tree| slot.make(tree, kind));
         if is_sent {
-            self.kept = None;
-            self.busy = Some(Busy::Clearing(slot));
+            self.pad_trouble = None;
+            self.busy = Some(Busy::Making(slot));
         }
         is_sent
     }
 
-    /// The time for the state after clearing a pad is over.
-    pub fn state_is_late(&mut self) {
-        if let Some(Busy::Clearing(_)) = self.busy {
-            self.busy = None;
-            let why = "the Streamer X did not send its state after a pad was cleared";
-            self.trouble.write = Some(why.into());
+    /// Replaces a pad by a new one of another kind: clears it, and makes the new
+    /// one when the state shows that it is gone. True as in `clear`, but the device
+    /// has to send its state twice.
+    pub fn change_kind(&mut self, slot: Slot, kind: Kind) -> bool {
+        let is_possible = self
+            .tree
+            .as_ref()
+            .is_some_and(|tree| slot.change_question(tree, kind).is_some());
+        is_possible && self.may(Group::MakePads) && self.take_away(slot, Some(kind))
+    }
+
+    fn take_away(&mut self, slot: Slot, then: Option<Kind>) -> bool {
+        let is_sent = self.write(|tree| Some(vec![slot.clear(tree)?]));
+        if is_sent {
+            self.pad_trouble = None;
+            self.busy = Some(Busy::Clearing { slot, then });
         }
+        is_sent
+    }
+
+    /// The time for the state after clearing or making a pad is over.
+    pub fn state_is_late(&mut self) {
+        let why = match self.busy {
+            Some(Busy::Clearing { .. }) => {
+                "the Streamer X did not send its state after a pad was cleared"
+            }
+            Some(Busy::Making(_)) => "the Streamer X did not send its state after a pad was made",
+            Some(Busy::Resetting(_)) | None => return,
+        };
+        self.busy = None;
+        self.trouble.write = Some(why.into());
     }
 
     /// Begins to reset effects. True when it goes on: `go_on` after `SETTLE`.
@@ -431,7 +510,7 @@ impl Mirror {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::samples::{EFFECT, set, streamer_x, with_pad};
+    use crate::samples::{EFFECT, MIDI, set, streamer_x, with_pad};
     use crate::session::{Dump, Error};
     use crate::settings::{ChannelReading, Function, read, read_pads};
 
@@ -600,7 +679,7 @@ mod tests {
         for is_kept in [false, true] {
             let (mut mirror, sent) = connected(with_pad(EFFECT));
             assert!(mirror.clear(slot()));
-            assert!(sent.try_iter().all(|write| write.moves_nodes()));
+            assert!(sent.try_iter().all(|write| write.asks_for_state()));
             assert!(!slot().is_taken(mirror.tree().unwrap()));
             assert!(open_groups(&mirror).is_empty());
             let gain = gain(&mirror);
@@ -620,7 +699,8 @@ mod tests {
             };
             mirror.take(state(tree));
             assert_eq!(open_groups(&mirror), Group::ALL);
-            assert_eq!(mirror.kept(), is_kept.then(slot));
+            let kept = is_kept.then(|| PadTrouble::Kept(slot()));
+            assert_eq!(mirror.pad_trouble(), kept);
             // The time that was set for the state goes by.
             mirror.state_is_late();
             assert!(mirror.is_open());
@@ -653,6 +733,127 @@ mod tests {
         assert!(!mirror.clear(slot()));
         assert!(slot().is_taken(mirror.tree().unwrap()));
         assert_eq!(open_groups(&mirror), Group::ALL);
+    }
+
+    /// Whether nothing can be changed, and trying sends nothing.
+    fn is_locked(mirror: &mut Mirror, sent: &mpsc::Receiver<Write>) -> bool {
+        let gain = gain(mirror);
+        mirror.slide(gain, 55.0);
+        mirror.make(Slot::new(2, 0), Kind::Midi);
+        open_groups(mirror).is_empty() && sent.try_iter().count() == 0
+    }
+
+    #[test]
+    fn a_new_pad_is_compared_with_what_was_sent() {
+        const PAD: [usize; 2] = [217, 8];
+        type Alter = fn(&mut Node);
+        let as_made: Alter = |_: &mut Node| {};
+        let gone: Alter = |tree: &mut Node| *tree = streamer_x();
+        let quieter: Alter = |tree: &mut Node| set(tree, &PAD, "padGain", Value::Double(-6.0));
+        let pressed: Alter = |tree: &mut Node| set(tree, &PAD, "padActive", Value::Bool(true));
+        let other_voices: Alter = |tree: &mut Node| {
+            set(tree, &[219, 2], "reverbMix", Value::Double(0.25));
+        };
+        let cases: [(&str, Alter, Option<PadTrouble>); 5] = [
+            ("as made", as_made, None),
+            ("gone", gone, Some(PadTrouble::Missing(slot()))),
+            ("quieter", quieter, Some(PadTrouble::Different(slot()))),
+            ("pressed", pressed, None),
+            (
+                "other voices",
+                other_voices,
+                Some(PadTrouble::Different(slot())),
+            ),
+        ];
+        for (name, alter, trouble) in cases {
+            let (mut mirror, sent) = connected(streamer_x());
+            assert!(mirror.make(slot(), Kind::Mixer));
+            assert_eq!(sent.try_iter().count(), 72);
+            assert!(mirror.is_waiting() && is_locked(&mut mirror, &sent));
+            // What it reports meanwhile is in the state that comes.
+            mirror.take(report(&[999], "x", Value::Int(1)));
+
+            let mut tree = mirror.tree().unwrap().clone();
+            alter(&mut tree);
+            mirror.take(state(tree.clone()));
+            assert_eq!(mirror.pad_trouble(), trouble, "{name}");
+            assert_eq!(open_groups(&mirror), Group::ALL);
+            assert_eq!(mirror.tree(), Some(&tree));
+            mirror.state_is_late();
+            assert!(mirror.is_open());
+        }
+    }
+
+    #[test]
+    fn a_pad_changes_its_type_in_two_steps() {
+        let (mut mirror, sent) = connected(with_pad(EFFECT));
+        assert!(!mirror.change_kind(slot(), Kind::Effect));
+        assert!(mirror.change_kind(slot(), Kind::Midi));
+        let writes: Vec<_> = sent.try_iter().map(|write| write.change()).collect();
+        assert!(matches!(
+            &writes[..],
+            [(path, Change::ChildRemoved { index: 8 })] if *path == [217]
+        ));
+        assert!(is_locked(&mut mirror, &sent));
+
+        // The voice effects stay when a pad is cleared.
+        let mut cleared = with_pad(EFFECT);
+        assert!(cleared.apply(&[217], Change::ChildRemoved { index: 8 }));
+        mirror.take(state(cleared));
+        let writes: Vec<_> = sent.try_iter().collect();
+        assert!(writes.last().unwrap().asks_for_state());
+        assert!(writes.iter().all(|write| write.group() == Group::MakePads));
+        assert!(mirror.is_waiting() && is_locked(&mut mirror, &sent));
+        assert_eq!(mirrored(&mirror, &[217, 8], "padType"), Value::Int(MIDI));
+
+        let tree = mirror.tree().unwrap().clone();
+        mirror.take(state(tree));
+        assert_eq!(mirror.pad_trouble(), None);
+        assert_eq!(open_groups(&mirror), Group::ALL);
+        assert_eq!(sent.try_iter().count(), 0);
+    }
+
+    #[test]
+    fn no_new_pad_is_made_while_the_old_one_is_there() {
+        let (mut mirror, sent) = connected(with_pad(EFFECT));
+        assert!(mirror.change_kind(slot(), Kind::Midi));
+        assert_eq!(sent.try_iter().count(), 1);
+        mirror.take(state(with_pad(EFFECT)));
+        assert_eq!(sent.try_iter().count(), 0);
+        assert_eq!(mirror.pad_trouble(), Some(PadTrouble::Kept(slot())));
+        assert_eq!(open_groups(&mirror), Group::ALL);
+        // Nothing of it is left for the next state.
+        mirror.take(state(streamer_x()));
+        assert_eq!(sent.try_iter().count(), 0);
+    }
+
+    #[test]
+    fn a_late_state_locks_everything_in_both_steps() {
+        for is_second in [false, true] {
+            let (mut mirror, sent) = connected(with_pad(EFFECT));
+            assert!(mirror.change_kind(slot(), Kind::Midi));
+            if is_second {
+                mirror.take(state(streamer_x()));
+            }
+            sent.try_iter().count();
+            mirror.state_is_late();
+            assert!(mirror.trouble().write.is_some());
+            assert!(mirror.can_connect());
+            mirror.take(state(streamer_x()));
+            assert!(is_locked(&mut mirror, &sent));
+        }
+    }
+
+    #[test]
+    fn a_type_needs_both_groups() {
+        for missing in [Group::ClearPads, Group::MakePads] {
+            let mut mirror = Mirror::default();
+            let mut groups = Group::ALL.to_vec();
+            groups.retain(|group| *group != missing);
+            let sent = connect(&mut mirror, with_pad(EFFECT), &groups);
+            assert!(!mirror.change_kind(slot(), Kind::Midi));
+            assert_eq!(sent.try_iter().count(), 0);
+        }
     }
 
     /// Other values than those of a new device.

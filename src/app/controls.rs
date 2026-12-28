@@ -1,12 +1,14 @@
 //! Changing settings: what a hand on a control does. What may be changed now, and
 //! what is sent for it, is decided in `mirror`.
 
+use std::time::Duration;
+
 use gpui::{Context, KeyDownEvent, MouseDownEvent, Pixels, Point, Window};
 
 use super::{Oxicaster, typed};
 use crate::mirror::{self, Mirror};
 use crate::settings::{
-    self, Control, NAME_LENGTH, Question, Reset, Setting, Slot, Source, Voice, Write,
+    self, Control, Kind, NAME_LENGTH, Question, Reset, Setting, Slot, Source, Voice, Write,
     can_be_in_name,
 };
 use crate::sound;
@@ -17,6 +19,8 @@ pub enum Asked {
     Flip(Setting),
     Reset(Reset),
     Clear(Slot),
+    /// Gives a pad another type.
+    Change(Slot, Kind),
 }
 
 /// The name of a pad or a number while it is typed.
@@ -286,6 +290,7 @@ impl Oxicaster {
             Asked::Flip(setting) => setting.question(self.mirror.tree()?),
             Asked::Reset(reset) => Some(reset.question()),
             Asked::Clear(slot) => slot.clear_question(self.mirror.tree()?),
+            Asked::Change(slot, kind) => slot.change_question(self.mirror.tree()?, kind),
         }
     }
 
@@ -299,16 +304,35 @@ impl Oxicaster {
             Some(Asked::Flip(setting)) => self.act(cx, |mirror| mirror.flip(setting)),
             Some(Asked::Reset(reset)) => self.reset(reset, cx),
             Some(Asked::Clear(slot)) => self.clear(slot, cx),
+            Some(Asked::Change(slot, kind)) => self.change_kind(slot, kind, cx),
             None => {}
         }
     }
 
     fn clear(&mut self, slot: Slot, cx: &mut Context<Self>) {
-        if !self.act(cx, |mirror| mirror.clear(slot)) {
-            return;
+        if self.act(cx, |mirror| mirror.clear(slot)) {
+            self.wait_for_state(mirror::STATE, cx);
         }
+    }
+
+    pub(super) fn make(&mut self, slot: Slot, kind: Kind, cx: &mut Context<Self>) {
+        if self.act(cx, |mirror| mirror.make(slot, kind)) {
+            self.voice = Voice::Reverb;
+            self.wait_for_state(mirror::STATE, cx);
+        }
+    }
+
+    fn change_kind(&mut self, slot: Slot, kind: Kind, cx: &mut Context<Self>) {
+        if self.act(cx, |mirror| mirror.change_kind(slot, kind)) {
+            self.voice = Voice::Reverb;
+            // Once without the old pad, once with the new one.
+            self.wait_for_state(mirror::STATE * 2, cx);
+        }
+    }
+
+    fn wait_for_state(&mut self, time: Duration, cx: &mut Context<Self>) {
         self.waiting = Some(cx.spawn(async move |this, cx| {
-            cx.background_executor().timer(mirror::STATE).await;
+            cx.background_executor().timer(time).await;
             // Fails only when the app is gone.
             let _ = this.update(cx, |this, cx| this.act(cx, Mirror::state_is_late));
         }));

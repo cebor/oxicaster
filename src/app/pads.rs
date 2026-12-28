@@ -16,7 +16,7 @@ use super::parts::{
 };
 use super::{Oxicaster, theme};
 use crate::settings::{
-    self, Control, Dot, Function, Group, PadReading, Reading, Setting, Slot, Trigger,
+    self, Control, Dot, Function, Group, Kind, PadReading, Reading, Setting, Slot, Trigger,
     TriggerReading, VoiceReading,
 };
 use crate::state::Node;
@@ -39,19 +39,52 @@ impl Oxicaster {
             .min_h_0()
             .gap_3()
             .child(self.bank(&pads, &dots, device_bank, cx))
-            .child(panel().flex_1().min_w_0().gap_3().map(|panel| {
-                match &pads[self.position] {
-                    Some(pad) => self.pad(panel, pad, device_bank, window, cx),
-                    None => panel.child(heading("Empty pad")).child(
-                        stand_in(
-                            "layout-grid",
-                            "pad-hint",
-                            "This pad is empty. oxicaster cannot make pads yet.",
-                        )
-                        .child(note("pad-hint-app", "The RØDECaster App can.")),
-                    ),
-                }
-            }))
+            .child(
+                panel()
+                    .flex_1()
+                    .min_w_0()
+                    .gap_3()
+                    .map(|panel| match &pads[self.position] {
+                        Some(pad) => self.pad(panel, pad, device_bank, window, cx),
+                        None => panel.child(heading("Empty pad")).child(self.empty_place(
+                            tree,
+                            Slot::new(self.bank, self.position),
+                            cx,
+                        )),
+                    }),
+            )
+    }
+
+    /// What an empty place can become, or why nothing.
+    fn empty_place(&self, tree: &Node, slot: Slot, cx: &mut Context<Self>) -> Div {
+        let hint = |words| stand_in("layout-grid", "pad-hint", words);
+        if self.mirror.is_waiting() {
+            return hint("Waiting for the Streamer X.");
+        }
+        if let Some(why) = slot.why_closed(tree) {
+            return hint(why);
+        }
+        if !self.mirror.may(Group::MakePads) {
+            return hint("This pad is empty.");
+        }
+        div()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_h_0()
+            .items_center()
+            .justify_center()
+            .gap_4()
+            .child(said("pad-hint", "What should this pad do?").flex_none())
+            .child(
+                div()
+                    .flex()
+                    .flex_none()
+                    .w_full()
+                    .max_w(px(640.0))
+                    .gap_2()
+                    .children(Kind::ALL.map(|kind| make_tile(slot, kind, cx))),
+            )
     }
 
     /// The banks, and the pads of the one that is shown.
@@ -267,7 +300,10 @@ impl Oxicaster {
                     .items_center()
                     .gap_3()
                     .h(px(32.0))
-                    .child(heading(title).flex_none())
+                    .child(
+                        self.kind_choice(pad.slot, cx)
+                            .unwrap_or_else(|| any(heading(title).flex_none())),
+                    )
                     .children(trigger.map(|trigger| self.trigger(trigger, cx))),
             );
         let locked = match pad.function {
@@ -296,6 +332,46 @@ impl Oxicaster {
                 }
             }))
             .child(self.footer(pad, color, device_bank, cx))
+    }
+
+    /// The types the pad can have. `None` when it cannot get another one now.
+    fn kind_choice(&self, slot: Slot, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let tree = self.mirror.tree()?;
+        let now = slot.kind(tree)?;
+        let is_possible = [Group::ClearPads, Group::MakePads]
+            .into_iter()
+            .all(|group| self.mirror.may(group))
+            && Kind::ALL
+                .into_iter()
+                .filter(|kind| *kind != now)
+                .all(|kind| slot.change_question(tree, kind).is_some());
+        is_possible.then(|| {
+            any(div()
+                .id("pad-kind")
+                .accessibility_id("pad-kind")
+                .role(Role::RadioGroup)
+                .aria_label("Type of the pad")
+                .flex()
+                .flex_none()
+                .gap_1()
+                .children(Kind::ALL.map(|kind| {
+                    let is_chosen = kind == now;
+                    let radio = pressable(format!("pad-kind-{}", kind.id()), Role::RadioButton)
+                        .aria_label(kind.short())
+                        .aria_toggled(toggled(is_chosen))
+                        .when(!is_chosen, |radio| {
+                            radio.on_click(cx.listener(move |this, _, window, cx| {
+                                this.ask(Asked::Change(slot, kind), window, cx);
+                            }))
+                        });
+                    let radio = segment(radio, is_chosen);
+                    if is_chosen {
+                        radio.child(said("pad-kind-text", kind.name()))
+                    } else {
+                        radio.child(kind.short())
+                    }
+                })))
+        })
     }
 
     /// What a press on the pad does over time.
@@ -486,29 +562,12 @@ impl Oxicaster {
         any(
             radio_group(reading).children(setting.choices().enumerate().map(|(index, name)| {
                 let is_chosen = index == chosen;
-                self.radio(setting, index, name, is_chosen, cx)
-                    .flex()
-                    .items_center()
-                    .h(px(32.0))
-                    .px_3()
-                    .rounded_md()
-                    .border_1()
-                    .border_color(gpui::transparent_black())
-                    .map(|segment| {
-                        if is_chosen {
-                            segment
-                                .bg(theme::raised_pressed())
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .child(said(format!("{}-text", setting.id()), name))
-                        } else {
-                            segment
-                                .bg(theme::raised())
-                                .text_color(theme::text_muted())
-                                .hover(|s| s.bg(theme::raised_hover()))
-                                .active(|s| s.bg(theme::raised_pressed()))
-                                .child(name)
-                        }
-                    })
+                let radio = segment(self.radio(setting, index, name, is_chosen, cx), is_chosen);
+                if is_chosen {
+                    radio.child(said(format!("{}-text", setting.id()), name))
+                } else {
+                    radio.child(name)
+                }
             })),
         )
     }
@@ -706,6 +765,66 @@ fn ring(is_chosen: bool, element: Stateful<Div>) -> Div {
             gpui::transparent_black()
         })
         .child(element)
+}
+
+/// Makes a pad of this kind when it is pressed.
+fn make_tile(slot: Slot, kind: Kind, cx: &mut Context<Oxicaster>) -> Stateful<Div> {
+    let (picture, does) = match kind {
+        Kind::Effect => ("venetian-mask", "Changes your voice"),
+        Kind::Mixer => ("activity", "Censors, fades or ducks"),
+        Kind::Midi => ("piano", "Sends a MIDI message"),
+    };
+    let id = format!("make-{}", kind.id());
+    pressable(id.clone(), Role::Button)
+        .aria_label(kind.name())
+        .flex_1()
+        .min_w_0()
+        .flex()
+        .flex_col()
+        .items_center()
+        .gap_1()
+        .px_2()
+        .py_4()
+        .rounded_lg()
+        .border_1()
+        .border_color(gpui::transparent_black())
+        .bg(theme::raised())
+        .hover(|s| s.bg(theme::raised_hover()))
+        .active(|s| s.bg(theme::raised_pressed()))
+        .on_click(cx.listener(move |this, _, _, cx| this.make(slot, kind, cx)))
+        .child(icon(picture, theme::text()).size(px(40.0)).mb_2())
+        .child(div().font_weight(FontWeight::SEMIBOLD).child(text!(
+            id = SharedString::from(format!("{id}-name")),
+            kind.name()
+        )))
+        .child(
+            said(format!("{id}-does"), does)
+                .text_size(SMALL)
+                .text_color(theme::text_muted()),
+        )
+}
+
+/// The look of one of a few choices, all in sight.
+fn segment(radio: Stateful<Div>, is_chosen: bool) -> Stateful<Div> {
+    let radio = radio
+        .flex()
+        .items_center()
+        .h(px(32.0))
+        .px_3()
+        .rounded_md()
+        .border_1()
+        .border_color(gpui::transparent_black());
+    if is_chosen {
+        radio
+            .bg(theme::raised_pressed())
+            .font_weight(FontWeight::SEMIBOLD)
+    } else {
+        radio
+            .bg(theme::raised())
+            .text_color(theme::text_muted())
+            .hover(|s| s.bg(theme::raised_hover()))
+            .active(|s| s.bg(theme::raised_pressed()))
+    }
 }
 
 pub(super) fn radio_group(reading: &Reading) -> Stateful<Div> {

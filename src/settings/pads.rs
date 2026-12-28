@@ -1,12 +1,14 @@
-//! The settings of the pads, and clearing them. Only pads that exist are
-//! changed; none is made or given another type.
+//! The settings of the pads, clearing them and making them. A pad never gets
+//! another `padType`: to change its type, it is cleared and a new one is made.
 //!
 //! Source: the USB recording of the RØDECaster App of 2026-12-27, see `SPEC.md`
 //! 4.7. A pad and its voice effects are found by `padIdx` and `effectsIdx`.
 
+use std::mem::discriminant;
+
 use super::{
     Control, Edit, Group, Nodes, Owner, Place, Property, Question, Reading, Setting, Spot, Unit,
-    Write, changeable, encode_size, encode_start, frame,
+    Write, changeable,
 };
 use crate::state::{Node, Value};
 
@@ -40,6 +42,142 @@ pub const NAME_LENGTH: usize = 40;
 /// up to two bytes.
 pub fn can_be_in_name(c: char) -> bool {
     !c.is_control() && c.len_utf8() <= 2
+}
+
+/// What a pad can be made as.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Kind {
+    Effect,
+    Mixer,
+    Midi,
+}
+
+impl Kind {
+    pub const ALL: [Self; 3] = [Self::Effect, Self::Mixer, Self::Midi];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Effect => "Effect pad",
+            Self::Mixer => "Mixer pad",
+            Self::Midi => "MIDI pad",
+        }
+    }
+
+    /// Also the word in the name of a new pad.
+    pub fn short(self) -> &'static str {
+        match self {
+            Self::Effect => "Effect",
+            Self::Mixer => "Mixer",
+            Self::Midi => "MIDI",
+        }
+    }
+
+    /// For the elements of the app.
+    pub fn id(self) -> &'static str {
+        match self {
+            Self::Effect => "effect",
+            Self::Mixer => "mixer",
+            Self::Midi => "midi",
+        }
+    }
+
+    fn code(self) -> i32 {
+        match self {
+            Self::Effect => EFFECT,
+            Self::Mixer => MIXER,
+            Self::Midi => MIDI,
+        }
+    }
+}
+
+/// The properties of a new pad, in the order of the RØDECaster App.
+fn new_pad(index: i32) -> Vec<(&'static str, Value)> {
+    use Value::{Bool, Double, Int};
+    let text = || Value::Text(String::new());
+    vec![
+        ("padColourIndex", Int(0)),
+        ("padActive", Bool(false)),
+        ("padLoop", Bool(false)),
+        ("padReplay", Bool(false)),
+        ("padType", Int(0)),
+        ("padName", text()),
+        ("padProgress", Double(0.0)),
+        ("padFilePath", text()),
+        ("padPlayMode", Int(0)),
+        ("padEnvStart", Double(0.0)),
+        ("padEnvFadeIn", Double(0.0)),
+        ("padEnvFadeOut", Double(0.0)),
+        ("padEnvStop", Double(0.0)),
+        ("padMixerMode", Int(CENSOR)),
+        ("padMixerTriggerMode", Int(MOMENTARY)),
+        ("padMixerCensorCustom", Bool(false)),
+        ("padMixerCensorFilePath", text()),
+        ("padMixerFadeInSeconds", Double(0.0)),
+        ("padMixerFadeOutSeconds", Double(0.0)),
+        ("padMixerFadeExcludeHost", Bool(false)),
+        ("padMixerBackChannelMic2", Bool(false)),
+        ("padMixerBackChannelMic3", Bool(false)),
+        ("padMixerBackChannelMic4", Bool(false)),
+        ("padMixerBackChannelUsb1Comms", Bool(false)),
+        ("padMixerBackChannelUsb2Main", Bool(false)),
+        ("padMixerBackChannelBluetooth", Bool(false)),
+        ("padMixerBackChannelCallMe1", Bool(false)),
+        ("padMixerBackChannelCallMe2", Bool(false)),
+        ("padMixerBackChannelCallMe3", Bool(false)),
+        ("padRCVSyncPadType", Int(0)),
+        ("padEffectInput", Int(0)),
+        ("padEffectTriggerMode", Int(MOMENTARY)),
+        ("padSIPPhoneBookEntry", Int(0)),
+        ("padSIPCallSlot", Int(0)),
+        ("padSIPFlashState", Int(0)),
+        ("padSIPQdLock", Bool(false)),
+        ("padTriggerMode", Int(LATCHING)),
+        ("padTriggerSend", Int(BOTH)),
+        ("padTriggerType", Int(CONTROL_CHANGE)),
+        ("padTriggerCustom", Bool(false)),
+        ("padTriggerControl", Int(index)),
+        ("padTriggerChannel", Int(1)),
+        ("padTriggerOn", Int(127)),
+        ("padTriggerOff", Int(0)),
+        ("padIsInternal", Bool(false)),
+        ("padGain", Double(-12.0)),
+        ("padIdx", Int(index)),
+    ]
+}
+
+/// The voice effects of a new pad, in the order of the RØDECaster App.
+fn new_voices(index: i32) -> Vec<(&'static str, Value)> {
+    use Value::{Bool, Double, Int};
+    vec![
+        ("reverbOn", Bool(false)),
+        ("reverbMix", Double(0.5)),
+        ("reverbLowCut", Double(0.6661456227302551)),
+        ("reverbHighCut", Double(0.3333245515823364)),
+        ("reverbModel", Double(0.6000000238418579)),
+        ("echoOn", Bool(false)),
+        ("echoLowCut", Double(0.5)),
+        ("echoHighCut", Double(0.5)),
+        ("echoDelay", Double(0.16500000655651093)),
+        ("echoMix", Double(0.5)),
+        ("echoDecay", Double(0.5)),
+        ("pitchShiftOn", Bool(false)),
+        (SEMITONES, Double(7.0)),
+        ("distortionOn", Bool(false)),
+        ("distortionIntensity", Double(0.699999988079071)),
+        ("robotOn", Bool(false)),
+        ("robotMix", Double(0.0)),
+        ("robotLevel", Double(0.0)),
+        ("voiceDisguiseOn", Bool(false)),
+        ("effectsIdx", Int(index)),
+    ]
+}
+
+/// Where a new pad goes.
+struct Room<'a> {
+    pads: (usize, &'a Node),
+    voices: (usize, &'a Node),
+    /// The voice effects an earlier pad left at this place, and their path.
+    left: Option<(Spot, &'a Node)>,
 }
 
 /// The place of a pad, its `padIdx`.
@@ -131,32 +269,178 @@ impl Slot {
         if !self.is_open(&nodes) || !is_off("padActive") || !is_off("padMixerCensorCustom") {
             return None;
         }
-        let (path, index) = (vec![spot.index], spot.child?);
-        let mut message = encode_start(4, &path);
-        encode_size(&mut message, index);
-        Some(Write {
-            group: Group::ClearPads,
-            path,
-            edit: Edit::Remove { index },
-            report: frame(&message)?,
-        })
+        let index = spot.child?;
+        Write::new(Group::ClearPads, vec![spot.index], Edit::Remove { index })
     }
 
     /// What to ask before the pad is cleared.
     pub fn clear_question(self, tree: &Node) -> Option<Question> {
         self.clear(tree)?;
-        let pad = read_pad(&Nodes::new(tree), self)?;
-        let name = match pad.name.text.as_str() {
-            "" => "this pad".into(),
-            name => format!("\u{201c}{name}\u{201d}"),
-        };
         Some(Question {
             text: format!(
-                "Clear {name} on bank {}? Its name, color and values are lost. oxicaster cannot \
-                 bring it back or make a new pad yet; that takes the RØDECaster App.",
+                "Clear {} on bank {}? Its name, color and values are lost. oxicaster cannot \
+                 bring them back.",
+                self.called(tree)?,
                 self.bank() + 1
             ),
             confirm: "Clear pad",
+        })
+    }
+
+    /// The pad in a question: its name in quotes, if it has one.
+    fn called(self, tree: &Node) -> Option<String> {
+        let pad = read_pad(&Nodes::new(tree), self)?;
+        Some(match pad.name.text.as_str() {
+            "" => "this pad".into(),
+            name => format!("\u{201c}{name}\u{201d}"),
+        })
+    }
+
+    /// What the pad is, if it is one that can be made.
+    pub fn kind(self, tree: &Node) -> Option<Kind> {
+        let code = self.code("padType", &Nodes::new(tree))?;
+        Kind::ALL.into_iter().find(|kind| kind.code() == code)
+    }
+
+    /// `None` when the pads in the state tree are not laid out as expected.
+    fn room<'a>(self, nodes: &Nodes<'a>) -> Option<Room<'a>> {
+        let only = |name| {
+            let mut found = nodes.named(name);
+            found.next().filter(|_| found.next().is_none())
+        };
+        let (pads, voices) = (only("SOUNDPADS")?, only("PADEFFECTS")?);
+        let all_are = |parent: &Node, name: &str, key: &str| {
+            parent
+                .children
+                .iter()
+                .all(|node| node.name == name && matches!(node.property(key), Some(Value::Int(_))))
+        };
+        if !all_are(pads.1, "PAD", "padIdx")
+            || !all_are(voices.1, "EFFECTS_PARAMETERS", "effectsIdx")
+        {
+            return None;
+        }
+        let id = self.0 as i32;
+        let mut blocks = nodes.all_nested("PADEFFECTS", "EFFECTS_PARAMETERS", "effectsIdx", id);
+        let left = blocks.next();
+        if blocks.next().is_some() {
+            return None;
+        }
+        let is_known = left.is_none_or(|(_, block)| {
+            new_voices(id).iter().all(|(name, new)| {
+                block
+                    .property(name)
+                    .is_some_and(|old| discriminant(old) == discriminant(new))
+            })
+        });
+        is_known.then_some(Room { pads, voices, left })
+    }
+
+    /// Why no pad can be made here, whether or not there is one.
+    pub fn why_closed(self, tree: &Node) -> Option<&'static str> {
+        self.room(&Nodes::new(tree))
+            .is_none()
+            .then_some("The pads on the device are not as oxicaster knows them, so it makes none.")
+    }
+
+    pub fn can_make(self, tree: &Node) -> bool {
+        !self.is_taken(tree) && self.why_closed(tree).is_none()
+    }
+
+    /// The writes that make a pad on this empty place, in the order of the
+    /// RØDECaster App. `None` where none can be made.
+    pub fn make(self, tree: &Node, kind: Kind) -> Option<Vec<Write>> {
+        if !self.can_make(tree) {
+            return None;
+        }
+        let index = self.0 as i32;
+        let Room { pads, voices, left } = self.room(&Nodes::new(tree))?;
+        let write = |path, edit| Write::new(Group::MakePads, path, edit);
+        let set = |path: &[usize], (name, value)| write(path.to_vec(), Edit::Set { name, value });
+        // A new last child of this node, with its properties.
+        let add = |(parent, node): (usize, &Node), name, properties: Vec<_>| {
+            let child = node.children.len();
+            let edit = Edit::Add {
+                index: child,
+                node: name,
+            };
+            let path = [parent, child];
+            std::iter::once(write(vec![parent], edit))
+                .chain(properties.into_iter().map(|property| set(&path, property)))
+                .collect::<Option<Vec<_>>>()
+        };
+
+        let mut writes = Vec::new();
+        if let Some((spot, block)) = left {
+            for (name, value) in new_voices(index) {
+                if block.property(name) != Some(&value) {
+                    writes.push(set(&spot.path(), (name, value))?);
+                }
+            }
+        }
+        writes.extend(add(pads, "PAD", new_pad(index))?);
+        if left.is_none() {
+            writes.extend(add(voices, "EFFECTS_PARAMETERS", new_voices(index))?);
+        }
+
+        let mut own = match kind {
+            Kind::Effect => vec![
+                ("padEffectInput", Value::Int(7)),
+                (EFFECT_TRIGGER.name, Value::Int(LATCHING)),
+            ],
+            Kind::Mixer | Kind::Midi => Vec::new(),
+        };
+        let name = format!("{}{}", kind.short(), index + 1);
+        own.extend([
+            ("padType", Value::Int(kind.code())),
+            (NAME.name, Value::Text(name)),
+            (COLOR.name, Value::Int(index % 12)),
+        ]);
+        let pad = [pads.0, pads.1.children.len()];
+        for property in own {
+            writes.push(set(&pad, property)?);
+        }
+        writes.last_mut()?.asks_for_state = true;
+        Some(writes)
+    }
+
+    /// What to ask before the pad is replaced by a new one of this kind. `None`
+    /// where that cannot be done.
+    pub fn change_question(self, tree: &Node, kind: Kind) -> Option<Question> {
+        self.clear(tree)?;
+        if self.why_closed(tree).is_some() || self.kind(tree) == Some(kind) {
+            return None;
+        }
+        let new = match kind {
+            Kind::Effect => "an effect pad",
+            Kind::Mixer => "a mixer pad",
+            Kind::Midi => "a MIDI pad",
+        };
+        Some(Question {
+            text: format!(
+                "Change {} on bank {} to {new}? Its name, color and values are lost. oxicaster \
+                 cannot bring them back.",
+                self.called(tree)?,
+                self.bank() + 1
+            ),
+            confirm: "Change pad",
+        })
+    }
+
+    /// Whether `tree` has the pad and its voice effects with the values they have
+    /// in `made`. Somebody may be pressing the pad, so `padActive` does not count.
+    pub fn is_as_made(self, made: &Node, tree: &Node) -> bool {
+        let (made, tree) = (Nodes::new(made), Nodes::new(tree));
+        [Place::Pad, Place::Voice].iter().all(|place| {
+            let (Some((_, made)), Some((_, node))) =
+                (self.node(place, &made), self.node(place, &tree))
+            else {
+                return false;
+            };
+            made.properties
+                .iter()
+                .filter(|(name, _)| name != "padActive")
+                .all(|(name, value)| node.property(name) == Some(value))
         })
     }
 
