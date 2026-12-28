@@ -3,6 +3,8 @@ mod backup;
 mod cli;
 mod curves;
 mod device;
+#[cfg(test)]
+mod samples;
 mod session;
 mod settings;
 mod sound;

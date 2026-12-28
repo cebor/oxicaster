@@ -239,77 +239,6 @@ fn sends_what_the_rodecaster_app_sends() {
     assert_eq!(link.changes(), NOTHING);
 }
 
-/// Takes these choices: property, place in the list, number in the state tree.
-fn picks(app: &App, link: &mut Link, choices: &[(&str, usize, i32)]) {
-    for (name, index, code) in choices {
-        app.tap_when_shown(&format!("#pad-9-{name}-{index}"));
-        assert_eq!(link.next_change(), set(name, V::Int(*code)), "{name}");
-    }
-}
-
-#[test]
-fn every_choice_and_value_goes_to_its_own_property() {
-    let (app, mut link, _scratch) = with_pad(EFFECT);
-    let effect = [
-        ("padEffectTriggerMode", 0, 0),
-        ("padEffectTriggerMode", 1, 1),
-    ];
-    picks(&app, &mut link, &effect);
-    link.send(&set("padType", V::Int(MIXER)));
-    app.shows("Mixer pad");
-    picks(
-        &app,
-        &mut link,
-        &[
-            ("padMixerTriggerMode", 1, 1),
-            ("padMixerMode", 2, 4),
-            ("padMixerMode", 0, 0),
-        ],
-    );
-    link.send(&set("padType", V::Int(MIDI)));
-    link.send(&set("padTriggerCustom", V::Bool(true)));
-    app.shows("MIDI pad");
-    picks(
-        &app,
-        &mut link,
-        &[
-            ("padTriggerMode", 0, 0),
-            ("padTriggerSend", 1, 0),
-            ("padTriggerSend", 2, 1),
-            ("padTriggerSend", 0, 2),
-            ("padTriggerType", 1, 1),
-        ],
-    );
-    app.shows("Note");
-    for (name, key, to) in [
-        ("padTriggerControl", "right", 10),
-        ("padTriggerOn", "left", 126),
-        ("padTriggerOff", "right", 1),
-    ] {
-        press(&app, &format!("#pad-9-{name}"), key);
-        assert_eq!(link.next_change(), set(name, V::Int(to)), "{name}");
-    }
-
-    link.send(&set("padType", V::Int(EFFECT)));
-    app.shows("Effect pad");
-    app.tap("#voice-reverb");
-    for name in ["reverbMix", "reverbLowCut", "reverbHighCut"] {
-        press(&app, &format!("#pad-9-{name}"), "right");
-        assert_eq!(link.next_change(), voice(name, level(0.51)), "{name}");
-    }
-    app.tap("#voice-echo");
-    for name in [
-        "echoMix",
-        "echoLowCut",
-        "echoHighCut",
-        "echoDelay",
-        "echoDecay",
-    ] {
-        press(&app, &format!("#pad-9-{name}"), "right");
-        assert_eq!(link.next_change(), voice(name, level(0.51)), "{name}");
-    }
-}
-
 #[test]
 fn robot_disguise_and_pitch_exclude_each_other() {
     let (app, mut link, _scratch) = with_pad(EFFECT);
@@ -338,56 +267,6 @@ fn robot_disguise_and_pitch_exclude_each_other() {
     app.tap("#pad-8");
     app.tap("#pad-9");
     app.reads("pad-9-echoDelay", "50 %");
-}
-
-/// Drags a fader to both ends, and tries to go on from there.
-fn ends(app: &App, link: &mut Link, name: &str, path: &[i32], min: V, max: V) {
-    let id = format!("#pad-9-{name}");
-    app.ctl(&["wait-for", &id]);
-    for (by, key, end) in [(500.0, "right", max), (-500.0, "left", min)] {
-        drag(app, &id, by, "4", "100");
-        let end = property_changed(path, name, end);
-        assert_eq!(link.changes().last(), Some(&end), "{name}");
-        app.ctl(&["key", key]);
-        assert_eq!(link.changes(), NOTHING, "{name}");
-    }
-}
-
-#[test]
-fn values_stop_at_their_limits() {
-    let (app, mut link, _scratch) = with_pad(EFFECT);
-    let (double, int) = (V::Double, V::Int);
-    app.tap("#voice-pitch-shift");
-    let semitones = "pitchShiftSemitones";
-    ends(
-        &app,
-        &mut link,
-        semitones,
-        &VOICES,
-        double(-12.0),
-        double(12.0),
-    );
-
-    link.send(&set("padType", int(MIXER)));
-    ends(&app, &mut link, "padGain", &PAD, double(-24.0), double(0.0));
-    link.send(&set("padMixerMode", int(2)));
-    for name in ["padMixerFadeOutSeconds", "padMixerFadeInSeconds"] {
-        ends(&app, &mut link, name, &PAD, double(0.0), double(3.0));
-    }
-    link.send(&set("padMixerMode", int(4)));
-    ends(
-        &app,
-        &mut link,
-        "duckerDepth",
-        &[1],
-        double(-12.0),
-        double(0.0),
-    );
-
-    link.send(&set("padType", int(MIDI)));
-    link.send(&set("padTriggerCustom", V::Bool(true)));
-    ends(&app, &mut link, "padTriggerControl", &PAD, int(0), int(127));
-    ends(&app, &mut link, "padTriggerChannel", &PAD, int(1), int(16));
 }
 
 #[test]
@@ -614,17 +493,6 @@ fn only_pads_that_are_off_and_can_be_changed_are_cleared() {
     link.send(&child_added(&[217], 9, &pad(9, EFFECT)));
     app.ctl(&["wait-gone", "#clear-pad"]);
     assert_eq!(link.changes(), NOTHING);
-}
-
-#[test]
-fn a_pad_is_found_by_its_index_and_not_by_its_place() {
-    let (app, mut link, _scratch) = with_pad(MIXER);
-    link.send(&child_added(&[217], 0, &pad(8, MIXER)));
-    link.send(&property_changed(&[217, 9], "padGain", V::Double(-6.0)));
-    app.reads("pad-9-padGain", "-6.0 dB");
-    press(&app, "#pad-9-padGain", "right");
-    let expected = property_changed(&[217, 9], "padGain", level(-5.9));
-    assert_eq!(link.changes(), [expected]);
 }
 
 #[test]

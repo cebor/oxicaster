@@ -10,6 +10,8 @@
 //! device takes nothing else.
 
 mod pads;
+#[cfg(test)]
+mod tests;
 
 pub use pads::{
     Dot, Function, NAME_LENGTH, PadReading, Slot, Voice, VoiceReading, can_be_in_name, count_banks,

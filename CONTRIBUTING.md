@@ -23,9 +23,12 @@ cargo clippy --all-targets --features remote -- -D warnings
 cargo test --features remote
 ```
 
-Tests run the real program against a simulated Streamer X (`tests/support`) on
-the other side of the report channel and check only what is visible from
-outside. The tests of the app are headless and need a GPU or Mesa's lavapipe.
+Rules that need no window are tested in the crate, next to the module and
+through its public functions; `src/samples.rs` has the state trees for them.
+Everything else runs the real program against a simulated Streamer X
+(`tests/support`) on the other side of the report channel and checks only what is
+visible from outside. The tests of the app are headless and need a GPU or Mesa's
+lavapipe.
 
 ## Commits
 
