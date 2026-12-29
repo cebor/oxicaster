@@ -65,6 +65,7 @@ jobs:
     container: debian:13
     timeout-minutes: 60
     steps:
+      # As above, with what the runner has anyway; pgrep for the tests is in procps.
       - name: System packages
         run: |
           apt-get update

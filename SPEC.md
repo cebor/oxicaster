@@ -178,12 +178,13 @@ stream mix from USB audio: the PipeWire source of 19f7:0038, stereo, 48 kHz, aft
 effects and mix levels. What compressor, gate and de-esser take away is computed
 and labeled as an estimate. No sound is saved or sent anywhere.
 
-The displays must not make PipeWire compute in smaller steps than it does anyway (1024
-samples). Before PipeWire 1.2.7, a program can fall silent for good when the steps get
-smaller while it has filled a part of one: its converter then neither gives sound nor asks
-for more, and only larger steps wake it (fixed there in `726234c82`). Seen on 0.3.65 and
-1.0.5 with `pw-cat`, and on 0.3.65 not with mpv or a program that plays through PulseAudio.
-Another program that asks for smaller steps can still cause it.
+oxicaster asks PipeWire for no `node.latency`. The smallest one of all programs decides in
+what steps PipeWire computes their sound: 1024 samples when none asks, 2048 at most. Before
+PipeWire 1.2.7, a program can fall silent for good when the steps get smaller while it has
+filled a part of one: its converter then neither gives sound nor asks for more, and only
+larger steps wake it. PipeWire `726234c82` fixes that. Seen on 0.3.65 and 1.0.5 with
+`pw-cat`, and on 0.3.65 not with mpv or a program that plays through PulseAudio. When
+another program asks for smaller steps, it can still happen.
 
 ### 2.5 Virtual sources and the monitor (planned)
 
@@ -247,8 +248,9 @@ Everything here happens on the computer, in PipeWire: nothing new is written to 
   oxicaster cannot see that.
 - When it is turned on for the first time, the app warns of feedback through speakers.
 - It adds one cycle of PipeWire to the way from the microphone of the computer to the
-  sound card: 10.7 ms with 512 samples at 48 kHz, measured between made-up sound cards.
-  The buffers of real ones come on top and are not measured.
+  sound card: 21.3 ms with the usual 1024 samples at 48 kHz. Measured were 10.7 ms with
+  512, between made-up sound cards. The buffers of real ones come on top and are not
+  measured.
 
 **Service**
 
