@@ -41,7 +41,10 @@ stream mix on another sound card ([2.5](#25-virtual-sources-and-the-monitor)).
 
 Planned, in this order:
 
-1. A USB recording of UNIFY: what it sends when it starts and ends.
+1. A USB recording of UNIFY: what it sends when it starts and ends. Begun on 2026-12-29:
+   it writes `OUTPUT.outputMultiMode` = 1. Both times the control interface and the audio of
+   USB 1 then stayed away, and came back, in stereo mode, only after the device had been
+   plugged in again several times. On hold until the reason is known.
 2. One test of the multitrack mode on the device, after Felix's approval.
 3. The multitrack mode, with single inputs and mixes of our own, only when 1 and 2
    look good. What is known: [docs/research/multitrack.md](docs/research/multitrack.md).
@@ -864,11 +867,15 @@ the RØDECaster App, USB passthrough and a recording.
 cd ~/vms/windows
 docker compose -f compose.yml up -d                          # no USB, http://127.0.0.1:8006
 docker compose -f compose.yml -f compose.capture.yml up -d   # USB and recording, no network
+docker compose -f compose.yml -f compose.unify.yml up -d     # the same for UNIFY, also as 0055
 docker compose down
 ```
 
 - `compose.capture.yml` passes only `19f7:0038` through. QEMU writes the USB
   traffic to `storage/streamer-x.pcap`.
+- `compose.unify.yml` starts the VM without the device. `usb-handover.py` there hands
+  `0038` or `0055` to it while it runs, and writes a recording of its own each time:
+  `storage/unify-<id>-<time>.pcap`. The command is in the compose file.
 - The recording has the serial number and sound in it, grows by about 100 MB a
   minute and is overwritten at the next start. It never goes into the repository.
 - While the VM has the device, Linux has neither the device nor its audio. After

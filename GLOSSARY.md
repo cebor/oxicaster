@@ -80,6 +80,10 @@ _Avoid_: drive, SD card, memory
 The state in which the device leaves its **Pad storage** to the computer.
 _Avoid_: upload mode, storage mode
 
+**Multitrack mode**:
+The state in which the device sends each of its inputs to the computer separately.
+_Avoid_: multi-channel recording (that is what UNIFY does in software), UNIFY mode
+
 **Load**:
 To put a sound file from the computer on a **Sound pad**.
 _Avoid_: upload, import

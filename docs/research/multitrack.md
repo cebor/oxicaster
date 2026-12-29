@@ -1,11 +1,50 @@
 # Multitrack mode and UNIFY on Linux
 
-Research of 2026-12-26. Nothing here was tested on the real device. Since
+Research of 2026-12-26, with one recording of UNIFY of 2026-12-29
+([below](#recording-of-2026-12-29)). oxicaster itself never switched the mode. Since
 2026-12-28, `SPEC.md` (section 1) plans option A first and B and C after a recording
 of UNIFY and a test on the device.
 
 Marks: **own dump** is confirmed on Felix's Streamer X, **reported** comes from
 another project, **assumed** is a conclusion nobody has tested.
+
+## Recording of 2026-12-29
+
+UNIFY 1.3.49 in the Windows VM, firmware 1.2.1, `19f7:0038` passed through, no network.
+All of it is from the USB recording, the log of the kernel and dumps, unless marked.
+
+|Time|What happened|
+|---|---|
+|22:26:52.035|UNIFY sends `N`, and 2 s later `AD 10 A7 B0`: the handshake we know|
+|22:26:56.334|UNIFY writes `OUTPUT.outputMultiMode` = **1**, int, its only change|
+|22:26:56.380|the transfers end, `0038` leaves the bus|
+|until 22:33|neither `0038` nor `0055` comes back, and the kernel sees no attempt. `0051` stays; mute and the knobs work, says Felix|
+|22:34:55, 22:38:54, 22:41:49|plugged in again, the first two times after all cables were off: only `0051`|
+|22:45:31|plugged in again after two minutes, the power supply first, says Felix: `0051` and `0038` are there|
+|22:52:11.483|second try, the device handed to the VM while it runs: UNIFY writes the same 1, and `0038` leaves the bus again. The lights stay on; Felix hears two quiet clicks|
+|22:59:29|USB 1 plugged in again, the power supply left on: only `0051`|
+|23:01:05, 23:03:13|plugged in again, each time for 40 to 45 s: only `0051`. Whether the power supply was off in between is not known|
+|23:02:18|the cable in USB 2: `19f7:0039` is there at once, at the same port of the computer|
+|23:06:22|plugged in again, after two and a half minutes without USB: `0051` and `0038` are there|
+
+- **1, not 2.** CasterManager writes 2 and says that UNIFY does too. That is refuted for
+  this release of UNIFY. What 2 does on this device is unknown.
+- **The device does not come back by itself, both times.** `0055` was never seen, and the
+  kernel saw no attempt to connect. Plugging USB 1 in again is not enough. Why is unknown.
+  The port of the computer is fine, because `0039` worked there.
+- **Do not write 1 to a Streamer X** before it is known why it stays away. Both times it
+  came back in stereo mode, but only after several tries at plugging it in.
+- In the dumps after both tries `outputMultiMode` was 0 and `unifyMode` `false`, and
+  between these two dumps no value differed. Whether the device ever saved the 1 is open.
+- `19f7:0039`, "Streamer X Secondary", `bcdDevice` 0x0303, is the socket USB 2: full
+  speed, only audio, one stream in each direction, no control interface.
+- Three values differed from the dump before: the gain of the Microphone, and the
+  headphone levels of Headset and USB 1. UNIFY did not write them in the recording.
+- **The VM did not pick the device up again** after the first try, although QEMU was still
+  set to take it. Its `libusb` waits for messages of `udev`, which probably do not reach
+  the container (assumed). For the second try `usb-handover.py` looked into `/sys` itself
+  and gave the device to the running QEMU, which worked. It was not tried with `0055`.
+- UNIFY starts without an account or payment. It needs the Visual C++ runtime.
 
 ## Two separate things
 
@@ -98,7 +137,8 @@ at the same time.
 
 One new switch, and named sources for the channels. Work needed:
 
-- `outputMultiMode` in the allowlist, only 0 and 2, as an approved group of its own.
+- `outputMultiMode` in the allowlist, only 0 and the value that is shown to work (UNIFY
+  writes 1), as an approved group of its own.
 - Accept `19f7:0055` in `device.rs`, after comparing its report descriptor,
   `bcdDevice` and tree with the known ones. The positions of the mix levels must be
   confirmed again (ADR 0001).
@@ -120,12 +160,13 @@ the time, also with the window closed.
 
 1. Record UNIFY in the Windows VM (SPEC.md, section 7): does it write
    `outputMultiMode`, `unifyMode` or both, in which order, and what when it closes?
-   `compose.capture.yml` passes only `0038` through, so it needs a second entry for
-   `0055` with its own recording file. Whether the VM picks up the device after the
-   switch is open. Decline firmware updates.
+   `compose.unify.yml` with `usb-handover.py` hands over `0038` and `0055`, each time with
+   a recording of its own. Both tries are [above](#recording-of-2026-12-29): the write is
+   known, the mode itself was never reached. No third try before it is known why the device
+   stays away, and only with Felix's approval. Decline firmware updates.
 2. While it is `0055`, note the descriptors and channel counts.
-3. Only then, with Felix's approval, one test from Linux: dump, 0 → 2, dump, 2 → 0,
-   dump, and compare.
+3. Only then, with Felix's approval, one test from Linux: dump, 0 → 1, dump, 1 → 0,
+   dump, and compare. Not before a switch by UNIFY itself has worked.
 4. Find the channels by feeding one input at a time.
 
 Open: whether the mode survives a power cycle, whether the channels are before or
