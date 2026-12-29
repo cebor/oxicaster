@@ -123,11 +123,7 @@ impl App {
 
     /// Ends it as a crash does.
     pub fn kill(&self) {
-        let id = self.host.id().to_string();
-        let killed = std::process::Command::new("kill")
-            .args(["-KILL", &id])
-            .status();
-        assert!(killed.unwrap().success());
+        kill(&self.host.id().to_string());
     }
 
     /// Presses the close button of the window. `quit` ends the app by force when

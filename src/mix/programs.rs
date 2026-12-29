@@ -215,11 +215,20 @@ impl Programs {
     }
 
     /// Puts the programs of a place that goes into System.
-    pub fn clear(&mut self, graph: &mut Graph, assigned: &mut Assignments, place: &str) {
+    pub fn move_to_system(&mut self, graph: &mut Graph, assigned: &mut Assignments, place: &str) {
+        let here = Target::Source(place.into());
+        // Those that chose it by themselves.
+        let others = graph
+            .streams()
+            .filter(|(id, program, _)| {
+                !assigned.contains_key(&program.key) && graph.target(*id) == here
+            })
+            .map(|(_, program, _)| program.key.clone());
         let programs: Vec<_> = assigned
             .iter()
             .filter(|(_, assignment)| assignment.place == place)
             .map(|(key, _)| key.clone())
+            .chain(others)
             .collect();
         for program in programs {
             self.assign(graph, assigned, &program, SYSTEM);

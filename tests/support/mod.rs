@@ -448,6 +448,12 @@ pub fn with_the_test(program: impl AsRef<std::ffi::OsStr>) -> Command {
     command
 }
 
+/// Ends a process as a crash does.
+pub fn kill(id: &str) {
+    let killed = Command::new("kill").args(["-KILL", id]).status();
+    assert!(killed.unwrap().success());
+}
+
 /// One second of a tone of 1 kHz with a peak of -6 dB.
 pub fn tone() -> Vec<u8> {
     sine(1000.0, 0.5)

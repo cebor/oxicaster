@@ -151,7 +151,7 @@ impl Service {
                     }
                     Call::Order(_, Order::Remove(key)) => {
                         if key != SYSTEM {
-                            programs.clear(&mut graph, &mut assigned, &key);
+                            programs.move_to_system(&mut graph, &mut assigned, &key);
                             graph.remove(&key);
                         }
                     }
