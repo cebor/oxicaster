@@ -123,9 +123,10 @@ cat > "$work/oxicaster/simulated/virtual-sources.json" <<'EOF'
   }
 }
 EOF
+# Its service outlives it and would keep the studio waiting for the end of its input.
 "$app" --headless --control "$work/socket" --size 1304x824 --scale 2 \
     --simulate "$work/streamer-x.reports" --pipewire "$(< "$work/pipewire")" \
-    > /dev/null 2>> "$work/log" &
+    > /dev/null 2>> "$work/log" 3>&- &
 ctl --wait 60000 info
 ctl tap '#connect'
 ctl wait-for Connected
