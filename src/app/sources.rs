@@ -115,7 +115,7 @@ pub struct Mixing {
     cards: Option<monitor::Cards>,
     /// How loud everything is now. `None` while that is not shown.
     sound: Option<Sound>,
-    /// Draws again when the last marks are over.
+    /// Draws again when the last marks begin to fall.
     settles: Option<Task<()>>,
     pull: Option<Pull>,
     /// The places a program can go to, while they are open.
@@ -1176,14 +1176,14 @@ impl Oxicaster {
             .gap_1()
             .child(self.level_fader(strip, window, cx))
             .child(
-                self.level_now(strip, sound)
+                self.level_now(strip, sound, window)
                     // As much as the fader has on the other side of its cap.
                     .mr(px(if strip.is_big { 18.0 } else { 9.0 })),
             )
     }
 
     /// How loud it is now, beside its fader.
-    fn level_now(&self, strip: &Strip, level: Option<f32>) -> Stateful<Div> {
+    fn level_now(&self, strip: &Strip, level: Option<f32>, window: &Window) -> Stateful<Div> {
         let &Strip { key, name, .. } = strip;
         let words = match level {
             Some(level) if level > SILENCE => format!("{name}: {level:.0} dB"),
@@ -1202,7 +1202,7 @@ impl Oxicaster {
             .h(strip.height - px(26.0))
             .w(px(if strip.is_big { 18.0 } else { 12.0 }))
             .child(graph::level_bar(
-                level.map(|level| (level, self.tops.hold(key, level))),
+                level.map(|level| (level, self.tops.mark(key, level, window))),
                 strip.color,
             ))
     }

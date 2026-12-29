@@ -482,8 +482,12 @@ impl Oxicaster {
             None if is_on => "waiting".into(),
             None => "off".into(),
         };
-        let [left, right] = peaks.unwrap_or([SILENCE; 2]);
-        let bars = [("stream-mix-left", left), ("stream-mix-right", right)];
+        let sides = ["stream-mix-left", "stream-mix-right"];
+        let bars: [_; 2] = std::array::from_fn(|i| match peaks {
+            Some(peaks) => (peaks[i], self.tops.mark(sides[i], peaks[i], window)),
+            // Nothing would draw the fall of a mark.
+            None => (SILENCE, SILENCE),
+        });
         panel()
             .flex_none()
             .w(px(100.0))
@@ -547,12 +551,11 @@ impl Oxicaster {
                             // The button below is higher than the label of a fader.
                             .h(Sizes::new(window).mixer - px(25.0))
                             .w(px(40.0))
-                            .children(bars.map(|(place, level)| {
-                                let top = self.tops.hold(place, level);
+                            .children(bars.map(|bar| {
                                 div()
                                     .flex_1()
                                     .h_full()
-                                    .child(graph::level_bar(Some((level, top)), theme::text()))
+                                    .child(graph::level_bar(Some(bar), theme::text()))
                             })),
                     )
                     .child(self.monitor_button(cx)),

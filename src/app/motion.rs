@@ -11,8 +11,12 @@ use crate::settings::Source;
 
 const TRAVEL: Duration = Duration::from_millis(320);
 
-/// How long the highest level stays marked.
+/// How long the highest level stays marked before its mark falls.
 pub const HOLD: Duration = Duration::from_secs(1);
+
+/// How much faster the mark falls with each second, in dB per second: like something
+/// that was let go.
+const PULL: f32 = 100.0;
 
 /// Shorter ways than this are not worth a journey: the steps of a hand.
 const STEP: f64 = 0.03;
@@ -70,27 +74,70 @@ impl Motors {
     }
 }
 
+/// The highest level of the last moment.
+struct Top {
+    level: f32,
+    since: Instant,
+    /// The level below it when it was drawn last.
+    ground: f32,
+    /// Whether its mark has fallen onto the level, and goes down with it.
+    has_landed: bool,
+}
+
+impl Top {
+    /// How long its mark has been falling.
+    fn falling(&self, now: Instant) -> Duration {
+        now.duration_since(self.since).saturating_sub(HOLD)
+    }
+
+    /// Where its mark is above `level` now.
+    fn take(&mut self, level: f32, now: Instant) -> f32 {
+        let is_louder = level > self.ground;
+        self.ground = level;
+        let falling = self.falling(now);
+        if !self.has_landed {
+            let mark = self.level - PULL / 2.0 * falling.as_secs_f32().powi(2);
+            if mark > level {
+                return mark;
+            }
+            self.has_landed = true;
+        }
+        // As loud as the mark that still waits: it waits from now on.
+        if is_louder || falling.is_zero() {
+            *self = Self::new(level, now);
+        }
+        level
+    }
+
+    fn new(level: f32, now: Instant) -> Self {
+        Self {
+            level,
+            since: now,
+            ground: level,
+            has_landed: false,
+        }
+    }
+}
+
 /// The highest levels of the last moment, by the places that show them.
 #[derive(Default)]
 pub struct Tops {
-    tops: RefCell<HashMap<String, (f32, Instant)>>,
+    tops: RefCell<HashMap<String, Top>>,
 }
 
 impl Tops {
-    /// The mark above `level`, which stays for `HOLD` and is then at the level again.
-    pub fn hold(&self, place: &str, level: f32) -> f32 {
+    /// The mark above `level`: it stays for `HOLD` and then falls onto the level.
+    pub fn mark(&self, place: &str, level: f32, window: &Window) -> f32 {
+        let now = Instant::now();
         let mut tops = self.tops.borrow_mut();
-        match tops.get_mut(place) {
-            Some((top, since)) if level < *top && since.elapsed() < HOLD => *top,
-            Some(known) => {
-                *known = (level, Instant::now());
-                level
-            }
-            None => {
-                tops.insert(place.to_owned(), (level, Instant::now()));
-                level
-            }
+        let top = tops
+            .entry(place.to_owned())
+            .or_insert_with(|| Top::new(level, now));
+        let mark = top.take(level, now);
+        if mark > level && !top.falling(now).is_zero() {
+            window.request_animation_frame();
         }
+        mark
     }
 }
 
@@ -130,5 +177,49 @@ impl Chosen {
             theme::source(self.source),
             travelled(self.since) as f32,
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_mark_waits_and_then_falls_faster_and_faster_onto_the_level() {
+        let start = Instant::now();
+        let at = |ms: u16| start + Duration::from_millis(ms.into());
+        let mut top = Top::new(-20.0, start);
+        // Drawn twice at its highest.
+        assert_eq!(top.take(-10.0, start), -10.0);
+        assert_eq!(top.take(-10.0, start), -10.0);
+        let (mut before, mut way) = (-10.0, 0.0);
+        for i in 1..=80_u16 {
+            let mark = top.take(-40.0, at(i * 20));
+            if i <= 50 {
+                assert_eq!(mark, -10.0);
+            } else if mark > -40.0 {
+                assert!(before - mark > way, "{before} to {mark}");
+            }
+            way = before - mark;
+            before = mark;
+        }
+        assert_eq!(top.take(-40.0, at(2000)), -40.0);
+        // A louder moment takes it along, and it waits again.
+        assert_eq!(top.take(-20.0, at(2020)), -20.0);
+        assert_eq!(top.take(-50.0, at(2900)), -20.0);
+    }
+
+    #[test]
+    fn a_mark_that_lands_on_a_falling_level_goes_down_with_it() {
+        let start = Instant::now();
+        let mut top = Top::new(-10.0, start);
+        // Slowly enough for the mark to catch up.
+        for i in 1..=300_u16 {
+            let level = -10.0 - 0.2 * f32::from(i);
+            let mark = top.take(level, start + Duration::from_millis(u64::from(i) * 20));
+            if i > 100 {
+                assert_eq!(mark, level);
+            }
+        }
     }
 }

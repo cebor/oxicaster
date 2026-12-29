@@ -1209,8 +1209,9 @@ fn level_share(level: f32) -> f32 {
     1.0 - level / SILENCE
 }
 
-/// A level in the color of a source: the ground of a track, filled up to `level`, and a
-/// line at `top`, the highest of the last moment. Without a level it is only an outline.
+/// A level in the color of a source: segments like the lights of a console, in the ground
+/// of a track. They are lit up to `level`, and one glides with `top`, the highest of the
+/// last moment. Without a level it is only an outline.
 pub fn level_bar(level: Option<(f32, f32)>, color: Rgba) -> impl IntoElement {
     /// The lowest level of the bar.
     const LOW: f32 = -60.0;
@@ -1231,35 +1232,36 @@ pub fn level_bar(level: Option<(f32, f32)>, color: Rgba) -> impl IntoElement {
                 theme::line(),
                 BorderStyle::Solid,
             ));
-            let inner = bounds.inset(px(1.0));
-            let height = |level: f32| {
-                let share = (1.0 - level / LOW).clamp(0.0, 1.0);
-                inner.bottom() - inner.size.height * share
+            let inner = bounds.inset(px(2.0));
+            let (segment, gap) = (px(4.0), px(2.0));
+            let count = ((inner.size.height + gap) / (segment + gap)).floor();
+            // How many are below a level.
+            let below = |level: f32| (1.0 - level / LOW).clamp(0.0, 1.0) * count;
+            // One with so many below its upper end.
+            let mut light = |below: f32| {
+                let upper = LOW * (1.0 - below / count);
+                let color = if upper > -3.0 {
+                    theme::alarm()
+                } else if upper > -12.0 {
+                    theme::warning()
+                } else {
+                    color
+                };
+                let bottom = inner.bottom() - (segment + gap) * (below - 1.0);
+                let area = Bounds::new(
+                    point(inner.left(), bottom - segment),
+                    size(inner.size.width, segment),
+                );
+                window.paint_quad(fill(area, color).corner_radii(px(1.0)));
             };
-            let zones = [
-                (LOW, -12.0, color, px(2.0)),
-                (-12.0, -3.0, theme::warning(), px(0.0)),
-                (-3.0, 0.0, theme::alarm(), px(0.0)),
-            ];
-            for (from, to, color, round) in zones {
-                if level > from {
-                    let area = Bounds::from_corners(
-                        point(inner.left(), height(level.min(to))),
-                        point(inner.right(), height(from)),
-                    );
-                    window.paint_quad(fill(area, color).corner_radii(Corners {
-                        bottom_left: round,
-                        bottom_right: round,
-                        ..Corners::default()
-                    }));
-                }
+            let lit = below(level).round();
+            for i in 1..=lit as usize {
+                light(i as f32);
             }
-            let zone = zones.iter().rfind(|(from, ..)| top > *from);
-            if let Some((_, _, color, _)) = zone {
-                let thick = px(2.0);
-                let at = height(top).min(inner.bottom() - thick);
-                let line = Bounds::new(point(inner.left(), at), size(inner.size.width, thick));
-                window.paint_quad(fill(line, *color));
+            let mark = below(top);
+            // Not over the others.
+            if mark >= lit + 1.0 {
+                light(mark);
             }
         },
     )
