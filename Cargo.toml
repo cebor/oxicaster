@@ -18,7 +18,7 @@ async-channel = "2"
 jiff = "0.2"
 pipewire = "0.10"
 realfft = "3"
-rustix = { version = "1", features = ["event", "fs"] }
+rustix = { version = "1", features = ["event", "fs", "stdio"] }
 serde = "1"
 serde_json = "1"
 zbus = { version = "6", default-features = false, features = ["default-rt"] }

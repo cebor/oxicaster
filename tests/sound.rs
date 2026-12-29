@@ -112,9 +112,38 @@ impl Studio {
         wait_until(|| self.services().is_empty());
     }
 
-    /// The processes of the service for this PipeWire.
+    /// The processes of the service for this PipeWire: what does the work, and what starts
+    /// it again.
     fn services(&self) -> Vec<String> {
-        let command = format!("^oxicaster mix {}$", self.pipewire.socket().display());
+        let mut services = self.processes("mix");
+        services.extend(self.workers());
+        services
+    }
+
+    /// Starts another one, as a login does.
+    fn start_service(&self) -> Service {
+        Service(
+            with_the_test(oxicaster().get_program())
+                .envs(oxicaster().get_envs().filter_map(|(k, v)| Some((k, v?))))
+                .arg("mix")
+                .arg(self.pipewire.socket())
+                .env("XDG_STATE_HOME", self.scratch.path("state"))
+                .stdin(std::process::Stdio::null())
+                .spawn()
+                .unwrap(),
+        )
+    }
+
+    /// What does the work.
+    fn workers(&self) -> Vec<String> {
+        self.processes("mix-work")
+    }
+
+    fn processes(&self, command: &str) -> Vec<String> {
+        let command = format!(
+            "(^|/)oxicaster {command} {}$",
+            self.pipewire.socket().display()
+        );
         let output = std::process::Command::new("pgrep")
             .args(["-f", &command])
             .output()
@@ -123,14 +152,52 @@ impl Studio {
         found.lines().map(str::to_owned).collect()
     }
 
+    /// Ends all of it, so that nothing starts it again.
     fn kill_service(&self) {
         for id in self.services() {
             kill(&id);
         }
         wait_until(|| self.services().is_empty());
     }
+
+    /// Ends what does the work, as a crash does.
+    fn crash(&self) {
+        wait_until(|| self.workers().len() == 1);
+        let worker = self.workers();
+        kill(&worker[0]);
+        wait_until(|| self.workers() != worker);
+    }
+
+    /// What the service remembers.
+    fn settings(&self) -> std::path::PathBuf {
+        let state = self.scratch.path("state");
+        let mut found = Vec::new();
+        find_file(&state, "virtual-sources.json", &mut found);
+        found.pop().expect("nothing was saved")
+    }
 }
 
+fn find_file(dir: &std::path::Path, name: &str, found: &mut Vec<std::path::PathBuf>) {
+    for entry in std::fs::read_dir(dir).unwrap() {
+        let path = entry.unwrap().path();
+        if path.is_dir() {
+            find_file(&path, name, found);
+        } else if path.ends_with(name) {
+            found.push(path);
+        }
+    }
+}
+
+struct Service(std::process::Child);
+
+impl Drop for Service {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+#[track_caller]
 fn wait_until(is_so: impl Fn() -> bool) {
     let end = std::time::Instant::now() + WAIT;
     while !is_so() {
@@ -155,7 +222,7 @@ fn programs_reach_the_streamer_x_through_system() {
     assert!(!studio.pipewire.has(SYSTEM));
 
     studio.turn_on();
-    assert_eq!(studio.services().len(), 1);
+    assert_eq!(studio.workers().len(), 1);
     // As loud as it was played.
     app.shows("-6 dB");
     // The device gets nothing for it.
@@ -958,15 +1025,357 @@ fn the_earlier_output_survives_a_crash_of_the_service() {
     );
 }
 
+const GAVE_UP: &str = "Off: the service crashed again and again (signal 9).";
+
 #[test]
-fn the_service_ends_with_pipewire() {
+fn after_a_crash_everything_is_as_before() {
+    let studio = Studio::new();
+    let (app, pipewire) = (&studio.app, &studio.pipewire);
+    let _voice = pipewire.play_tone_as("firefox", "Firefox", &[]);
+    studio.turn_on();
+    wait_until(|| is_in(app, "firefox", "system"));
+    drag_program(app, "firefox", "game");
+    wait_until(|| is_in(app, "firefox", "game"));
+    press(app, "#game-level", "down");
+    app.reads("game-level", "99 %");
+    turn_monitor_on(app);
+    app.tap("#choose-usb-1");
+    a_moment();
+    let before = studio.workers();
+    studio.crash();
+    wait_until(|| studio.workers().len() == 1);
+    assert_ne!(studio.workers(), before);
+    wait_until(|| pipewire.has("oxicaster.game"));
+    assert_eq!(pipewire.chosen_output().as_deref(), Some(SYSTEM));
+    // The app joins the new one by itself.
+    press(app, "#game-level", "up");
+    app.reads("game-level", "100 %");
+    app.reads("virtual-sources", "On");
+    app.reads("choose-monitor", "Monitor on");
+    wait_until(|| is_in(app, "firefox", "game"));
+    app.shows("-6 dB");
+    app.tap("#game-mute");
+    app.shows("silent");
+}
+
+#[test]
+fn a_service_that_crashes_again_and_again_gives_up() {
+    let studio = Studio::new();
+    let (app, pipewire) = (&studio.app, &studio.pipewire);
+    let _program = pipewire.play_tone_anywhere();
+    studio.turn_on();
+    for _ in 0..5 {
+        studio.crash();
+    }
+    app.shows(GAVE_UP);
+    app.reads("virtual-sources", "Off");
+    wait_until(|| studio.services().is_empty());
+    assert_eq!(
+        pipewire.chosen_output().as_deref(),
+        Some("speakers-playback")
+    );
+    assert!(!pipewire.has(SYSTEM));
+    let speakers = pipewire.record("speakers-capture");
+    wait_until(|| is_heard(&speakers, 0.5));
+    // Also where the Virtual sources are not shown.
+    app.tap("#choose-usb-1");
+    app.shows("Virtual sources are off: the service crashed again and again (signal 9).");
+    app.tap("#choose-usb-1");
+    app.tap("#virtual-sources-again");
+    app.reads("virtual-sources", "On");
+    app.loses(GAVE_UP);
+    wait_until(|| pipewire.chosen_output().as_deref() == Some(SYSTEM));
+    studio.turn_off();
+    assert_eq!(
+        pipewire.chosen_output().as_deref(),
+        Some("speakers-playback")
+    );
+}
+
+/// Only what starts it again is gone.
+#[test]
+fn the_sound_does_not_depend_on_the_guard() {
     let studio = Studio::new();
     studio.turn_on();
-    let services = || studio.services().len();
-    assert_eq!(services(), 1);
+    let worker = studio.workers();
+    for id in studio.processes("mix") {
+        kill(&id);
+    }
+    a_moment();
+    assert_eq!(studio.services(), worker);
+    studio.app.reads("virtual-sources", "On");
+    // Another one does not begin beside it.
+    let _second = studio.start_service();
+    a_moment();
+    assert_eq!(studio.workers(), worker);
+    studio.turn_off();
+}
+
+#[test]
+fn there_is_only_one_service() {
+    let studio = Studio::new();
+    studio.turn_on();
+    a_moment();
+    studio.kill_service();
+    let _many = [(); 6].map(|()| studio.start_service());
+    studio.app.tap("#virtual-sources-again");
+    studio.app.reads("virtual-sources", "On");
+    wait_until(|| studio.services().len() == 2);
+    a_moment();
+    assert_eq!(studio.workers().len(), 1);
+    studio.turn_off();
+}
+
+#[test]
+fn a_restart_of_pipewire_changes_nothing() {
+    let mut studio = Studio::new();
+    studio.turn_on();
+    let window = studio.pipewire.play_tone_as("firefox", "Firefox", &[]);
+    wait_until(|| is_in(&studio.app, "firefox", "system"));
+    drag_program(&studio.app, "firefox", "game");
+    wait_until(|| is_in(&studio.app, "firefox", "game"));
+    a_moment();
     studio.pipewire.kill();
-    studio.app.shows_part("Off: PipeWire is gone");
-    wait_until(|| services() == 0);
+    drop(window);
+    studio.speakers = None;
+    studio.streamer = None;
+    studio.pipewire.start_again();
+    let pipewire = &studio.pipewire;
+    studio.speakers = Some(pipewire.plug("speakers", "0x1234", "0x5678"));
+    studio.streamer = Some(pipewire.plug("streamer", "0x19f7", "0x0038"));
+    wait_until(|| pipewire.chosen_output().as_deref() == Some(SYSTEM));
+    let _window = pipewire.play_tone_as("firefox", "Firefox", &[]);
+    wait_until(|| is_in(&studio.app, "firefox", "game"));
+    let heard = pipewire.record("streamer-capture");
+    wait_until(|| is_heard(&heard, 0.5));
+    studio.app.reads("virtual-sources", "On");
+    studio.turn_off();
+    assert_eq!(
+        pipewire.chosen_output().as_deref(),
+        Some("speakers-playback")
+    );
+}
+
+#[test]
+fn a_restart_of_the_session_manager_moves_nothing() {
+    let studio = Studio::new();
+    let (app, pipewire) = (&studio.app, &studio.pipewire);
+    studio.turn_on();
+    let _window = pipewire.play_tone_as("firefox", "Firefox", &[]);
+    wait_until(|| is_in(app, "firefox", "system"));
+    drag_program(app, "firefox", "game");
+    wait_until(|| is_in(app, "firefox", "game"));
+    a_moment();
+    let workers = studio.workers();
+    pipewire.restart_manager();
+    // Longer than it takes to believe that the user moved it.
+    a_moment();
+    a_moment();
+    wait_until(|| pipewire.chosen_output().as_deref() == Some(SYSTEM));
+    assert!(is_in(app, "firefox", "game"));
+    app.loses("System does not get the other programs: another default output is chosen.");
+    assert_eq!(studio.workers(), workers);
+    studio.turn_off();
+}
+
+/// WirePlumber 0.4.13 connects no program any more after its restart in this PipeWire,
+/// also without oxicaster.
+#[test]
+fn a_restart_of_the_session_manager_brings_the_sound_back() {
+    let studio = Studio::new();
+    let (app, pipewire) = (&studio.app, &studio.pipewire);
+    studio.turn_on();
+    let _window = pipewire.play_tone_as("firefox", "Firefox", &[]);
+    wait_until(|| is_in(app, "firefox", "system"));
+    drag_program(app, "firefox", "game");
+    wait_until(|| is_in(app, "firefox", "game"));
+    app.shows("-6 dB");
+    a_moment();
+    pipewire.restart_manager();
+    a_moment();
+    a_moment();
+    app.tap("#game-mute");
+    app.shows("silent");
+    app.tap("#game-mute");
+    app.shows("-6 dB");
+}
+
+/// An app says this to every service of another version, whatever else changes.
+const END: &[u8] = b"\"End\"\n";
+
+#[test]
+fn an_app_replaces_a_service_of_another_version() {
+    use std::io::{BufRead, Write};
+    let scratch = Scratch::new();
+    let pipewire = PipeWire::start(&scratch);
+    let _speakers = pipewire.plug("speakers", "0x1234", "0x5678");
+    let _streamer = pipewire.plug("streamer", "0x19f7", "0x0038");
+    pipewire.choose_output("speakers-playback");
+    let device = SimulatedDevice::new(&scratch);
+    let (app, link) = Studio::open(&scratch, &device, &pipewire);
+    let studio = Studio {
+        app,
+        link,
+        speakers: Some(_speakers),
+        streamer: Some(_streamer),
+        pipewire,
+        device,
+        scratch,
+    };
+    studio.turn_on();
+    press(&studio.app, "#game-level", "down");
+    studio.app.reads("game-level", "99 %");
+    a_moment();
+    studio.kill_service();
+    let Studio {
+        app,
+        link,
+        speakers,
+        streamer,
+        pipewire,
+        device,
+        scratch,
+    } = studio;
+    drop((app, link));
+
+    // An old service, which knows other things to say.
+    let dir = pipewire.socket().with_added_extension("oxicaster");
+    let lock = std::fs::File::create(dir.join("lock")).unwrap();
+    lock.try_lock().unwrap();
+    let socket = dir.join("mix");
+    let _ = std::fs::remove_file(&socket);
+    let door = std::os::unix::net::UnixListener::bind(&socket).unwrap();
+    let old = std::thread::spawn(move || {
+        let (mut app, _) = door.accept().unwrap();
+        app.write_all(b"{\"Hello\":{\"version\":1}}\n{\"Older\":[]}\n")
+            .unwrap();
+        let mut heard = Vec::new();
+        std::io::BufReader::new(app.try_clone().unwrap())
+            .read_until(b'\n', &mut heard)
+            .unwrap();
+        std::fs::remove_file(socket).unwrap();
+        drop((app, door));
+        // Its process takes a moment to end.
+        a_moment();
+        drop(lock);
+        heard
+    });
+    let (app, link) = Studio::open(&scratch, &device, &pipewire);
+    app.reads("virtual-sources", "On");
+    assert_eq!(old.join().unwrap(), END);
+    app.reads("game-level", "99 %");
+    let studio = Studio {
+        app,
+        link,
+        speakers,
+        streamer,
+        pipewire,
+        device,
+        scratch,
+    };
+    assert_eq!(studio.workers().len(), 1);
+    studio.turn_off();
+}
+
+#[test]
+fn a_service_makes_room_for_another_version() {
+    use std::io::Write;
+    let studio = Studio::new();
+    studio.turn_on();
+    press(&studio.app, "#game-level", "down");
+    studio.app.reads("game-level", "99 %");
+    let dir = studio.pipewire.socket().with_added_extension("oxicaster");
+    // At once: the level is not saved yet.
+    let mut newer = std::os::unix::net::UnixStream::connect(dir.join("mix")).unwrap();
+    newer.write_all(END).unwrap();
+    studio
+        .app
+        .shows("Off: another version of oxicaster took over. Close this window and open it again.");
+    wait_until(|| studio.services().is_empty());
+    assert!(!studio.pipewire.has(SYSTEM));
+    let lock = std::fs::File::open(dir.join("lock")).unwrap();
+    lock.try_lock().unwrap();
+    drop(lock);
+    let saved = std::fs::read_to_string(studio.settings()).unwrap();
+    assert!(saved.contains("0.99"), "{saved}");
+}
+
+#[test]
+fn settings_that_cannot_be_read_are_kept() {
+    let studio = Studio::new();
+    let _program = studio.pipewire.play_tone_anywhere();
+    studio.turn_on();
+    press(&studio.app, "#game-level", "down");
+    studio.app.reads("game-level", "99 %");
+    a_moment();
+    studio.kill_service();
+    let settings = studio.settings();
+    let good = std::fs::read(&settings).unwrap();
+    std::fs::write(&settings, "{ broken").unwrap();
+    let Studio {
+        app,
+        link,
+        speakers,
+        streamer,
+        pipewire,
+        device,
+        scratch,
+    } = studio;
+    drop((app, link));
+
+    // The app says so without being asked, and so does the service.
+    let (app, link) = Studio::open(&scratch, &device, &pipewire);
+    app.shows_part("Off: the settings cannot be read");
+    app.tap("#virtual-sources");
+    app.reads("virtual-sources", "Off");
+    app.shows_part("Off: the settings cannot be read");
+    assert_eq!(std::fs::read(&settings).unwrap(), b"{ broken");
+    // System is gone, so it is no default output.
+    wait_until(|| pipewire.chosen_output().as_deref() != Some(SYSTEM));
+    let heard = ["speakers-capture", "streamer-capture"].map(|card| pipewire.record(card));
+    wait_until(|| heard.iter().any(|card| is_heard(card, 0.5)));
+
+    std::fs::write(&settings, good).unwrap();
+    app.tap("#virtual-sources-again");
+    app.reads("virtual-sources", "On");
+    app.reads("game-level", "99 %");
+    app.reads("choose-monitor", "Monitor off");
+    drop((app, link, speakers, streamer));
+}
+
+#[test]
+fn the_monitor_goes_on_when_nothing_can_be_saved() {
+    let studio = Studio::new();
+    let (app, pipewire) = (&studio.app, &studio.pipewire);
+    let _voice = pipewire.play_tone("streamer-playback");
+    turn_monitor_on(app);
+    a_moment();
+    // Where the next version of the file would be written.
+    let next = studio.settings().with_added_extension("new");
+    std::fs::create_dir(&next).unwrap();
+    let heard = pipewire.record("speakers-capture");
+    let workers = studio.workers();
+    app.tap("#choose-usb-1");
+    app.tap("#virtual-sources");
+    app.shows_part("Off: the settings cannot be saved");
+    app.reads("virtual-sources", "Off");
+    app.reads("choose-monitor", "Monitor on");
+    a_moment();
+    assert_eq!(studio.workers(), workers);
+    assert!(!pipewire.has(SYSTEM));
+    assert!(heard.peaks()[2..].iter().all(|peak| *peak > 0.05));
+    std::fs::remove_dir(next).unwrap();
+    app.tap("#virtual-sources-again");
+    app.reads("virtual-sources", "On");
+}
+
+#[test]
+fn without_pipewire_the_service_gives_up() {
+    let studio = Studio::new();
+    studio.turn_on();
+    studio.pipewire.kill();
+    studio.app.shows("Off: PipeWire does not answer.");
+    wait_until(|| studio.services().is_empty());
 }
 
 const NO_OUTLET: &str = "Silent until the Streamer X or another sound card is there.";

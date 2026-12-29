@@ -423,8 +423,13 @@ impl Graph {
             .min()
     }
 
-    /// Begins to read `defaults` anew.
-    fn read_again(&mut self) -> Result<(), String> {
+    /// Whether `defaults` is being read.
+    pub fn is_reading(&self) -> bool {
+        self.reading.is_some()
+    }
+
+    /// Begins to read `defaults` anew: something may have been missed.
+    pub fn read_again(&mut self) -> Result<(), String> {
         self.read_again = None;
         let Some(old) = self.defaults.take() else {
             return Ok(());

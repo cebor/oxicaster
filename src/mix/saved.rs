@@ -54,7 +54,8 @@ impl Saved {
     /// What was saved. The first time it is the default.
     pub fn read(place: &Place) -> Result<Self, String> {
         let path = path(place).map_err(|e| e.to_string())?;
-        let explain = |e: io::Error| format!("{}: {e}", path.display());
+        let explain =
+            |e: io::Error| format!("the settings cannot be read: {}: {e}", path.display());
         match fs::read(&path) {
             Ok(bytes) => serde_json::from_slice(&bytes).map_err(|e| explain(e.into())),
             Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(Self::default()),
@@ -70,6 +71,6 @@ impl Saved {
             }
             replace(&path, &serde_json::to_vec_pretty(self)?)
         };
-        written().map_err(|e| format!("{}: {e}", path.display()))
+        written().map_err(|e| format!("the settings cannot be saved: {}: {e}", path.display()))
     }
 }

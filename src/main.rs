@@ -32,9 +32,20 @@ fn main() -> ExitCode {
         .nth(1)
         .is_some_and(|arg| arg == mix::MIX)
     {
-        return match mix::service::run(std::env::args_os().nth(2).map(Into::into)) {
+        return match mix::guard::run(std::env::args_os().nth(2).map(Into::into)) {
             Ok(()) => ExitCode::SUCCESS,
             Err(()) => ExitCode::FAILURE,
+        };
+    }
+    if let Some(what) = std::env::args_os()
+        .nth(1)
+        .filter(|arg| arg == mix::WORK || arg == mix::service::PUT_BACK)
+    {
+        let socket = std::env::args_os().nth(2).map(Into::into);
+        return if what == mix::WORK {
+            mix::service::run(socket)
+        } else {
+            mix::service::put_back(socket)
         };
     }
     // `ctl` talks to a running headless app and never starts one.
