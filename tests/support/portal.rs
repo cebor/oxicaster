@@ -164,3 +164,44 @@ impl Desktop {
         self.wishes.try_recv().is_err()
     }
 }
+
+/// A media player of this process and of the programs it starts, as documented at
+/// <https://specifications.freedesktop.org/mpris-spec/latest/>.
+pub struct Player(Receiver<()>);
+
+impl Player {
+    pub fn new(bus: &Bus) -> Self {
+        let (paused, pauses) = channel();
+        let (ready, is_ready) = channel();
+        let there = bus.address.clone();
+        std::thread::spawn(move || {
+            zbus::block_on(async {
+                let bus = zbus::connection::Builder::address(there.as_str())
+                    .build()
+                    .await
+                    .unwrap();
+                let mut calls = MessageStream::from(&bus);
+                bus.request_name("org.mpris.MediaPlayer2.made_up")
+                    .await
+                    .unwrap();
+                ready.send(()).unwrap();
+                while let Some(Ok(call)) = poll_fn(|cx| Pin::new(&mut calls).poll_next(cx)).await {
+                    let header = call.header();
+                    if header.member().is_some_and(|it| it.as_str() == "Pause") {
+                        bus.reply(&header, &()).await.unwrap();
+                        if paused.send(()).is_err() {
+                            return;
+                        }
+                    }
+                }
+            });
+        });
+        is_ready.recv_timeout(WAIT).unwrap();
+        Self(pauses)
+    }
+
+    /// Whether it was told to pause since the last question.
+    pub fn was_paused(&self) -> bool {
+        self.0.try_iter().count() > 0
+    }
+}

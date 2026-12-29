@@ -53,6 +53,9 @@ load_module("metadata")
 load_module("default-nodes", { use_persistent_storage = false, auto_echo_cancel = false })
 "#;
 
+/// A bus that is not there.
+pub const NO_BUS: &str = "unix:path=/nonexistent";
+
 /// A process that ends with its value, and with the test however that ends.
 pub struct Process(Child);
 
@@ -68,6 +71,8 @@ pub struct PipeWire {
     manager: RefCell<Process>,
     daemon: RefCell<Process>,
     dir: PathBuf,
+    /// The session bus of the session manager.
+    bus: String,
 }
 
 /// Sound that is being recorded.
@@ -140,6 +145,11 @@ fn card_program() -> &'static Path {
 
 impl PipeWire {
     pub fn start(scratch: &Scratch) -> Self {
+        Self::start_on(scratch, NO_BUS)
+    }
+
+    /// The same with a session bus, where the session manager finds media players.
+    pub fn start_on(scratch: &Scratch, bus: &str) -> Self {
         let dir = scratch.path("pipewire");
         let defaults = dir.join("config/wireplumber/policy.lua.d");
         fs::create_dir_all(&defaults).unwrap();
@@ -149,11 +159,12 @@ impl PipeWire {
         fs::write(&config, DAEMON).unwrap();
 
         let daemon = start_daemon(&dir);
-        let manager = start_manager(&dir);
+        let manager = start_manager(&dir, bus);
         Self {
             manager: RefCell::new(manager),
             daemon: RefCell::new(daemon),
             dir,
+            bus: bus.to_owned(),
         }
     }
 
@@ -168,7 +179,7 @@ impl PipeWire {
     /// Ends the session manager and starts it again.
     pub fn restart_manager(&self) {
         kill(&self.manager.borrow().0.id().to_string());
-        drop(self.manager.replace(start_manager(&self.dir)));
+        drop(self.manager.replace(start_manager(&self.dir, &self.bus)));
     }
 
     /// Ends it as a crash does.
@@ -479,7 +490,7 @@ fn start_daemon(dir: &Path) -> Process {
     daemon
 }
 
-fn start_manager(dir: &Path) -> Process {
+fn start_manager(dir: &Path, bus: &str) -> Process {
     // Both choose the part without hardware.
     let version = command(dir, "wireplumber")
         .arg("--version")
@@ -490,7 +501,11 @@ fn start_manager(dir: &Path) -> Process {
     } else {
         ["-p", "policy"]
     };
-    spawn(command(dir, "wireplumber").args(policy))
+    spawn(
+        command(dir, "wireplumber")
+            .env("DBUS_SESSION_BUS_ADDRESS", bus)
+            .args(policy),
+    )
 }
 
 /// A program that knows only the PipeWire in this directory.
@@ -505,7 +520,7 @@ fn command(dir: &Path, program: &str) -> Command {
         .env("XDG_CONFIG_HOME", dir.join("config"))
         .env("XDG_STATE_HOME", dir.join("state"))
         .env("HOME", dir)
-        .env("DBUS_SESSION_BUS_ADDRESS", "unix:path=/nonexistent")
+        .env("DBUS_SESSION_BUS_ADDRESS", NO_BUS)
         .env("DBUS_SYSTEM_BUS_ADDRESS", "unix:path=/nonexistent")
         .stdin(Stdio::null())
         .stderr(Stdio::null());

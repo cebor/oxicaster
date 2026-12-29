@@ -5,8 +5,8 @@
 mod support;
 
 use support::app::*;
-use support::pipewire::PipeWire;
-use support::portal::{Bus, Desktop, Wish};
+use support::pipewire::{NO_BUS, PipeWire};
+use support::portal::{Bus, Desktop, Player, Wish};
 use support::*;
 
 fn listening(scratch: &Scratch, device: &SimulatedDevice, pipewire: &PipeWire) -> App {
@@ -149,8 +149,13 @@ impl Studio {
     }
 
     fn new() -> Self {
+        Self::new_on(NO_BUS)
+    }
+
+    /// The same with this session bus for the session manager.
+    fn new_on(bus: &str) -> Self {
         let scratch = Scratch::new();
-        let pipewire = PipeWire::start(&scratch);
+        let pipewire = PipeWire::start_on(&scratch, bus);
         let speakers = pipewire.plug("speakers", "0x1234", "0x5678");
         let streamer = pipewire.plug("streamer", "0x19f7", "0x0038");
         pipewire.choose_output("speakers-playback");
@@ -1079,6 +1084,43 @@ fn turning_it_off_brings_everything_back() {
     assert!(peaks[2..].iter().all(|peak| *peak > 0.4), "{peaks:?}");
 }
 
+/// WirePlumber pauses media players when a device they play into goes away.
+/// Older versions never do.
+#[test]
+fn media_players_play_on_when_a_virtual_source_goes() {
+    let bus = Bus::new();
+    let player = Player::new(&bus);
+    let studio = Studio::new_on(&bus.address);
+    let (app, pipewire) = (&studio.app, &studio.pipewire);
+    let _program = pipewire.play_tone_as("firefox", "Firefox", &[]);
+    let _other = pipewire.play_tone_as("vlc", "VLC", &[]);
+    studio.turn_on();
+    wait_until(|| is_in(app, "firefox", "system"));
+    drag_program(app, "firefox", "chat");
+    wait_until(|| is_in(app, "firefox", "chat"));
+    a_moment();
+
+    rename(app, "chat", "Chat", "Voice");
+    app.reads("chat-name", "Voice");
+    a_moment();
+    a_moment();
+    assert!(!player.was_paused(), "by the new name");
+
+    app.tap("#chat-name");
+    app.tap_when_shown("#remove-source");
+    app.tap_when_shown("#confirm");
+    wait_until(|| !pipewire.has("oxicaster.chat"));
+    a_moment();
+    assert!(!player.was_paused(), "by removing it");
+
+    drag_program(app, "firefox", "music");
+    wait_until(|| is_in(app, "firefox", "music"));
+    a_moment();
+    studio.turn_off();
+    a_moment();
+    assert!(!player.was_paused(), "by turning them off");
+}
+
 #[test]
 fn another_output_is_noticed_while_others_connect() {
     let studio = Studio::new();
@@ -1464,12 +1506,10 @@ fn a_flatpak_says_when_the_desktop_refuses() {
     assert!(studio.pipewire.has(SYSTEM));
 }
 
-const NO_DESKTOP: &str = "unix:path=/nonexistent";
-
 #[test]
 fn a_flatpak_says_when_there_is_no_portal() {
     let bus = Bus::new();
-    for desktop in [NO_DESKTOP, &bus.address] {
+    for desktop in [NO_BUS, &bus.address] {
         says_that_there_is_no_portal(desktop);
     }
 }
@@ -1488,7 +1528,7 @@ fn a_flatpak_takes_the_start_at_login_back_later_if_need_be() {
     let studio = in_a_flatpak(Studio::new(), &desktop.bus.address);
     studio.turn_on();
     assert!(desktop.next_wish().starts_at_login);
-    let studio = in_a_flatpak(studio, NO_DESKTOP);
+    let studio = in_a_flatpak(studio, NO_BUS);
     studio.app.reads("virtual-sources", "On");
     studio.turn_off();
     studio

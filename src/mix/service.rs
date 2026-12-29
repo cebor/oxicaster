@@ -253,7 +253,7 @@ impl Service {
                             let _ = saved.write(&self.place);
                             give_back(&mut graph, &mut saved)?;
                             unsaved = Some(Instant::now());
-                            graph.turn_off();
+                            graph.turn_off()?;
                             programs = Programs::default();
                             wants_turn = None;
                         }
@@ -341,7 +341,7 @@ impl Service {
                         saved.is_claimed = false;
                         saved.is_on = false;
                         saved.sources = graph.sources().cloned().collect();
-                        graph.turn_off();
+                        graph.turn_off()?;
                         was_asked = true;
                         self.tell(&News::Refused(why));
                     }
