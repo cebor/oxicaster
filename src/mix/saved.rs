@@ -1,4 +1,4 @@
-//! What the Virtual sources remember. Only the service writes it.
+//! What the Virtual sources and the Monitor remember. Only the service writes it.
 
 use std::fs;
 use std::io;
@@ -7,12 +7,13 @@ use std::path::PathBuf;
 use serde::{Deserialize, Serialize};
 
 use super::programs::Assignments;
-use super::{Place, VirtualSource, first_sources, replace};
+use super::{Monitor, Place, VirtualSource, first_sources, replace};
 use crate::backup;
 
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Saved {
+    /// Whether the Virtual sources are on.
     pub is_on: bool,
     /// Whether System was made the default output since it was turned on. Another
     /// one after that is the choice of the user.
@@ -25,6 +26,7 @@ pub struct Saved {
     /// How many Virtual sources were added so far. Their keys count on, so that
     /// nothing outside takes a new one for one that was removed.
     pub added: u32,
+    pub monitor: Monitor,
 }
 
 impl Default for Saved {
@@ -36,6 +38,7 @@ impl Default for Saved {
             sources: first_sources(),
             programs: Assignments::new(),
             added: 0,
+            monitor: Monitor::default(),
         }
     }
 }
@@ -69,10 +72,4 @@ impl Saved {
         };
         written().map_err(|e| format!("{}: {e}", path.display()))
     }
-}
-
-/// Whether the Virtual sources were on when the service ended, for example with
-/// the computer.
-pub fn was_on(place: &Place) -> bool {
-    Saved::read(place).is_ok_and(|saved| saved.is_on)
 }

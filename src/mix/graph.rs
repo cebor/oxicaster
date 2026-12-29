@@ -5,7 +5,7 @@
 //! All that is made here belongs to this connection and is gone with it.
 
 use std::cell::RefCell;
-use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::io::{self, Cursor, ErrorKind};
 use std::os::unix::net::UnixStream;
 use std::rc::Rc;
@@ -34,7 +34,9 @@ use pipewire::types::ObjectType;
 
 use super::levels::{self, Levels};
 use super::programs::{Identity, PROPERTIES, Target, identify};
-use super::{Icon, Level, MOST, Place, SYSTEM, Sound, VirtualSource};
+use super::{
+    Card, Icon, Level, MONITOR, MOST, Missing, Monitor, Place, SYSTEM, Sound, VirtualSource,
+};
 
 /// The output the user chose, and the one in use now.
 const CHOSEN: &str = "default.configured.audio.sink";
@@ -69,8 +71,8 @@ const READ_AGAIN: Duration = Duration::from_millis(400);
 /// changes while something is being told.
 enum Event {
     Appeared(u32, Found),
-    /// A device turned out to be the Streamer X.
-    StreamerX(u32),
+    /// What a sound card turned out to be.
+    Card(u32, Hardware),
     Gone(u32),
     Default {
         key: String,
@@ -89,6 +91,8 @@ enum Event {
     SoftVolume(u32, f32),
     /// The ids of the devices of the pair with this number, one at a time.
     Made(u32, Half, u32),
+    /// The id of the device of the Monitor.
+    MonitorMade(u32),
     /// Everything that was asked for before this has been told.
     Done(AsyncSeq),
     Ended(String),
@@ -101,6 +105,14 @@ type Properties = HashMap<&'static str, String>;
 
 /// Where a program itself wants to play.
 const ASKED: [&str; 2] = [MOVED, "node.target"];
+
+#[derive(Clone, Copy, PartialEq)]
+enum Hardware {
+    StreamerX,
+    /// Another USB device of it, such as in multitrack mode.
+    PartOfIt,
+    Other,
+}
 
 enum Found {
     Client(Client, ClientListener),
@@ -145,9 +157,12 @@ struct Stream {
 
 struct Seen {
     name: String,
+    /// The name for people.
+    description: Option<String>,
     /// Its number, which is never used again.
     serial: Option<String>,
     is_output: bool,
+    is_microphone: bool,
     /// The sound card it belongs to.
     device: Option<u32>,
     /// What tells `SoftVolume`, for an output of a sound card. The listener ends
@@ -188,6 +203,19 @@ struct Pair {
     fader_id: Option<u32>,
 }
 
+/// The device the stream mix passes through on its way to another sound card. Like
+/// the fader of a Virtual source, it is shown to nobody.
+struct Speaker {
+    // Ends before what it listens to.
+    _listener: NodeListener,
+    node: Node,
+    /// `None` until PipeWire has made it.
+    id: Option<u32>,
+    level: Level,
+    /// The name of the sound card it plays on.
+    card: Option<String>,
+}
+
 /// Devices that go, because the Virtual source was removed or has new ones.
 struct Retired {
     pair: Pair,
@@ -216,11 +244,14 @@ pub struct Graph {
     streams: BTreeMap<u32, Stream>,
     pairs: Vec<Pair>,
     retired: Vec<Retired>,
+    /// `None` while the Monitor is off.
+    monitor: Option<Speaker>,
     /// How many pairs were made.
     made: u32,
     /// Whether the wires of System are there.
     arrives: bool,
-    streamers: HashSet<u32>,
+    /// What the sound cards are, once that is known.
+    hardware: HashMap<u32, Hardware>,
     nodes: BTreeMap<u32, Seen>,
     ports: BTreeMap<u32, Port>,
     events: Events,
@@ -247,8 +278,7 @@ fn connect(context: &ContextRc, place: &Place) -> Option<CoreRc> {
 }
 
 impl Graph {
-    /// Connects, and makes the devices of these Virtual sources.
-    pub fn open(place: &Place, sources: &[VirtualSource]) -> Result<Self, String> {
+    pub fn open(place: &Place) -> Result<Self, String> {
         let broken = |e: pipewire::Error| format!("PipeWire: {e}");
         pipewire::init();
         let main = MainLoopRc::new(None).map_err(broken)?;
@@ -282,12 +312,6 @@ impl Graph {
             })
             .global_remove(move |id| gone.borrow_mut().push_back(Event::Gone(id)))
             .register();
-
-        let pairs = (0..)
-            .zip(sources)
-            .map(|(number, source)| make(&core, number, number as usize, source.clone(), &events))
-            .collect::<Result<Vec<_>, _>>()
-            .map_err(broken)?;
         Ok(Self {
             _heard: (registry_listener, core_listener),
             levels: None,
@@ -301,11 +325,12 @@ impl Graph {
             devices: HashMap::new(),
             clients: HashMap::new(),
             streams: BTreeMap::new(),
-            made: pairs.len() as u32,
-            pairs,
+            made: 0,
+            pairs: Vec::new(),
             retired: Vec::new(),
+            monitor: None,
             arrives: false,
-            streamers: HashSet::new(),
+            hardware: HashMap::new(),
             nodes: BTreeMap::new(),
             ports: BTreeMap::new(),
             events,
@@ -407,10 +432,10 @@ impl Graph {
         let Some(levels) = &self.levels else {
             return Sound::default();
         };
-        let is_wired = |pair: &&Pair| {
+        let is_wired = |fader: Option<u32>| {
             let is_from = |id: &u32| {
                 let port = self.ports.get(id);
-                port.is_some_and(|port| Some(port.node) == pair.fader_id)
+                port.is_some_and(|port| Some(port.node) == fader)
             };
             let is_to = |id: &u32| {
                 let port = self.ports.get(id);
@@ -423,9 +448,17 @@ impl Graph {
                 == SIDES
         };
         // Adding 0 leaves no -0.
-        let level = |pair: &Pair| (pair.source.key.clone(), levels.now(pair.slot).round() + 0.0);
+        let level = |slot| levels.now(slot).round() + 0.0;
+        let sources = self.pairs.iter();
+        let sources = sources.map(|pair| (pair.source.key.as_str(), pair.fader_id, pair.slot));
+        let monitor = self.monitor.iter();
+        let monitor = monitor.map(|monitor| (MONITOR, monitor.id, levels::MONITOR));
         Sound {
-            levels: self.pairs.iter().filter(is_wired).map(level).collect(),
+            levels: sources
+                .chain(monitor)
+                .filter(|(_, fader, _)| is_wired(*fader))
+                .map(|(key, _, slot)| (key.to_owned(), level(slot)))
+                .collect(),
             is_too_loud: levels.is_too_loud(),
         }
     }
@@ -548,15 +581,20 @@ impl Graph {
                 }
                 self.choosing.take_if(|choosing| *choosing == seq);
             }
-            Event::StreamerX(id) => {
-                self.streamers.insert(id);
+            Event::Card(id, hardware) => {
+                self.hardware.insert(id, hardware);
+            }
+            Event::MonitorMade(id) => {
+                if let Some(monitor) = &mut self.monitor {
+                    monitor.id = Some(id);
+                }
             }
             Event::Gone(id) => {
                 self.clients.remove(&id);
                 self.streams.remove(&id);
                 self.learn(|known| known.set_target(id, None));
                 self.devices.remove(&id);
-                self.streamers.remove(&id);
+                self.hardware.remove(&id);
                 self.nodes.remove(&id);
                 self.ports.remove(&id);
                 let gone = self.defaults.take_if(|defaults| defaults.global.id == id);
@@ -621,13 +659,105 @@ impl Graph {
         ports.into_iter().map(|(_, id)| id).collect()
     }
 
+    fn hardware(&self, node: &Seen) -> Option<Hardware> {
+        self.hardware.get(&node.device?).copied()
+    }
+
     /// The playback device of the Streamer X.
     fn streamer(&self) -> Option<u32> {
-        let found = self.nodes.iter().find(|(_, node)| {
-            let device = node.device;
-            node.is_output && device.is_some_and(|device| self.streamers.contains(&device))
-        });
+        let is_it =
+            |node: &Seen| node.is_output && self.hardware(node) == Some(Hardware::StreamerX);
+        let found = self.nodes.iter().find(|(_, node)| is_it(node));
         found.map(|(id, _)| *id)
+    }
+
+    /// The microphone that is the stream mix.
+    fn stream_mix(&self) -> Option<u32> {
+        let is_it =
+            |node: &Seen| node.is_microphone && self.hardware(node) == Some(Hardware::StreamerX);
+        let found = self.nodes.iter().find(|(_, node)| is_it(node));
+        found.map(|(id, _)| *id)
+    }
+
+    /// The outputs the Monitor can play on. The Streamer X would be a loop, and so
+    /// could be every output that is no sound card, because it plays on elsewhere.
+    fn outputs(&self) -> impl Iterator<Item = (u32, &Seen)> {
+        self.nodes
+            .iter()
+            .filter(|(_, node)| node.is_output && self.hardware(node) == Some(Hardware::Other))
+            .map(|(id, node)| (*id, node))
+    }
+
+    /// The sound cards the Monitor can play on, by name.
+    pub fn cards(&self) -> Vec<Card> {
+        let mut cards: Vec<_> = self
+            .outputs()
+            .map(|(_, node)| Card {
+                key: node.name.clone(),
+                name: node.description.as_ref().unwrap_or(&node.name).clone(),
+            })
+            .collect();
+        cards.sort_by_cached_key(|card| (card.name.to_lowercase(), card.key.clone()));
+        cards
+    }
+
+    /// The ports the Monitor takes the stream mix from, and those it plays into.
+    fn ends(&self) -> (Vec<u32>, Vec<u32>) {
+        let card = self.monitor.as_ref().and_then(|it| it.card.as_ref());
+        let card = self.outputs().find(|(_, node)| Some(&node.name) == card);
+        let ports = |node: Option<u32>, is_source| {
+            node.map_or_else(Vec::new, |node| self.ports(node, is_source))
+        };
+        (
+            ports(self.stream_mix(), true),
+            ports(card.map(|(id, _)| id), false),
+        )
+    }
+
+    /// What the Monitor waits for while it is on.
+    pub fn missing(&self) -> Option<Missing> {
+        self.monitor.as_ref()?;
+        match self.ends() {
+            (_, card) if card.is_empty() => Some(Missing::Card),
+            (mix, _) if mix.is_empty() => Some(Missing::StreamerX),
+            _ => None,
+        }
+    }
+
+    /// Turns the Monitor on or off and gives it its volume and its sound card.
+    pub fn set_monitor(&mut self, wanted: &Monitor) -> Result<(), String> {
+        if !wanted.is_on {
+            self.monitor = None;
+            return Ok(());
+        }
+        let card = wanted.card.as_ref().map(|card| &card.key);
+        match &mut self.monitor {
+            Some(monitor) => {
+                if monitor.level != wanted.level {
+                    monitor.level = wanted.level;
+                    send_level(&monitor.node, wanted.level);
+                }
+                if monitor.card.as_ref() != card {
+                    monitor.card = card.cloned();
+                }
+            }
+            None => {
+                let name = device_name(MONITOR);
+                let (node, listener) =
+                    make_fader(&self.core, &name, wanted.level, &self.events, |id| {
+                        Event::MonitorMade(id)
+                    })
+                    .map_err(|e| format!("PipeWire: {e}"))?;
+                self.monitor = Some(Speaker {
+                    _listener: listener,
+                    node,
+                    id: None,
+                    level: wanted.level,
+                    card: card.cloned(),
+                });
+            }
+        }
+        Ok(())
     }
 
     /// Wires the virtual devices to the Streamer X, also when that is back.
@@ -651,6 +781,21 @@ impl Graph {
                 let to = self.ports(levels.id(), false);
                 let to = to.into_iter().skip(pair.slot * SIDES);
                 wanted.extend(self.ports(fader, true).into_iter().zip(to).take(SIDES));
+            }
+        }
+        if let Some(fader) = self.monitor.as_ref().and_then(|monitor| monitor.id) {
+            let (mix, card) = self.ends();
+            // Without a sound card, nothing is recorded either.
+            if !mix.is_empty() && !card.is_empty() {
+                wanted.extend(mix.into_iter().zip(self.ports(fader, false)).take(SIDES));
+                // Both sides into a card that has only one.
+                let card = card.into_iter().cycle();
+                wanted.extend(self.ports(fader, true).into_iter().zip(card).take(SIDES));
+                if let Some(levels) = &self.levels {
+                    let to = self.ports(levels.id(), false);
+                    let to = to.into_iter().skip(levels::MONITOR * SIDES);
+                    wanted.extend(self.ports(fader, true).into_iter().zip(to).take(SIDES));
+                }
             }
         }
         self.links.retain(|wire, _| wanted.contains(wire));
@@ -777,6 +922,21 @@ impl Graph {
         }
     }
 
+    /// Makes the devices of all Virtual sources.
+    pub fn turn_on(&mut self, sources: &[VirtualSource]) -> Result<(), String> {
+        for (slot, source) in sources.iter().enumerate() {
+            let pair = self.make(slot, source.clone())?;
+            self.pairs.push(pair);
+        }
+        Ok(())
+    }
+
+    /// Takes away the devices of all Virtual sources.
+    pub fn turn_off(&mut self) {
+        self.pairs.clear();
+        self.retired.clear();
+    }
+
     /// Adds a Virtual source before System, which stays the last.
     pub fn add(&mut self, source: VirtualSource) -> Result<(), String> {
         let is_free = |slot: &usize| self.pairs.iter().all(|pair| pair.slot != *slot);
@@ -880,22 +1040,14 @@ fn make(
             "monitor.channel-volumes" => "false",
         },
     )?;
-    let fader: Node = core.create_object(
-        "adapter",
-        &properties! {
-            *keys::FACTORY_NAME => "support.null-audio-sink",
-            *keys::NODE_NAME => format!("{name}{FADER}"),
-            // PipeWire would make it a normal output. With a class that nobody
-            // knows, the session manager and the desktops leave it alone, so its
-            // ports have to be asked for here.
-            *keys::MEDIA_CLASS => "oxicaster/Fader",
-            "adapter.auto-port-config" => "{ mode = dsp, monitor = true, position = preserve }",
-            "audio.channels" => SIDES.to_string(),
-            "audio.position" => "FL,FR",
-            "monitor.channel-volumes" => "true",
-        },
+    let (fader, fader_listener) = make_fader(
+        core,
+        &format!("{name}{FADER}"),
+        source.level,
+        events,
+        move |id| Event::Made(number, Half::Fader, id),
     )?;
-    let (volume, shown_made, fader_made) = (events.clone(), events.clone(), events.clone());
+    let (volume, shown_made) = (events.clone(), events.clone());
     let shown_listener = shown
         .add_listener_local()
         .info(move |info| {
@@ -911,14 +1063,6 @@ fn make(
             }
         })
         .register();
-    let fader_listener = fader
-        .add_listener_local()
-        .info(move |info| {
-            let event = Event::Made(number, Half::Fader, info.id());
-            fader_made.borrow_mut().push_back(event);
-        })
-        .register();
-    send_level(&fader, source.level);
     send_level(&shown, source.level);
     shown.subscribe_params(&[ParamType::Props]);
     Ok(Pair {
@@ -931,6 +1075,39 @@ fn make(
         shown_id: None,
         fader_id: None,
     })
+}
+
+/// Makes a device that passes sound on at a level and is shown to nobody. `made`
+/// tells its id.
+fn make_fader(
+    core: &CoreRc,
+    name: &str,
+    level: Level,
+    events: &Events,
+    made: impl Fn(u32) -> Event + 'static,
+) -> Result<(Node, NodeListener), pipewire::Error> {
+    let fader: Node = core.create_object(
+        "adapter",
+        &properties! {
+            *keys::FACTORY_NAME => "support.null-audio-sink",
+            *keys::NODE_NAME => name,
+            // PipeWire would make it a normal output. With a class that nobody
+            // knows, the session manager and the desktops leave it alone, so its
+            // ports have to be asked for here.
+            *keys::MEDIA_CLASS => "oxicaster/Fader",
+            "adapter.auto-port-config" => "{ mode = dsp, monitor = true, position = preserve }",
+            "audio.channels" => SIDES.to_string(),
+            "audio.position" => "FL,FR",
+            "monitor.channel-volumes" => "true",
+        },
+    )?;
+    let events = events.clone();
+    let listener = fader
+        .add_listener_local()
+        .info(move |info| events.borrow_mut().push_back(made(info.id())))
+        .register();
+    send_level(&fader, level);
+    Ok((fader, listener))
 }
 
 /// Sets the volume and mute of a device.
@@ -976,12 +1153,17 @@ fn find(
             let listener = device
                 .add_listener_local()
                 .info(move |info| {
-                    let is_id = |key: &str, id: &str| {
-                        info.props().and_then(|properties| properties.get(key)) == Some(id)
+                    // Without them, nothing changed that matters here.
+                    let Some(properties) = info.props() else {
+                        return;
                     };
-                    if is_id("device.vendor.id", "0x19f7") && is_id("device.product.id", "0x0038") {
-                        events.borrow_mut().push_back(Event::StreamerX(id));
-                    }
+                    let ids = ["device.vendor.id", "device.product.id"];
+                    let hardware = match ids.map(|key| properties.get(key)) {
+                        [Some("0x19f7"), Some("0x0038")] => Hardware::StreamerX,
+                        [Some("0x19f7"), Some("0x0051" | "0x0055")] => Hardware::PartOfIt,
+                        _ => Hardware::Other,
+                    };
+                    events.borrow_mut().push_back(Event::Card(id, hardware));
                 })
                 .register();
             Some(Found::Device(device, listener))
@@ -1032,6 +1214,7 @@ fn find(
         ObjectType::Node => {
             let name = get(*keys::NODE_NAME)?.to_owned();
             let is_output = get(*keys::MEDIA_CLASS) == Some("Audio/Sink");
+            let is_microphone = get(*keys::MEDIA_CLASS) == Some("Audio/Source");
             let device = number(*keys::DEVICE_ID);
             let id = global.id;
             if name == levels::NAME {
@@ -1059,8 +1242,10 @@ fn find(
             });
             Some(Found::Node(Seen {
                 name,
+                description: get(*keys::NODE_DESCRIPTION).map(str::to_owned),
                 serial: get("object.serial").map(str::to_owned),
                 is_output,
+                is_microphone,
                 device,
                 _heard: heard.flatten(),
                 soft_volume: 1.0,

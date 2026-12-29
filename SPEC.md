@@ -182,8 +182,8 @@ and labeled as an estimate. No sound is saved or sent anywhere.
 
 Built so far: the switch, Game, Chat, Music and System with their faders and mute, the
 recording of each one, the programs in them, their names and icons, adding and removing
-them, their levels and the warning, and the service. The rest is planned. Everything here
-happens on the computer, in PipeWire: nothing new is written to the device.
+them, their levels and the warning, the monitor, and the service. The rest is planned.
+Everything here happens on the computer, in PipeWire: nothing new is written to the device.
 
 **Virtual sources**
 
@@ -222,9 +222,16 @@ happens on the computer, in PipeWire: nothing new is written to the device.
 
 - It plays the stream mix on another sound card, with a volume and mute of its own. It
   has its own switch, which is off at first.
-- The Streamer X cannot be chosen, because that would be a loop. When the chosen sound
+- No sound card is chosen at first. The Streamer X cannot be chosen, because that would
+  be a loop. Outputs that are no sound card, such as those of an equalizer, are not
+  offered either, because they could play on into the Streamer X. When the chosen sound
   card is missing, the monitor waits; it never takes another one.
+- A screen or sound card whose sound reaches an input of the Streamer X makes a loop too.
+  oxicaster cannot see that.
 - When it is turned on for the first time, the app warns of feedback through speakers.
+- It adds one cycle of PipeWire to the way from the microphone of the computer to the
+  sound card: 10.7 ms with 512 samples at 48 kHz, measured between made-up sound cards.
+  The buffers of real ones come on top and are not measured.
 
 **Service**
 

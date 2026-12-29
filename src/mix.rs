@@ -1,5 +1,5 @@
-//! Virtual sources, mixed by PipeWire. A service of its own process looks after
-//! them, so that they outlive the window (`docs/adr/0004-mix-in-a-service-that-never-opens-the-device.md`).
+//! Virtual sources and the Monitor, mixed by PipeWire. A service of its own process looks
+//! after them, so that they outlive the window (`docs/adr/0004-mix-in-a-service-that-never-opens-the-device.md`).
 //! Here is what the app and the service say to each other.
 
 mod graph;
@@ -24,17 +24,20 @@ use std::time::Duration;
 use async_channel::Receiver;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
-pub use saved::was_on;
+pub use saved::Saved;
 
 /// The command of the process that `start` starts. Not for users.
 pub const MIX: &str = "mix";
 
 /// Changes whenever an app and a service with different ones would not
 /// understand each other.
-const VERSION: u32 = 5;
+const VERSION: u32 = 6;
 
 /// The key of the Virtual source that is the default output. It always exists.
 pub const SYSTEM: &str = "system";
+
+/// The key of the Monitor among the levels. No Virtual source has it.
+pub const MONITOR: &str = "monitor";
 
 /// How many Virtual sources there can be, with System.
 pub const MOST: usize = 6;
@@ -83,6 +86,49 @@ pub struct Level {
     /// volume controls of the desktops show the same number.
     pub position: f64,
     pub is_muted: bool,
+}
+
+/// A sound card the Monitor can play on.
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
+pub struct Card {
+    /// Tells it from the others, also when it was unplugged meanwhile.
+    pub key: String,
+    pub name: String,
+}
+
+/// The stream mix on another sound card.
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Monitor {
+    pub is_on: bool,
+    /// `None` until the user has chosen one.
+    pub card: Option<Card>,
+    pub level: Level,
+    /// Whether the user was warned of feedback.
+    pub is_warned: bool,
+}
+
+impl Default for Monitor {
+    fn default() -> Self {
+        Self {
+            is_on: false,
+            card: None,
+            // Speakers that begin loud could feed back at once.
+            level: Level {
+                position: 0.5,
+                is_muted: false,
+            },
+            is_warned: false,
+        }
+    }
+}
+
+/// What the Monitor waits for.
+#[derive(Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub enum Missing {
+    /// The chosen sound card. None may be chosen yet.
+    Card,
+    StreamerX,
 }
 
 /// The picture of a Virtual source.
@@ -169,15 +215,20 @@ pub struct Program {
 /// What the service knows.
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
 pub struct State {
+    /// Whether the Virtual sources are on.
+    pub is_on: bool,
     pub sources: Vec<VirtualSource>,
     pub programs: Vec<Program>,
     /// Whether the sound reaches the Streamer X.
     pub arrives: bool,
     /// Whether the user chose another default output meanwhile.
     pub is_replaced: bool,
+    pub monitor: Monitor,
+    /// What keeps the Monitor silent while it is on.
+    pub missing: Option<Missing>,
 }
 
-/// What the Virtual sources sound like now, for the displays.
+/// What the Virtual sources and the Monitor sound like now, for the displays.
 #[derive(Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Sound {
     /// The peaks after fader and mute in whole dBFS, by the keys. One that is not
@@ -203,9 +254,15 @@ pub enum News {
     Failed(String),
 }
 
-/// What the app wants. A Virtual source is named by its key.
+/// What the app wants. A Virtual source is named by its key, and for its level the
+/// Monitor too.
 #[derive(Clone, Serialize, Deserialize)]
 pub enum Order {
+    /// Turns the Virtual sources on or off.
+    Turn(bool),
+    TurnMonitor(bool),
+    /// Where the Monitor shall play.
+    Choose(Card),
     Slide(String, f64),
     Mute(String, bool),
     Rename(String, String),
@@ -223,8 +280,6 @@ pub enum Order {
     },
     /// Whether this app shows what they sound like.
     Watch(bool),
-    /// Turns the Virtual sources off.
-    Stop,
 }
 
 fn say(mut to: &UnixStream, what: &impl Serialize) -> io::Result<()> {
@@ -275,8 +330,8 @@ pub fn join(place: &Place) -> io::Result<Option<Joined>> {
     }
 }
 
-/// The service, which starts if it does not run. That turns the Virtual sources
-/// on.
+/// The service, which starts if it does not run. If all was off, it waits for an
+/// order to turn something on.
 pub fn start(place: &Place) -> io::Result<Joined> {
     if let Some(joined) = join(place)? {
         return Ok(joined);
@@ -323,6 +378,36 @@ fn listen(stream: UnixStream) -> io::Result<Joined> {
         }
     });
     Ok((service, news))
+}
+
+/// Tells which sound cards the Monitor can play on, whenever that changes, until the
+/// receiver is dropped. The service need not run. An error is the last message.
+pub fn watch_cards(place: &Place) -> Receiver<Result<Vec<Card>, String>> {
+    /// How long it takes to notice that nobody listens any more.
+    const PAUSE: Duration = Duration::from_millis(500);
+    let place = place.clone();
+    let (sender, cards) = async_channel::unbounded();
+    thread::spawn(move || {
+        let watch = || {
+            let mut graph = graph::Graph::open(&place)?;
+            let mut told = None;
+            while !sender.is_closed() {
+                graph.turn(Some(PAUSE))?;
+                // Before that, some may be missing.
+                let now = graph.knows_default().then(|| graph.cards());
+                if now.is_some() && now != told {
+                    told.clone_from(&now);
+                    // Fails only when nobody listens.
+                    let _ = sender.send_blocking(Ok(now.unwrap_or_default()));
+                }
+            }
+            Ok(())
+        };
+        if let Err(why) = watch() {
+            let _ = sender.send_blocking(Err(why));
+        }
+    });
+    cards
 }
 
 /// Writes a file that is either the old or the new one, whatever happens.

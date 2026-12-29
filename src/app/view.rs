@@ -266,6 +266,7 @@ impl Oxicaster {
         let channels = settings::read(tree);
         let lower = match self.lower {
             Lower::VirtualSources => Some(self.virtual_sources(window, cx)),
+            Lower::Monitor => Some(self.monitor(window, cx)),
             Lower::Effects => channels
                 .iter()
                 .find(|channel| channel.source == self.chosen.source)
