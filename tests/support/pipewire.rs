@@ -145,6 +145,18 @@ impl PipeWire {
     /// Plugs in a card whose playback device is called `<name>-playback` and
     /// whose microphone `<name>-capture`.
     pub fn plug(&self, name: &str, vendor: &str, product: &str) -> Card {
+        self.plug_with_priority(name, vendor, product, 0)
+    }
+
+    /// The same with a priority as an output: without a choice of the user, the session
+    /// manager takes the highest.
+    pub fn plug_with_priority(
+        &self,
+        name: &str,
+        vendor: &str,
+        product: &str,
+        priority: u32,
+    ) -> Card {
         // The factory is one for ALSA cards. It opens the path, and keeps the
         // device although there is nothing.
         let device = format!(
@@ -167,7 +179,8 @@ impl PipeWire {
         let node = |class: &str, kind: &str| {
             format!(
                 "{{ media.class = {class}, node.name = {name}-{kind}
-                    node.description = {name}, device.id = {id} }}"
+                    node.description = {name}, device.id = {id}
+                    priority.session = {priority} }}"
             )
         };
         let nodes = spawn(command(&self.dir, "pw-loopback").args([

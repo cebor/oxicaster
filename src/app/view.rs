@@ -258,7 +258,8 @@ impl Oxicaster {
                 .when(self.mirror.can_connect(), |page| {
                     page.child(text!("Plug it in over USB, then press Connect."))
                         .child(self.connect_button(cx))
-                }),
+                })
+                .children(self.sound_meanwhile()),
         )
     }
 

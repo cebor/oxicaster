@@ -31,7 +31,7 @@ pub const MIX: &str = "mix";
 
 /// Changes whenever an app and a service with different ones would not
 /// understand each other.
-const VERSION: u32 = 6;
+const VERSION: u32 = 7;
 
 /// The key of the Virtual source that is the default output. It always exists.
 pub const SYSTEM: &str = "system";
@@ -131,6 +131,16 @@ pub enum Missing {
     StreamerX,
 }
 
+/// Where the sound of the Virtual sources comes out.
+#[derive(Clone, Default, PartialEq, Serialize, Deserialize)]
+pub enum Outlet {
+    #[default]
+    Nowhere,
+    StreamerX,
+    /// Another sound card, by its name for people, while the Streamer X is gone.
+    Card(String),
+}
+
 /// The picture of a Virtual source.
 #[derive(Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
 pub enum Icon {
@@ -219,8 +229,7 @@ pub struct State {
     pub is_on: bool,
     pub sources: Vec<VirtualSource>,
     pub programs: Vec<Program>,
-    /// Whether the sound reaches the Streamer X.
-    pub arrives: bool,
+    pub outlet: Outlet,
     /// Whether the user chose another default output meanwhile.
     pub is_replaced: bool,
     pub monitor: Monitor,

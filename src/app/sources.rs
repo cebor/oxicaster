@@ -22,7 +22,7 @@ use super::parts::{
 };
 use super::{Oxicaster, Page, graph, theme};
 use crate::mix::{
-    self, Card, Icon, Level, MONITOR, Monitor, News, Order, Place, Saved, Sound, State,
+    self, Card, Icon, Level, MONITOR, Monitor, News, Order, Outlet, Place, Saved, Sound, State,
     VirtualSource,
 };
 use crate::settings::Source;
@@ -191,7 +191,8 @@ impl Mixing {
 
     /// Whether all of them together are cut off at the Streamer X now.
     fn is_too_loud(&self) -> bool {
-        self.state().is_some_and(|state| state.arrives)
+        self.state()
+            .is_some_and(|state| state.outlet == Outlet::StreamerX)
             && self.sound.as_ref().is_some_and(|sound| sound.is_too_loud)
     }
 
@@ -670,8 +671,8 @@ impl Oxicaster {
             format!("Off: {why}.")
         } else {
             match self.mixing.state() {
-                Some(state) if !state.arrives => {
-                    "Silent: PipeWire has no playback device of the Streamer X.".into()
+                Some(state) if state.outlet != Outlet::StreamerX => {
+                    without_streamer(&state.outlet).unwrap_or_default()
                 }
                 Some(_) if self.mixing.is_too_loud() => {
                     "Too loud together: it distorts. Turn one down.".into()
@@ -711,6 +712,14 @@ impl Oxicaster {
                 None => return any(div()),
             }
         })
+    }
+
+    /// Where the sound goes without the Streamer X, for the page before it is connected.
+    pub(super) fn sound_meanwhile(&self) -> Option<AnyElement> {
+        let words = without_streamer(&self.mixing.state()?.outlet)?;
+        Some(any(said("meanwhile", format!("Virtual sources: {words}"))
+            .whitespace_normal()
+            .text_color(theme::warning())))
     }
 
     fn virtual_source(
@@ -912,6 +921,17 @@ struct Strip<'a> {
     level: Level,
     color: Rgba,
     is_usable: bool,
+}
+
+/// What happens to the sound while the Streamer X is gone.
+fn without_streamer(outlet: &Outlet) -> Option<String> {
+    match outlet {
+        Outlet::StreamerX => None,
+        Outlet::Nowhere => {
+            Some("Silent until the Streamer X or another sound card is there.".into())
+        }
+        Outlet::Card(name) => Some(format!("Plays on {name} until the Streamer X is back.")),
+    }
 }
 
 const UNAVAILABLE: &str = "Unavailable: a simulated device has no PipeWire. --pipewire names one.";

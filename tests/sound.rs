@@ -60,7 +60,8 @@ struct Studio {
     // Ends first, as the app would without its device.
     app: App,
     link: Link,
-    _cards: [support::pipewire::Card; 2],
+    speakers: Option<support::pipewire::Card>,
+    streamer: Option<support::pipewire::Card>,
     pipewire: PipeWire,
     device: SimulatedDevice,
     scratch: Scratch,
@@ -78,7 +79,8 @@ impl Studio {
         Self {
             app,
             link,
-            _cards: [speakers, streamer],
+            speakers: Some(speakers),
+            streamer: Some(streamer),
             pipewire,
             device,
             scratch,
@@ -872,7 +874,8 @@ fn the_sound_goes_on_without_the_window() {
         device,
         scratch,
         pipewire,
-        _cards,
+        speakers: _speakers,
+        streamer: _streamer,
     } = studio;
     app.press_close().wait().unwrap();
     app.host.wait().unwrap();
@@ -966,23 +969,245 @@ fn the_service_ends_with_pipewire() {
     wait_until(|| services() == 0);
 }
 
+const NO_OUTLET: &str = "Silent until the Streamer X or another sound card is there.";
+
 /// Silence would be no good default output.
 #[test]
-fn without_the_streamer_x_the_default_output_stays() {
+fn without_any_sound_card_the_default_output_stays() {
     let scratch = Scratch::new();
     let pipewire = PipeWire::start(&scratch);
-    let _speakers = pipewire.plug("speakers", "0x1234", "0x5678");
+    let speakers = pipewire.plug("speakers", "0x1234", "0x5678");
     pipewire.choose_output("speakers-playback");
+    drop(speakers);
     let device = SimulatedDevice::new(&scratch);
     let (app, _link) = Studio::open(&scratch, &device, &pipewire);
     app.tap("#virtual-sources");
-    app.shows("Silent: PipeWire has no playback device of the Streamer X.");
+    app.shows(NO_OUTLET);
     let chosen = || pipewire.chosen_output();
     assert_eq!(chosen().as_deref(), Some("speakers-playback"));
     // It is wired as soon as it is there.
     let _streamer = pipewire.plug("streamer", "0x19f7", "0x0038");
     wait_until(|| chosen().as_deref() == Some(SYSTEM));
-    app.loses("Silent: PipeWire has no playback device of the Streamer X.");
+    app.loses(NO_OUTLET);
+}
+
+const ON_SPEAKERS: &str = "Plays on speakers until the Streamer X is back.";
+
+/// Whether this is what a recording has now, give or take what a sample misses.
+fn is_heard(recording: &support::pipewire::Recording, peak: f32) -> bool {
+    (highest(recording) - peak).abs() < 0.01
+}
+
+#[test]
+fn the_sound_goes_to_another_sound_card_while_the_streamer_x_is_gone() {
+    let mut studio = Studio::new();
+    let _headset = studio.pipewire.plug("headset", "0x1111", "0x2222");
+    let _program = studio.pipewire.play_tone_as("firefox", "Firefox", &[]);
+    studio.turn_on();
+    let (app, pipewire) = (&studio.app, &studio.pipewire);
+    wait_until(|| is_in(app, "firefox", "system"));
+    drag_program(app, "firefox", "chat");
+    wait_until(|| is_in(app, "firefox", "chat"));
+    for _ in 0..10 {
+        press(app, "#chat-level", "down");
+    }
+    app.shows("-9 dB");
+    a_moment();
+    let speakers = pipewire.record("speakers-capture");
+    let headset = pipewire.record("headset-capture");
+    for _ in 0..3 {
+        studio.streamer = None;
+        app.shows(ON_SPEAKERS);
+        // 0.5 * 0.9^3
+        wait_until(|| is_heard(&speakers, 0.3645));
+        app.reads("chat-sound", "Chat: -9 dB");
+        assert_eq!(pipewire.chosen_output().as_deref(), Some(SYSTEM));
+
+        studio.streamer = Some(pipewire.plug("streamer", "0x19f7", "0x0038"));
+        app.loses(ON_SPEAKERS);
+        let arrives = pipewire.record("streamer-capture");
+        wait_until(|| is_heard(&arrives, 0.3645));
+        wait_until(|| highest(&speakers) == 0.0);
+        app.reads("chat-level", "90 %");
+        assert!(is_in(app, "firefox", "chat"));
+    }
+    // It was the earlier default output that played.
+    assert!(headset.peaks().iter().all(|peak| *peak == 0.0));
+    studio.turn_off();
+    assert_eq!(
+        studio.pipewire.chosen_output().as_deref(),
+        Some("speakers-playback")
+    );
+}
+
+#[test]
+fn every_virtual_source_is_heard_on_the_other_sound_card() {
+    let mut studio = Studio::new();
+    studio.turn_on();
+    let (app, pipewire) = (&studio.app, &studio.pipewire);
+    let speakers = pipewire.record("speakers-capture");
+    // The levels before the Streamer X goes: 0.5 * 0.9^3 and so on.
+    let sources = [
+        ("game", 0, 0.5),
+        ("chat", 10, 0.3645),
+        ("music", 20, 0.256),
+        ("system", 30, 0.1715),
+    ];
+    for (key, steps, _) in sources {
+        for _ in 0..steps {
+            press(app, &format!("#{key}-level"), "down");
+        }
+    }
+    app.reads("system-level", "70 %");
+    studio.streamer = None;
+    app.shows(ON_SPEAKERS);
+    for (key, _, peak) in sources {
+        let _program = pipewire.play_tone(&format!("oxicaster.{key}"));
+        wait_until(|| is_heard(&speakers, peak));
+    }
+    // Faders and mute work there too.
+    let _program = pipewire.play_tone("oxicaster.game");
+    wait_until(|| is_heard(&speakers, 0.5));
+    app.tap("#game-mute");
+    wait_until(|| highest(&speakers) == 0.0);
+}
+
+#[test]
+fn programs_do_not_stop_without_any_sound_card() {
+    let mut studio = Studio::new();
+    let _program = studio.pipewire.play_tone_as("firefox", "Firefox", &[]);
+    studio.turn_on();
+    let (app, pipewire) = (&studio.app, &studio.pipewire);
+    wait_until(|| is_in(app, "firefox", "system"));
+    app.shows("-6 dB");
+    a_moment();
+    // What the program plays, wherever that goes.
+    let own = pipewire.record_output(SYSTEM);
+    studio.speakers = None;
+    studio.streamer = None;
+    app.shows(NO_OUTLET);
+    let before = own.peaks().len();
+    a_moment();
+    a_moment();
+    let peaks = own.peaks();
+    assert!(peaks.len() > before + 15, "{peaks:?}");
+    assert!(longest_gap(&own) < 5, "{peaks:?}");
+    app.shows("Firefox, plays");
+
+    studio.streamer = Some(pipewire.plug("streamer", "0x19f7", "0x0038"));
+    app.loses(NO_OUTLET);
+    let arrives = pipewire.record("streamer-capture");
+    wait_until(|| is_heard(&arrives, 0.5));
+    assert!(is_in(app, "firefox", "system"));
+}
+
+#[test]
+fn the_service_starts_without_the_streamer_x() {
+    let mut studio = Studio::new();
+    let _program = studio.pipewire.play_tone_as("firefox", "Firefox", &[]);
+    studio.streamer = None;
+    // This moves the switch.
+    studio.app.shows_part("No live displays");
+    studio.turn_on();
+    studio.app.shows(ON_SPEAKERS);
+    let speakers = studio.pipewire.record("speakers-capture");
+    wait_until(|| is_heard(&speakers, 0.5));
+    drag_program(&studio.app, "firefox", "game");
+    wait_until(|| is_in(&studio.app, "firefox", "game"));
+    a_moment();
+    // Also when they were on before, as after a restart of the computer.
+    studio.kill_service();
+    studio.app.shows("Off: the service ended.");
+    studio.turn_on();
+    studio.app.shows(ON_SPEAKERS);
+    wait_until(|| is_in(&studio.app, "firefox", "game"));
+    wait_until(|| is_heard(&speakers, 0.5));
+
+    studio.streamer = Some(studio.pipewire.plug("streamer", "0x19f7", "0x0038"));
+    studio.app.loses(ON_SPEAKERS);
+    let arrives = studio.pipewire.record("streamer-capture");
+    wait_until(|| is_heard(&arrives, 0.5));
+    wait_until(|| highest(&speakers) == 0.0);
+    // A start with the Streamer X in place takes no other sound card, not even for a
+    // moment.
+    a_moment();
+    studio.kill_service();
+    drop(_program);
+    a_moment();
+    let before = speakers.peaks().len();
+    let _program = studio.pipewire.play_tone("streamer-playback");
+    studio.app.shows("Off: the service ended.");
+    studio.turn_on();
+    a_moment();
+    assert!(speakers.peaks()[before..].iter().all(|peak| *peak == 0.0));
+    studio.turn_off();
+    assert_eq!(
+        studio.pipewire.chosen_output().as_deref(),
+        Some("speakers-playback")
+    );
+}
+
+/// The usual case: the Streamer X was the default output before.
+#[test]
+fn without_an_earlier_output_the_best_sound_card_stands_in() {
+    let mut studio = Studio::new();
+    let (app, pipewire) = (&studio.app, &studio.pipewire);
+    let _screen = pipewire.plug_with_priority("screen", "0x1111", "0x2222", 600);
+    let _headset = pipewire.plug_with_priority("headset", "0x3333", "0x4444", 1000);
+    pipewire.choose_output("streamer-playback");
+    let _program = pipewire.play_tone_anywhere();
+    studio.turn_on();
+    studio.streamer = None;
+    app.shows("Plays on headset until the Streamer X is back.");
+    let headset = pipewire.record("headset-capture");
+    let screen = pipewire.record("screen-capture");
+    wait_until(|| is_heard(&headset, 0.5));
+    a_moment();
+    assert!(screen.peaks().iter().all(|peak| *peak == 0.0));
+    // The next one takes over when that one goes too.
+    drop((headset, _headset));
+    app.shows("Plays on screen until the Streamer X is back.");
+    wait_until(|| is_heard(&screen, 0.5));
+}
+
+#[test]
+fn the_monitor_pauses_while_the_virtual_sources_use_its_sound_card() {
+    let mut studio = Studio::new();
+    let _program = studio.pipewire.play_tone_anywhere();
+    studio.turn_on();
+    let (app, pipewire) = (&studio.app, &studio.pipewire);
+    let speakers = pipewire.record("speakers-capture");
+    turn_monitor_on(app);
+    wait_until(|| AT_FIRST.contains(&highest(&speakers)));
+    for _ in 0..2 {
+        studio.streamer = None;
+        app.shows("Silent until the Streamer X is back.");
+        // The programs alone.
+        wait_until(|| is_heard(&speakers, 0.5));
+        a_moment();
+        assert!(is_heard(&speakers, 0.5));
+        studio.streamer = Some(pipewire.plug("streamer", "0x19f7", "0x0038"));
+        app.reads("choose-monitor", "Monitor on");
+        wait_until(|| AT_FIRST.contains(&highest(&speakers)));
+    }
+}
+
+#[test]
+fn an_app_without_the_streamer_x_says_where_the_sound_goes() {
+    let mut studio = Studio::new();
+    studio.turn_on();
+    studio.streamer = None;
+    // The device itself is gone too.
+    drop(studio.link);
+    studio.app.shows("Not connected");
+    studio.app.shows(ON_SPEAKERS);
+    drop(studio.app);
+    let app = listening(&studio.scratch, &studio.device, &studio.pipewire);
+    app.shows("Connect your Streamer X");
+    let words = format!("Virtual sources: {ON_SPEAKERS}");
+    app.shows(&words);
+    let _streamer = studio.pipewire.plug("streamer", "0x19f7", "0x0038");
+    app.loses(&words);
 }
 
 /// What the made-up speakers play, and what the Monitor makes of a tone of -6 dB at
@@ -1108,7 +1333,8 @@ fn the_monitor_goes_on_without_the_window() {
         device,
         scratch,
         pipewire,
-        _cards,
+        speakers: _speakers,
+        streamer: _streamer,
     } = studio;
     app.press_close().wait().unwrap();
     app.host.wait().unwrap();
@@ -1126,7 +1352,8 @@ fn the_monitor_goes_on_without_the_window() {
     let studio = Studio {
         app,
         link,
-        _cards,
+        speakers: _speakers,
+        streamer: _streamer,
         pipewire,
         device,
         scratch,

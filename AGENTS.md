@@ -83,7 +83,7 @@ device, and never while the app is open.
 |`src/storage.rs`|the drive with the sounds in transfer mode: mounting it through UDisks2, and its files|
 |`src/mix.rs`|the Virtual sources and the Monitor: what the app and their service say to each other, and starting it|
 |`src/mix/service.rs`|the service, a process of its own that works only with PipeWire (`docs/adr/0004-mix-in-a-service-that-never-opens-the-device.md`)|
-|`src/mix/graph.rs`|its connection to PipeWire: the virtual devices, the wires to the Streamer X and from there to the sound card of the Monitor, the default output, the streams of the programs|
+|`src/mix/graph.rs`|its connection to PipeWire: the virtual devices, the wires to the Streamer X (or the sound card that stands in for it) and from there to the sound card of the Monitor, the default output, the streams of the programs|
 |`src/mix/levels.rs`|how loud the Virtual sources and the Monitor are, measured from a copy of their sound while somebody watches|
 |`src/mix/programs.rs`|which program a stream belongs to, and keeping programs in their places|
 |`src/mix/saved.rs`|what the Virtual sources and the Monitor remember; only the service writes it|
