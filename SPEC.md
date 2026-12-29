@@ -232,6 +232,11 @@ Everything here happens on the computer, in PipeWire: nothing new is written to 
   programs play on unheard. The app says on every page where the sound goes.
 - Turning the switch off lets the programs play on through the default output from
   before. Names, levels and assignments stay saved.
+- WirePlumber pauses media players when a sound card or virtual device goes away into
+  which they play, also through others (`linking.pause-playback`, on by default, seen with
+  0.5.21). So programs move away before a virtual source goes, and play on. When the
+  Streamer X is unplugged, they pause; games and calls play on. The same follows from its
+  rule when the service crashes (not tested).
 
 **Monitor**
 

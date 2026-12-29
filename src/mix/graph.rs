@@ -1101,10 +1101,25 @@ impl Graph {
         Ok(())
     }
 
-    /// Takes away the devices of all Virtual sources.
-    pub fn turn_off(&mut self) {
+    /// Takes away the devices of all Virtual sources. The programs move to the default
+    /// output first: the session manager pauses a media player whose device goes away.
+    pub fn turn_off(&mut self) -> Result<(), String> {
+        let inside: Vec<_> = self
+            .streams
+            .keys()
+            .copied()
+            .filter(|id| matches!(self.target(*id), Target::Source(_)))
+            .collect();
+        for id in inside {
+            self.send_target(id, None);
+        }
+        let end = Instant::now() + OVERLAP;
+        while Instant::now() < end {
+            self.turn(Some(end.saturating_duration_since(Instant::now())))?;
+        }
         self.pairs.clear();
         self.retired.clear();
+        Ok(())
     }
 
     /// Adds a Virtual source before System, which stays the last.
