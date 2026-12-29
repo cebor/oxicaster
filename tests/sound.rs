@@ -63,6 +63,20 @@ fn the_steps_of_pipewire_stay_as_the_programs_want_them() {
     assert!(asking.is_empty(), "{asking:?}");
 }
 
+/// Some programs list every node of a known class to choose from, also the recording of
+/// the live displays (cpal 0.18.2 does, and calls those without a description "unknown").
+#[test]
+fn everything_that_others_list_has_a_name() {
+    let studio = Studio::new();
+    studio.app.shows("silent");
+    studio.turn_on();
+    turn_monitor_on(&studio.app);
+    let mut names = studio.pipewire.own_shown_names();
+    names.sort();
+    let known = ["Chat", "Game", "Music", "System", "oxicaster"];
+    assert_eq!(names, known.map(|name| Some(name.to_owned())));
+}
+
 /// Also when the user has one: this is another PipeWire.
 #[test]
 fn a_missing_streamer_x_is_not_replaced() {

@@ -410,6 +410,25 @@ impl PipeWire {
         (asking.map(names).collect(), own.map(names).collect())
     }
 
+    /// The nodes of oxicaster that others may show: the names they can show, if any.
+    pub fn own_shown_names(&self) -> Vec<Option<String>> {
+        let objects = self.objects();
+        let own = objects
+            .iter()
+            .map(|object| &object["info"]["props"])
+            .filter(|own| {
+                let is_of = |key: &str, start| {
+                    let value = own[key].as_str();
+                    value.is_some_and(|value| value.starts_with(start))
+                };
+                // Others show no node of a class they do not know.
+                is_of("node.name", "oxicaster")
+                    && (is_of("media.class", "Audio/") || is_of("media.class", "Stream/"))
+            });
+        own.map(|own| own["node.description"].as_str().map(str::to_owned))
+            .collect()
+    }
+
     /// The devices in the menus of desktops and programs, by the name shown there.
     pub fn shown_outputs(&self) -> Vec<String> {
         let objects = self.objects();
