@@ -1,4 +1,5 @@
-//! What the Virtual sources and the Monitor remember. Only the service writes it.
+//! What the Virtual sources and the Monitor remember. Only who holds the lock writes it: the
+//! service, or an app while there is none.
 
 use std::fs;
 use std::io;
@@ -7,7 +8,7 @@ use std::path::PathBuf;
 use serde::{Deserialize, Serialize};
 
 use super::programs::Assignments;
-use super::{Monitor, Place, VirtualSource, first_sources, replace};
+use super::{Monitor, Place, Switched, VirtualSource, first_sources, replace};
 use crate::backup;
 
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
@@ -61,6 +62,23 @@ impl Saved {
             Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(Self::default()),
             Err(e) => Err(explain(e)),
         }
+    }
+
+    /// Turns something off while no service runs. A running one is told instead.
+    pub fn turn_off(place: &Place, which: Switched) -> Result<(), String> {
+        let lock = place.lock().map_err(|e| e.to_string())?;
+        if lock.try_lock().is_err() {
+            return Ok(());
+        }
+        let mut saved = Self::read(place)?;
+        let is_on = match which {
+            Switched::VirtualSources => &mut saved.is_on,
+            Switched::Monitor => &mut saved.monitor.is_on,
+        };
+        if std::mem::take(is_on) {
+            saved.write(place)?;
+        }
+        Ok(())
     }
 
     pub fn write(&self, place: &Place) -> Result<(), String> {

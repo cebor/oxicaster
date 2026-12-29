@@ -8,10 +8,8 @@ use gpui::{
 use super::super::mixer::Sizes;
 use super::super::parts::{SMALL, icon, lit, panel, pressable, said, tab, toggled};
 use super::super::{Oxicaster, theme};
-use super::{
-    Lower, Mixing, Phase, RESTARTING, Strip, Switched, UNAVAILABLE, mute, quiet, trouble, warning,
-};
-use crate::mix::{self, Card, MONITOR, Missing, Order};
+use super::{Lower, Mixing, Phase, RESTARTING, Strip, UNAVAILABLE, mute, quiet, trouble, warning};
+use crate::mix::{self, Card, MONITOR, Missing, Order, Switched};
 use crate::settings::Question;
 use crate::sound::SILENCE;
 

@@ -5,14 +5,14 @@ use std::fs::{self, File};
 use std::io::{self, IsTerminal, Read};
 use std::os::fd::AsFd;
 use std::os::unix::net::UnixStream;
-use std::os::unix::process::{CommandExt, ExitStatusExt};
+use std::os::unix::process::ExitStatusExt;
 use std::path::PathBuf;
-use std::process::{Command, ExitStatus, Stdio};
+use std::process::{ExitStatus, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
 
 use super::service::{FINAL, PUT_BACK};
-use super::{News, Place, WORK, replace, say};
+use super::{News, Place, REPLACING, STILL_RUNNING, WORK, replace, say};
 
 /// How long to wait before each new start. After one failure more, it gives up.
 const PAUSES: [Duration; 4] = [
@@ -25,15 +25,12 @@ const PAUSES: [Duration; 4] = [
 /// A service that ran for this long was fine: the failures before it no longer count.
 const FINE: Duration = Duration::from_secs(60);
 
-/// How long another service may take to end.
-const PATIENCE: Duration = Duration::from_secs(5);
-
 const PAUSE: Duration = Duration::from_millis(50);
 
 /// Runs as long as the service does, or until that has failed too often. The argument is
 /// the socket of another PipeWire than that of the user.
 pub fn run(socket: Option<PathBuf>) -> Result<(), ()> {
-    let place = socket.map_or(Place::User, Place::Private);
+    let place = Place::from(socket);
     let lock = match lock(&place) {
         Ok(Some(lock)) => lock,
         // The app that started this one finds the other by itself.
@@ -55,13 +52,13 @@ pub fn run(socket: Option<PathBuf>) -> Result<(), ()> {
 /// Makes this the only service, or finds out that there is another one already.
 fn lock(place: &Place) -> Result<Option<File>, String> {
     let lock = place.lock().map_err(|e| e.to_string())?;
-    let end = Instant::now() + PATIENCE;
+    let end = Instant::now() + REPLACING;
     while lock.try_lock().is_err() {
         if place.connect().is_ok_and(|service| service.is_some()) {
             return Ok(None);
         }
         if Instant::now() >= end {
-            return Err("another service of oxicaster is still running".into());
+            return Err(STILL_RUNNING.into());
         }
         thread::sleep(PAUSE);
     }
@@ -107,13 +104,8 @@ fn watch(place: &Place) -> Result<(), ()> {
 
 /// Runs a command of this program to its end. Gives the reason it says, if any.
 fn work(place: &Place, what: &str, first: Stdio) -> io::Result<(ExitStatus, String)> {
-    // This path works even after an update has replaced the program.
-    let mut command = Command::new("/proc/self/exe");
-    command.arg0("oxicaster").arg(what);
-    if let Place::Private(socket) = place {
-        command.arg(socket);
-    }
-    let mut process = command
+    let mut process = place
+        .command(what)
         .stdin(first)
         .stdout(Stdio::piped())
         .stderr(Stdio::null())

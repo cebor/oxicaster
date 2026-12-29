@@ -8,6 +8,7 @@ use std::cell::RefCell;
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::io::{self, Cursor, ErrorKind};
+use std::mem::ManuallyDrop;
 use std::os::unix::net::UnixStream;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
@@ -304,6 +305,30 @@ pub struct Graph {
     pub main: MainLoopRc,
 }
 
+/// What a connection to PipeWire needs in this process. One is enough for many
+/// connections, one after the other.
+pub struct Ground {
+    context: ContextRc,
+    main: MainLoopRc,
+}
+
+impl Ground {
+    pub fn new() -> Result<Self, String> {
+        let broken = |e: pipewire::Error| format!("PipeWire: {e}");
+        pipewire::init();
+        let main = MainLoopRc::new(None).map_err(broken)?;
+        let context = ContextRc::new(&main, None).map_err(broken)?;
+        Ok(Self { context, main })
+    }
+
+    /// The same for a process that ends with its connection. The end of the process cleans
+    /// up: libpipewire 0.3.65 waits for its own thread when it does, and sometimes does so
+    /// forever (2 of 40000 starts without a PipeWire).
+    pub fn for_good() -> Result<ManuallyDrop<Self>, String> {
+        Self::new().map(ManuallyDrop::new)
+    }
+}
+
 fn connect(context: &ContextRc, place: &Place) -> Option<CoreRc> {
     let properties = Some(properties! {
         *keys::APP_NAME => "oxicaster",
@@ -320,11 +345,10 @@ fn connect(context: &ContextRc, place: &Place) -> Option<CoreRc> {
 }
 
 impl Graph {
-    pub fn open(place: &Place) -> Result<Self, String> {
+    pub fn open(ground: &Ground, place: &Place) -> Result<Self, String> {
         let broken = |e: pipewire::Error| format!("PipeWire: {e}");
-        pipewire::init();
-        let main = MainLoopRc::new(None).map_err(broken)?;
-        let context = ContextRc::new(&main, None).map_err(broken)?;
+        let context = ground.context.clone();
+        let main = ground.main.clone();
         let core = connect(&context, place).ok_or("PipeWire does not answer")?;
         let events = Events::default();
         let (ended, done) = (events.clone(), events.clone());

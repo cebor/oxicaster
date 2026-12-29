@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 
 use pipewire::channel::{self, Sender};
 
-use super::graph::Graph;
+use super::graph::{Graph, Ground};
 use super::guard::first_app;
 use super::programs::{self, Programs};
 use super::saved::Saved;
@@ -32,6 +32,9 @@ const HANDOVER: Duration = Duration::from_secs(1);
 
 /// How long a level stays before it is saved.
 const REST: Duration = Duration::from_millis(300);
+
+/// How long until something that could not be saved is tried again.
+const RETRY: Duration = Duration::from_secs(5);
 
 /// The command that only brings the earlier default output back. Not for users.
 pub const PUT_BACK: &str = "mix-put-back";
@@ -76,7 +79,7 @@ enum Call {
 /// Runs until the Virtual sources and the Monitor are off. The argument is the socket
 /// of another PipeWire than that of the user.
 pub fn run(socket: Option<PathBuf>) -> ExitCode {
-    let place = socket.map_or(Place::User, Place::Private);
+    let place = Place::from(socket);
     let mut service = Service {
         apps: Vec::new(),
         joined: 0,
@@ -107,24 +110,17 @@ pub fn run(socket: Option<PathBuf>) -> ExitCode {
 
 /// Brings the earlier default output back after the service has given up: System is gone.
 pub fn put_back(socket: Option<PathBuf>) -> ExitCode {
-    let place = socket.map_or(Place::User, Place::Private);
+    let place = Place::from(socket);
     let work = || {
         let saved = Saved::read(&place);
-        let mut graph = Graph::open(&place)?;
-        let end = Instant::now() + START;
-        while !graph.knows_default() {
-            let left = end.saturating_duration_since(Instant::now());
-            if left.is_zero() {
-                return Err("PipeWire has no default output".to_owned());
-            }
-            graph.turn(Some(left))?;
-        }
+        let ground = Ground::for_good()?;
+        let mut graph = Graph::open(&ground, &place)?;
         let Ok(mut saved) = saved else {
+            wait_for_default(&mut graph)?;
             return hand_over(&mut graph, None);
         };
-        if saved.is_claimed {
-            saved.is_claimed = false;
-            hand_over(&mut graph, saved.before.take())?;
+        if saved.is_claimed && wait_for_default(&mut graph)? {
+            give_back(&mut graph, &mut saved)?;
             // The next start claims it again.
             saved.write(&place)?;
         }
@@ -169,9 +165,16 @@ impl Service {
         let mut saved = Saved::read(&self.place).map_err(Failure::last)?;
         let mut door = Some(Door::open(&self.place, calls.clone()).map_err(|e| e.to_string())?);
 
-        let mut graph = Graph::open(&self.place)?;
+        let ground = Ground::for_good()?;
+        let mut graph = Graph::open(&ground, &self.place)?;
+        // Why the last changes are not saved.
+        let mut unsaved_why = None;
         if saved.is_on {
             graph.turn_on(&saved.sources)?;
+        } else if saved.is_claimed && wait_for_default(&mut graph)? {
+            // The last service ended while it was turned off.
+            give_back(&mut graph, &mut saved)?;
+            unsaved_why = saved.write(&self.place).err();
         }
         graph.set_monitor(&saved.monitor)?;
         let main = graph.main.clone();
@@ -196,8 +199,9 @@ impl Service {
                 // welcomed first.
                 if door.take().is_none() {
                     // The apps rely on hearing what became of their orders.
-                    self.tell(&News::State(state(&saved, &graph)));
-                    saved.write(&self.place).map_err(Failure::last)?;
+                    let end = saved.write(&self.place);
+                    self.tell(&News::State(state(&saved, &graph, end.clone().err())));
+                    end.map_err(Failure::last)?;
                     return Ok(News::Stopped);
                 }
                 graph.turn(Some(Duration::ZERO))?;
@@ -242,14 +246,13 @@ impl Service {
                         was_asked = true;
                         if saved.is_on {
                             saved.is_on = false;
-                            saved.is_claimed = false;
                             saved.sources = graph.sources().cloned().collect();
                             saved.programs = assigned.clone();
-                            if saved.write(&self.place).is_err() {
-                                // Tried again a moment later, and at the end.
-                                unsaved = Some(Instant::now());
-                            }
-                            hand_over(&mut graph, saved.before.take())?;
+                            // After a crash from here on, the next service goes on with it. If
+                            // it fails, the next attempt is the one that counts.
+                            let _ = saved.write(&self.place);
+                            give_back(&mut graph, &mut saved)?;
+                            unsaved = Some(Instant::now());
                             graph.turn_off();
                             programs = Programs::default();
                             wants_turn = None;
@@ -364,9 +367,9 @@ impl Service {
                 saved.monitor = monitor;
                 unsaved = Some(Instant::now());
             } else if unsaved.is_some_and(|since| since.elapsed() >= REST) {
-                unsaved = None;
-                // The sound goes on without it, and the end tries again.
-                let _ = saved.write(&self.place);
+                // The sound goes on without it, and the end tries again too.
+                unsaved_why = saved.write(&self.place).err();
+                unsaved = unsaved_why.is_some().then(|| Instant::now() + RETRY);
             }
 
             if is_replaced {
@@ -375,7 +378,7 @@ impl Service {
                 return Ok(News::Replaced);
             }
 
-            let state = state(&saved, &graph);
+            let state = state(&saved, &graph, unsaved_why.clone());
             let is_whole = graph.knows_default()
                 && (state.outlet.is_heard() || !state.is_on)
                 // Nothing comes by itself while no card is chosen.
@@ -417,9 +420,16 @@ impl Service {
         });
         let calls = calls.clone();
         thread::spawn(move || {
-            for order in hear(orders).map_while(io::Result::ok) {
-                if calls.send(Call::Order(number, order)).is_err() {
-                    return;
+            for order in hear(orders) {
+                match order {
+                    Ok(order) => {
+                        if calls.send(Call::Order(number, order)).is_err() {
+                            return;
+                        }
+                    }
+                    // An app of another version says other things, but also `End`.
+                    Err(e) if is_not_understood(&e) => {}
+                    Err(_) => break,
                 }
             }
             // The service may be gone too.
@@ -446,7 +456,7 @@ impl Service {
 }
 
 /// What the apps are told.
-fn state(saved: &Saved, graph: &Graph) -> State {
+fn state(saved: &Saved, graph: &Graph, unsaved: Option<String>) -> State {
     State {
         is_on: saved.is_on,
         sources: saved.sources.clone(),
@@ -459,7 +469,32 @@ fn state(saved: &Saved, graph: &Graph) -> State {
         is_replaced: saved.is_claimed && graph.knows_default() && !graph.is_chosen(),
         monitor: saved.monitor.clone(),
         missing: graph.missing(),
+        unsaved,
     }
+}
+
+/// Whether a whole line was heard that makes no sense here.
+fn is_not_understood(error: &io::Error) -> bool {
+    matches!(
+        error.kind(),
+        io::ErrorKind::InvalidData | io::ErrorKind::UnexpectedEof
+    )
+}
+
+/// Waits until PipeWire tells the default output. Says whether it did.
+fn wait_for_default(graph: &mut Graph) -> Result<bool, String> {
+    let end = Instant::now() + START;
+    while !graph.knows_default() && Instant::now() < end {
+        graph.turn(Some(end.saturating_duration_since(Instant::now())))?;
+    }
+    Ok(graph.knows_default())
+}
+
+/// Ends what the service did to the default output.
+fn give_back(graph: &mut Graph, saved: &mut Saved) -> Result<(), String> {
+    hand_over(graph, saved.before.take())?;
+    saved.is_claimed = false;
+    Ok(())
 }
 
 /// Brings the earlier default output back, unless the user chose another one, and

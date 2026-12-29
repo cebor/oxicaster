@@ -113,7 +113,7 @@ them a file with `--sound` instead (stereo, 48 kHz, f32, no header); with
 another PipeWire than the user's, such as that of `tests/support/pipewire.rs`, which
 has made-up sound cards; an agent never uses that of the user. The service of the
 Virtual sources and the Monitor belongs to one PipeWire and outlives the app: it ends
-when that PipeWire ends or both switches are off. Ask Felix before listening to the real
+when both switches are off, or some seconds after that PipeWire has ended. Ask Felix before listening to the real
 microphone, and never save its sound.
 
 ## Stack
