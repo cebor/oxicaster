@@ -11,7 +11,7 @@ use std::time::Instant;
 
 use serde_json::Value;
 
-use super::{Scratch, WAIT, tone, with_the_test};
+use super::{Scratch, WAIT, sine, tone, with_the_test};
 
 /// No module finds hardware here. The driver keeps the time in place of a real
 /// sound card.
@@ -199,6 +199,18 @@ impl PipeWire {
         self.play(&["--target", device])
     }
 
+    /// Plays a tone of this frequency that is fine alone, but no two of them
+    /// together: its peak is -2 dB.
+    pub fn play_loud_tone(&self, device: &str, frequency: f32) -> Process {
+        let file = self.dir.join(format!("{frequency}.wav"));
+        fs::write(&file, wav(&sine(frequency, 0.8), 60)).unwrap();
+        spawn(
+            command(&self.dir, "pw-cat")
+                .args(["--playback", "--target", device])
+                .arg(file),
+        )
+    }
+
     /// The same as a program does that leaves the choice to the system.
     pub fn play_tone_anywhere(&self) -> Process {
         self.play(&[])
@@ -290,10 +302,22 @@ impl PipeWire {
 
     /// Sets the volume of a device, as volume keys do.
     pub fn set_volume(&self, name: &str, volume: f32) {
-        let id = self.device(name).unwrap()["id"].to_string();
         let properties = format!("{{ channelVolumes = [ {volume} {volume} ] }}");
+        self.set(name, &properties);
+    }
+
+    /// The same for a sound card. For a real one, PipeWire also sets the part of the
+    /// volume that it applies itself.
+    pub fn set_card_volume(&self, name: &str, volume: f32) {
+        let sides = format!("[ {volume} {volume} ]");
+        let properties = format!("{{ channelVolumes = {sides}, softVolumes = {sides} }}");
+        self.set(name, &properties);
+    }
+
+    fn set(&self, name: &str, properties: &str) {
+        let id = self.device(name).unwrap()["id"].to_string();
         let done = command(&self.dir, "pw-cli")
-            .args(["set-param", &id, "Props", &properties])
+            .args(["set-param", &id, "Props", properties])
             .stdout(Stdio::null())
             .status()
             .unwrap();
@@ -330,6 +354,17 @@ impl PipeWire {
                 &serial,
                 "Spa:Id",
             ])
+            .stdout(Stdio::null())
+            .status()
+            .unwrap();
+        assert!(done.success());
+    }
+
+    /// Takes a device away, as a fault would.
+    pub fn destroy(&self, name: &str) {
+        let id = self.device(name).unwrap()["id"].to_string();
+        let done = command(&self.dir, "pw-cli")
+            .args(["destroy", &id])
             .stdout(Stdio::null())
             .status()
             .unwrap();

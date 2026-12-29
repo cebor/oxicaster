@@ -1,6 +1,6 @@
 //! The connection of the service to PipeWire: what is there, the virtual devices,
 //! their wires to the Streamer X, and the default output. PipeWire does the mixing;
-//! no sound passes through here.
+//! no sound passes through here, only a copy to measure its level.
 //!
 //! All that is made here belongs to this connection and is gone with it.
 
@@ -12,6 +12,7 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use pipewire::client::{Client, ClientChangeMask, ClientListener};
+use pipewire::context::ContextRc;
 use pipewire::core::{CoreRc, Listener as CoreListener};
 use pipewire::device::{Device, DeviceListener};
 use pipewire::keys;
@@ -31,8 +32,9 @@ use pipewire::spa::utils::dict::DictRef;
 use pipewire::spa::utils::result::AsyncSeq;
 use pipewire::types::ObjectType;
 
+use super::levels::{self, Levels};
 use super::programs::{Identity, PROPERTIES, Target, identify};
-use super::{Icon, Level, Place, SYSTEM, VirtualSource};
+use super::{Icon, Level, MOST, Place, SYSTEM, Sound, VirtualSource};
 
 /// The output the user chose, and the one in use now.
 const CHOSEN: &str = "default.configured.audio.sink";
@@ -44,7 +46,7 @@ const MOVED: &str = "target.object";
 const CORE: u32 = 0;
 
 /// Left and right.
-const SIDES: usize = 2;
+pub const SIDES: usize = 2;
 
 /// The name of the device programs play into. Settings of the desktop and of
 /// programs refer to it, so it never changes.
@@ -78,6 +80,8 @@ enum Event {
     Stream(u32, Option<Properties>, bool),
     /// The volume of the pair with this number: the loudest side, and mute.
     Volume(u32, Option<f32>, Option<bool>),
+    /// What a sound card does to the sound before it cuts off what is too loud.
+    SoftVolume(u32, f32),
     /// The ids of the devices of the pair with this number, one at a time.
     Made(u32, Half, u32),
     /// Everything that was asked for before this has been told.
@@ -121,6 +125,10 @@ struct Seen {
     is_output: bool,
     /// The sound card it belongs to.
     device: Option<u32>,
+    /// What tells `SoftVolume`, for an output of a sound card. The listener ends
+    /// before what it listens to.
+    _heard: Option<(NodeListener, Node)>,
+    soft_volume: f32,
 }
 
 struct Port {
@@ -143,6 +151,8 @@ enum Half {
 struct Pair {
     /// Tells it from the others, also of the same Virtual source.
     number: u32,
+    /// Its place in `Levels`. New devices of the same Virtual source keep it.
+    slot: usize,
     source: VirtualSource,
     // End before what they listen to.
     _listeners: [NodeListener; 2],
@@ -163,6 +173,8 @@ struct Retired {
 pub struct Graph {
     // The listeners end before what they listen to, and all of it before the loop.
     _heard: (RegistryListener, CoreListener),
+    /// Only while somebody watches.
+    levels: Option<Levels>,
     links: HashMap<(u32, u32), Link>,
     defaults: Option<(u32, MetadataListener, Metadata)>,
     /// What says that the values of `defaults` are known. `None` once it came.
@@ -188,7 +200,24 @@ pub struct Graph {
     events: Events,
     _registry: RegistryRc,
     core: CoreRc,
+    context: ContextRc,
+    place: Place,
     pub main: MainLoopRc,
+}
+
+fn connect(context: &ContextRc, place: &Place) -> Option<CoreRc> {
+    let properties = Some(properties! {
+        *keys::APP_NAME => "oxicaster",
+        // Without it, a Flatpak may make no devices and move no programs.
+        *keys::MEDIA_CATEGORY => "Manager",
+    });
+    match place {
+        Place::User => context.connect_rc(properties).ok(),
+        // Never by name: the environment could put that of the user in its place.
+        Place::Private(socket) => UnixStream::connect(socket)
+            .ok()
+            .and_then(|stream| context.connect_fd_rc(stream.into(), properties).ok()),
+    }
 }
 
 impl Graph {
@@ -197,20 +226,8 @@ impl Graph {
         let broken = |e: pipewire::Error| format!("PipeWire: {e}");
         pipewire::init();
         let main = MainLoopRc::new(None).map_err(broken)?;
-        let context = pipewire::context::ContextRc::new(&main, None).map_err(broken)?;
-        let properties = Some(properties! {
-            *keys::APP_NAME => "oxicaster",
-            // Without it, a Flatpak may make no devices and move no programs.
-            *keys::MEDIA_CATEGORY => "Manager",
-        });
-        let connected = match place {
-            Place::User => context.connect_rc(properties).ok(),
-            // Never by name: the environment could put that of the user in its place.
-            Place::Private(socket) => UnixStream::connect(socket)
-                .ok()
-                .and_then(|stream| context.connect_fd_rc(stream.into(), properties).ok()),
-        };
-        let core = connected.ok_or("PipeWire does not answer")?;
+        let context = ContextRc::new(&main, None).map_err(broken)?;
+        let core = connect(&context, place).ok_or("PipeWire does not answer")?;
         let events = Events::default();
         let (ended, done) = (events.clone(), events.clone());
         let core_listener = core
@@ -242,11 +259,12 @@ impl Graph {
 
         let pairs = (0..)
             .zip(sources)
-            .map(|(number, source)| make(&core, number, source.clone(), &events))
+            .map(|(number, source)| make(&core, number, number as usize, source.clone(), &events))
             .collect::<Result<Vec<_>, _>>()
             .map_err(broken)?;
         Ok(Self {
             _heard: (registry_listener, core_listener),
+            levels: None,
             links: HashMap::new(),
             defaults: None,
             asked: None,
@@ -267,6 +285,8 @@ impl Graph {
             events,
             _registry: registry,
             core,
+            context,
+            place: place.clone(),
             main,
         })
     }
@@ -287,12 +307,56 @@ impl Graph {
         self.wire();
         self.retire();
         self.recognize();
+        let streamer = self.streamer().and_then(|id| self.nodes.get(&id));
+        let volume = streamer.map_or(1.0, |streamer| streamer.soft_volume);
+        if let Some(levels) = &mut self.levels {
+            levels.turn(volume);
+        }
         Ok(())
     }
 
     /// When `turn` has to come at the latest.
     pub fn wants_turn(&self) -> Option<Instant> {
-        self.retired.iter().filter_map(|old| old.until).min()
+        let retired = self.retired.iter().filter_map(|old| old.until);
+        retired.chain(self.levels.as_ref().map(Levels::next)).min()
+    }
+
+    /// Measures from now on, or no longer.
+    pub fn watch(&mut self, is_watched: bool) {
+        if !is_watched {
+            self.levels = None;
+        } else if self.levels.is_none() {
+            // Without it, the levels are missing, and the sound goes on.
+            let core = connect(&self.context, &self.place);
+            self.levels = core.and_then(|core| Levels::new(core).ok());
+        }
+    }
+
+    /// What it sounds like now.
+    pub fn sound(&self) -> Sound {
+        let Some(levels) = &self.levels else {
+            return Sound::default();
+        };
+        let is_wired = |pair: &&Pair| {
+            let is_from = |id: &u32| {
+                let port = self.ports.get(id);
+                port.is_some_and(|port| Some(port.node) == pair.fader_id)
+            };
+            let is_to = |id: &u32| {
+                let port = self.ports.get(id);
+                port.is_some_and(|port| port.node == levels.id())
+            };
+            let wires = self.links.keys();
+            wires
+                .filter(|(from, to)| is_from(from) && is_to(to))
+                .count()
+                == SIDES
+        };
+        let level = |pair: &Pair| (pair.source.key.clone(), levels.now(pair.slot).round());
+        Sound {
+            levels: self.pairs.iter().filter(is_wired).map(level).collect(),
+            is_too_loud: levels.is_too_loud(),
+        }
     }
 
     /// Lets new devices take over from the old ones, and removes those.
@@ -469,6 +533,11 @@ impl Graph {
                 // Only here, so that both go through the same levels in the same order.
                 send_level(&pair.fader, *level);
             }
+            Event::SoftVolume(id, volume) => {
+                if let Some(node) = self.nodes.get_mut(&id) {
+                    node.soft_volume = volume;
+                }
+            }
             Event::Ended(why) => return Err(format!("PipeWire is gone: {why}")),
         }
         Ok(())
@@ -512,17 +581,26 @@ impl Graph {
             // To the fader and from there, for each side.
             let is_whole = wanted.len() - before == 2 * SIDES;
             arrives |= is_whole && pair.source.key == SYSTEM;
+            if let (Some(levels), Some(fader)) = (&self.levels, pair.fader_id) {
+                let to = self.ports(levels.id(), false);
+                let to = to.into_iter().skip(pair.slot * SIDES);
+                wanted.extend(self.ports(fader, true).into_iter().zip(to).take(SIDES));
+            }
         }
         self.links.retain(|wire, _| wanted.contains(wire));
         for (from, to) in wanted {
             if self.links.contains_key(&(from, to)) {
                 continue;
             }
+            let node = self.ports.get(&to).map(|port| port.node);
+            let is_measuring = node.is_some() && node == self.levels.as_ref().map(Levels::id);
             let link = self.core.create_object::<Link>(
                 "link-factory",
                 &properties! {
                     *keys::LINK_OUTPUT_PORT => from.to_string(),
                     *keys::LINK_INPUT_PORT => to.to_string(),
+                    // Measuring keeps nothing awake that could rest.
+                    *keys::LINK_PASSIVE => is_measuring.to_string(),
                 },
             );
             if let Ok(link) = link {
@@ -629,7 +707,7 @@ impl Graph {
             name,
             ..self.pairs[at].source.clone()
         };
-        let new = self.make(source)?;
+        let new = self.make(self.pairs[at].slot, source)?;
         let pair = std::mem::replace(&mut self.pairs[at], new);
         self.retired.push(Retired { pair, until: None });
         Ok(())
@@ -643,7 +721,9 @@ impl Graph {
 
     /// Adds a Virtual source before System, which stays the last.
     pub fn add(&mut self, source: VirtualSource) -> Result<(), String> {
-        let new = self.make(source)?;
+        let is_free = |slot: &usize| self.pairs.iter().all(|pair| pair.slot != *slot);
+        let slot = (0..).find(is_free).unwrap_or(MOST);
+        let new = self.make(slot, source)?;
         let system = self.pairs.iter().position(|p| p.source.key == SYSTEM);
         self.pairs.insert(system.unwrap_or(self.pairs.len()), new);
         Ok(())
@@ -657,9 +737,10 @@ impl Graph {
         }
     }
 
-    fn make(&mut self, source: VirtualSource) -> Result<Pair, String> {
+    fn make(&mut self, slot: usize, source: VirtualSource) -> Result<Pair, String> {
         self.made += 1;
-        make(&self.core, self.made, source, &self.events).map_err(|e| format!("PipeWire: {e}"))
+        make(&self.core, self.made, slot, source, &self.events)
+            .map_err(|e| format!("PipeWire: {e}"))
     }
 
     /// Whether the default output can be read and set.
@@ -714,6 +795,7 @@ const FADER: &str = ".fader";
 fn make(
     core: &CoreRc,
     number: u32,
+    slot: usize,
     source: VirtualSource,
     events: &Events,
 ) -> Result<Pair, pipewire::Error> {
@@ -753,8 +835,9 @@ fn make(
             shown_made.borrow_mut().push_back(event);
         })
         .param(move |_, _, _, _, pod| {
-            if let Some((level, is_muted)) = pod.and_then(read_volume) {
-                let event = Event::Volume(number, level, is_muted);
+            if let Some(properties) = pod.and_then(read) {
+                let level = loudest_side(&properties, spa::SPA_PROP_channelVolumes);
+                let event = Event::Volume(number, level, read_mute(&properties));
                 volume.borrow_mut().push_back(event);
             }
         })
@@ -771,6 +854,7 @@ fn make(
     shown.subscribe_params(&[ParamType::Props]);
     Ok(Pair {
         number,
+        slot,
         source,
         _listeners: [shown_listener, fader_listener],
         shown,
@@ -875,12 +959,40 @@ fn find(
                 program: None,
             }))
         }
-        ObjectType::Node => Some(Found::Node(Seen {
-            name: get(*keys::NODE_NAME)?.to_owned(),
-            serial: get("object.serial").map(str::to_owned),
-            is_output: get(*keys::MEDIA_CLASS) == Some("Audio/Sink"),
-            device: number(*keys::DEVICE_ID),
-        })),
+        ObjectType::Node => {
+            let name = get(*keys::NODE_NAME)?.to_owned();
+            let is_output = get(*keys::MEDIA_CLASS) == Some("Audio/Sink");
+            let device = number(*keys::DEVICE_ID);
+            let id = global.id;
+            if name == levels::NAME {
+                levels::open_ports(&registry.bind(global).ok()?);
+            }
+            let heard = (is_output && device.is_some()).then(|| {
+                let node: Node = registry.bind(global).ok()?;
+                let listener = node
+                    .add_listener_local()
+                    .param(move |_, _, _, _, pod| {
+                        let volume = pod.and_then(read).and_then(|properties| {
+                            loudest_side(&properties, spa::SPA_PROP_softVolumes)
+                        });
+                        if let Some(volume) = volume {
+                            let event = Event::SoftVolume(id, volume);
+                            events.borrow_mut().push_back(event);
+                        }
+                    })
+                    .register();
+                node.subscribe_params(&[ParamType::Props]);
+                Some((listener, node))
+            });
+            Some(Found::Node(Seen {
+                name,
+                serial: get("object.serial").map(str::to_owned),
+                is_output,
+                device,
+                _heard: heard.flatten(),
+                soft_volume: 1.0,
+            }))
+        }
         ObjectType::Port => Some(Found::Port(Port {
             node: number(*keys::NODE_ID)?,
             is_source: get(*keys::PORT_DIRECTION) == Some("out"),
@@ -925,23 +1037,30 @@ fn pick(properties: &DictRef) -> Properties {
         .collect()
 }
 
-/// The volume and mute in the properties of a node.
-fn read_volume(pod: &Pod) -> Option<(Option<f32>, Option<bool>)> {
-    let (_, value) = PodDeserializer::deserialize_any_from(pod.as_bytes()).ok()?;
-    let Value::Object(object) = value else {
-        return None;
-    };
-    let get = |key| {
-        let found = object.properties.iter().find(|p| p.key == key);
-        found.map(|property| &property.value)
-    };
-    let volume = match get(spa::SPA_PROP_channelVolumes) {
-        Some(Value::ValueArray(ValueArray::Float(sides))) => sides.iter().copied().reduce(f32::max),
+/// The properties of a node.
+fn read(pod: &Pod) -> Option<Object> {
+    match PodDeserializer::deserialize_any_from(pod.as_bytes()) {
+        Ok((_, Value::Object(object))) => Some(object),
         _ => None,
-    };
-    let is_muted = match get(spa::SPA_PROP_mute) {
-        Some(Value::Bool(is_muted)) => Some(*is_muted),
+    }
+}
+
+fn property(object: &Object, key: u32) -> Option<&Value> {
+    let found = object.properties.iter().find(|p| p.key == key);
+    found.map(|property| &property.value)
+}
+
+/// The highest of the volumes in this property.
+fn loudest_side(properties: &Object, key: u32) -> Option<f32> {
+    match property(properties, key)? {
+        Value::ValueArray(ValueArray::Float(sides)) => sides.iter().copied().reduce(f32::max),
         _ => None,
-    };
-    Some((volume, is_muted))
+    }
+}
+
+fn read_mute(properties: &Object) -> Option<bool> {
+    match property(properties, spa::SPA_PROP_mute)? {
+        Value::Bool(is_muted) => Some(*is_muted),
+        _ => None,
+    }
 }

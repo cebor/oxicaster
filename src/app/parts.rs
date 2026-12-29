@@ -61,6 +61,7 @@ assets![
     "icons/radio.svg",
     "icons/rotate-ccw.svg",
     "icons/square.svg",
+    "icons/triangle-alert.svg",
     "icons/unlink.svg",
     "icons/usb.svg",
     "icons/venetian-mask.svg",

@@ -3,10 +3,12 @@
 //! Here is what the app and the service say to each other.
 
 mod graph;
+mod levels;
 mod programs;
 mod saved;
 pub mod service;
 
+use std::collections::BTreeMap;
 use std::fs::{self, DirBuilder};
 use std::io::{self, BufRead, BufReader, Write};
 use std::net::Shutdown;
@@ -29,7 +31,7 @@ pub const MIX: &str = "mix";
 
 /// Changes whenever an app and a service with different ones would not
 /// understand each other.
-const VERSION: u32 = 4;
+const VERSION: u32 = 5;
 
 /// The key of the Virtual source that is the default output. It always exists.
 pub const SYSTEM: &str = "system";
@@ -175,6 +177,16 @@ pub struct State {
     pub is_replaced: bool,
 }
 
+/// What the Virtual sources sound like now, for the displays.
+#[derive(Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct Sound {
+    /// The peaks after fader and mute in whole dBFS, by the keys. One that is not
+    /// known is missing.
+    pub levels: BTreeMap<String, f32>,
+    /// Whether all of them together are cut off at the Streamer X.
+    pub is_too_loud: bool,
+}
+
 /// What the service says.
 #[derive(Serialize, Deserialize)]
 pub enum News {
@@ -183,6 +195,8 @@ pub enum News {
         version: u32,
     },
     State(State),
+    /// Only for who watches.
+    Sound(Sound),
     /// It ends, as it was told to.
     Stopped,
     /// It ends because it cannot go on.
@@ -207,6 +221,8 @@ pub enum Order {
         program: String,
         place: String,
     },
+    /// Whether this app shows what they sound like.
+    Watch(bool),
     /// Turns the Virtual sources off.
     Stop,
 }

@@ -302,6 +302,114 @@ fn a_recording_has_one_virtual_source_whatever_its_fader_says() {
     assert!(game.peaks().iter().all(|peak| *peak == 0.0));
 }
 
+#[test]
+fn a_virtual_source_shows_how_loud_it_is_now() {
+    let studio = Studio::new();
+    let app = &studio.app;
+    studio.turn_on();
+    app.reads("game-sound", "Game: silent");
+    let program = studio.pipewire.play_tone("oxicaster.game");
+    app.reads("game-sound", "Game: -6 dB");
+    app.reads("chat-sound", "Chat: silent");
+    // After the fader and mute, unlike a recording of it.
+    for _ in 0..10 {
+        press(app, "#game-level", "down");
+    }
+    app.reads("game-sound", "Game: -9 dB");
+    app.tap("#game-mute");
+    app.reads("game-sound", "Game: silent");
+    app.tap("#game-mute");
+    app.reads("game-sound", "Game: -9 dB");
+    drop(program);
+    app.reads("game-sound", "Game: silent");
+}
+
+const TOO_LOUD: &str = "Too loud together: it distorts. Turn one down.";
+
+/// The highest sample of the last moment of a recording.
+fn highest(recording: &support::pipewire::Recording) -> f32 {
+    let peaks = recording.peaks();
+    peaks[peaks.len() - 5..].iter().copied().fold(0.0, f32::max)
+}
+
+#[test]
+fn the_app_warns_when_they_are_too_loud_together() {
+    let studio = Studio::new();
+    let (app, pipewire) = (&studio.app, &studio.pipewire);
+    studio.turn_on();
+    let arrives = pipewire.record("streamer-capture");
+    let _game = pipewire.play_loud_tone("oxicaster.game", 1000.0);
+    app.reads("game-sound", "Game: -2 dB");
+    a_moment();
+    app.hides(TOO_LOUD);
+    let _music = pipewire.play_loud_tone("oxicaster.music", 1100.0);
+    app.shows(TOO_LOUD);
+    // Nothing is held back.
+    a_moment();
+    assert!(highest(&arrives) > 1.5, "{:?}", arrives.peaks());
+    // USB 1 tells it while the effects are shown.
+    app.tap("#choose-headset");
+    app.loses(TOO_LOUD);
+    app.shows("USB 1 is too loud");
+    app.tap("#choose-usb-1");
+    app.shows(TOO_LOUD);
+    app.loses("USB 1 is too loud");
+
+    for _ in 0..40 {
+        press(app, "#music-level", "down");
+    }
+    app.loses(TOO_LOUD);
+    app.reads("game-sound", "Game: -2 dB");
+    app.reads("music-level", "60 %");
+    press(app, "#music-level", "up");
+    for _ in 0..39 {
+        app.ctl(&["key", "up"]);
+    }
+    app.shows(TOO_LOUD);
+    // Turning the Streamer X itself down is enough too.
+    pipewire.set_card_volume("streamer-playback", 0.5);
+    app.loses(TOO_LOUD);
+    app.reads("music-sound", "Music: -2 dB");
+}
+
+#[test]
+fn levels_are_measured_only_while_they_are_shown() {
+    const LEVELS: &str = "oxicaster.levels";
+    let studio = Studio::new();
+    let (app, pipewire) = (&studio.app, &studio.pipewire);
+    studio.turn_on();
+    let _program = pipewire.play_tone("oxicaster.game");
+    app.reads("game-sound", "Game: -6 dB");
+    let arrives = pipewire.record("streamer-capture");
+    a_moment();
+    assert!(pipewire.has(LEVELS));
+    app.tap("#page-pads");
+    wait_until(|| !pipewire.has(LEVELS));
+    app.tap("#page-mixer");
+    app.reads("game-sound", "Game: -6 dB");
+    a_moment();
+
+    // A missing level is no silence.
+    pipewire.destroy(LEVELS);
+    app.reads("game-sound", "Game: no level");
+    app.reads("chat-sound", "Chat: no level");
+    app.tap("#page-pads");
+    app.tap("#page-mixer");
+    app.reads("game-sound", "Game: -6 dB");
+    app.reads("chat-sound", "Chat: silent");
+    a_moment();
+    // Nobody hears any of this.
+    assert_eq!(longest_gap(&arrives), 0, "{:?}", arrives.peaks());
+    // Also when the window goes without a word. The rest goes on.
+    let services = studio.services();
+    studio.app.kill();
+    // PipeWire tells nothing at all while something changes.
+    wait_until(|| pipewire.has(SYSTEM) && !pipewire.has(LEVELS));
+    a_moment();
+    assert_eq!(studio.services(), services);
+    assert_eq!(longest_gap(&arrives), 0, "{:?}", arrives.peaks());
+}
+
 /// Whether a program is shown in this Virtual source.
 fn is_in(app: &App, program: &str, source: &str) -> bool {
     let middle = |id: &str| {
@@ -538,6 +646,7 @@ fn a_new_name_keeps_everything_else() {
     a_moment();
     a_moment();
     app.reads("chat-level", "90 %");
+    app.reads("chat-sound", "Voice 2: -9 dB");
     app.shows("-9 dB");
     assert!(is_in(app, "firefox", "chat"));
     // The session manager puts the recorder to the new device once the old one
@@ -638,6 +747,8 @@ fn there_are_six_virtual_sources_at_most() {
     drag_program(app, "firefox", "source-2");
     wait_until(|| is_in(app, "firefox", "source-2"));
     app.shows("-6 dB");
+    app.reads("source-2-sound", "Alerts: -6 dB");
+    app.reads("source-1-sound", "Browser: silent");
     app.tap("#source-2-mute");
     app.shows("silent");
     a_moment();

@@ -448,12 +448,17 @@ pub fn with_the_test(program: impl AsRef<std::ffi::OsStr>) -> Command {
     command
 }
 
-/// One second of a tone of 1 kHz with a peak of -6 dB: stereo, 48 kHz, f32.
+/// One second of a tone of 1 kHz with a peak of -6 dB.
 pub fn tone() -> Vec<u8> {
+    sine(1000.0, 0.5)
+}
+
+/// One second of a tone: stereo, 48 kHz, f32.
+pub fn sine(frequency: f32, peak: f32) -> Vec<u8> {
     (0..48_000)
         .flat_map(|i| {
-            let turn = std::f32::consts::TAU * 1000.0 * i as f32 / 48_000.0;
-            let sample = (0.5 * turn.sin()).to_le_bytes();
+            let turn = std::f32::consts::TAU * frequency * i as f32 / 48_000.0;
+            let sample = (peak * turn.sin()).to_le_bytes();
             [sample, sample].concat()
         })
         .collect()

@@ -16,9 +16,10 @@ use gpui::{
 use super::controls::Asked;
 use super::mixer::{Look, Sizes, track};
 use super::parts::{BODY, LARGE, any, icon, knob, lit, panel, pressable, said, tab, toggled};
-use super::{Oxicaster, theme};
-use crate::mix::{self, Icon, Level, News, Order, Place, State, VirtualSource};
+use super::{Oxicaster, Page, graph, theme};
+use crate::mix::{self, Icon, Level, News, Order, Place, Sound, State, VirtualSource};
 use crate::settings::Source;
+use crate::sound::SILENCE;
 
 /// What the panel below the mixer shows.
 #[derive(Clone, Copy, PartialEq)]
@@ -56,6 +57,8 @@ pub struct Mixing {
     joined: Option<(mix::Service, Task<()>)>,
     /// Why the Virtual sources are off although they should not be.
     trouble: Option<String>,
+    /// What they sound like now. `None` while that is not shown.
+    sound: Option<Sound>,
     pull: Option<Pull>,
     /// The places a program can go to, while they are open.
     menu: Option<programs::Menu>,
@@ -80,6 +83,7 @@ impl Mixing {
             phase: Phase::Off,
             joined: None,
             trouble: None,
+            sound: None,
             pull: None,
             menu: None,
             menu_focus: cx.focus_handle(),
@@ -111,6 +115,12 @@ impl Mixing {
             Phase::On(state) => Some(state),
             _ => None,
         }
+    }
+
+    /// Whether all of them together are cut off at the Streamer X now.
+    fn is_too_loud(&self) -> bool {
+        self.state().is_some_and(|state| state.arrives)
+            && self.sound.as_ref().is_some_and(|sound| sound.is_too_loud)
     }
 
     fn level(&self, key: &str) -> Option<Level> {
@@ -150,6 +160,7 @@ impl Mixing {
     fn turn_off(&mut self) {
         self.phase = Phase::Off;
         self.joined = None;
+        self.sound = None;
         self.pull = None;
         self.close_all();
         self.pointed = None;
@@ -226,7 +237,10 @@ impl Oxicaster {
         let taking = cx.spawn(async move |this, cx| {
             loop {
                 let news = news.recv().await.ok();
-                let is_last = !matches!(news, Some(News::State(_) | News::Hello { .. }));
+                let is_last = !matches!(
+                    news,
+                    Some(News::State(_) | News::Sound(_) | News::Hello { .. })
+                );
                 let known = this.update(cx, |this, cx| {
                     this.take_mixing(news, cx);
                     cx.notify();
@@ -246,6 +260,12 @@ impl Oxicaster {
             // Of before it heard that it shall stop.
             Some(News::State(_)) if mixing.phase == Phase::Stopping => {}
             Some(News::State(state)) => mixing.turn_on(state, cx),
+            // It may have been on its way when the display was closed.
+            Some(News::Sound(sound)) => {
+                if let Some(known) = &mut mixing.sound {
+                    *known = sound;
+                }
+            }
             Some(News::Hello { .. }) => {}
             Some(News::Stopped) => {
                 mixing.turn_off();
@@ -258,6 +278,19 @@ impl Oxicaster {
             && self.mixing.remove_question(key).is_none()
         {
             self.asking = None;
+        }
+    }
+
+    /// Has the levels measured as long as they are shown.
+    pub(super) fn watch_mixing(&mut self) {
+        let is_on = self.mixing.state().is_some();
+        let is_shown = is_on && self.page == Page::Mixer && self.mirror.tree().is_some();
+        if self.mixing.sound.is_some() != is_shown {
+            self.mixing.sound = is_shown.then(Sound::default);
+            // A service that ends needs no order.
+            if is_on {
+                self.order(Order::Watch(is_shown));
+            }
         }
     }
 
@@ -378,7 +411,17 @@ impl Oxicaster {
                 }
             })
             .on_click(cx.listener(|this, _, _, cx| this.show_lower(Lower::VirtualSources, cx)))
-            .child(icon("usb", ink))
+            .child(if self.mixing.is_too_loud() && !is_chosen {
+                div()
+                    .id("usb1-too-loud")
+                    .accessibility_id("usb1-too-loud")
+                    .role(Role::Label)
+                    .aria_label("USB 1 is too loud")
+                    .child(icon("triangle-alert", theme::warning()))
+                    .into_any_element()
+            } else {
+                icon("usb", ink).into_any_element()
+            })
             .child(said("usb1-name", Source::Usb1.name()))
     }
 
@@ -464,6 +507,9 @@ impl Oxicaster {
             match self.mixing.state() {
                 Some(state) if !state.arrives => {
                     "Silent: PipeWire has no playback device of the Streamer X.".into()
+                }
+                Some(_) if self.mixing.is_too_loud() => {
+                    "Too loud together: it distorts. Turn one down.".into()
                 }
                 Some(state) if state.is_replaced => {
                     let mut sources = state.sources.iter();
@@ -556,8 +602,33 @@ impl Oxicaster {
                     .flex()
                     .gap_2()
                     .child(self.level_fader(source, height - px(50.0), window, cx))
+                    .child(self.level_now(source, height - px(50.0)))
                     .child(self.programs_in(key, height > ROOMY, cx)),
             )
+    }
+
+    /// How loud it is now, beside its fader.
+    fn level_now(&self, source: &VirtualSource, height: Pixels) -> Stateful<Div> {
+        let VirtualSource { key, name, .. } = source;
+        let sound = self.mixing.sound.as_ref();
+        let level = sound.and_then(|sound| sound.levels.get(key).copied());
+        let words = match level {
+            Some(level) if level > SILENCE => format!("{name}: {level:.0} dB"),
+            Some(_) => format!("{name}: silent"),
+            None => format!("{name}: no level"),
+        };
+        let id = format!("{key}-sound-text");
+        div()
+            .id(gpui::SharedString::from(id.clone()))
+            .accessibility_id(id)
+            .role(Role::Label)
+            .aria_label(words)
+            .flex_none()
+            // Beside the track.
+            .mt(px(25.0))
+            .h(height - px(24.0))
+            .w(px(if height > ROOMY { 14.0 } else { 6.0 }))
+            .child(graph::level_bar(level, theme::source(Source::Usb1)))
     }
 
     fn level_fader(

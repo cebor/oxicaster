@@ -305,8 +305,6 @@ impl Analyzer {
             }
             self.recent.push(f32::midpoint(pair[0], pair[1]));
         }
-        let falling = |now: f32, before: f32| decibels(now).max(before - FALL).max(SILENCE);
-
         let mut windowed: Vec<f32> = self
             .recent
             .iter()
@@ -345,6 +343,11 @@ impl Analyzer {
             bands,
         }
     }
+}
+
+/// The level of a display for a new peak, which falls slowly.
+pub fn falling(peak: f32, before: f32) -> f32 {
+    decibels(peak).max(before - FALL).max(SILENCE)
 }
 
 fn decibels(size: f32) -> f32 {
