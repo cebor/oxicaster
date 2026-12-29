@@ -29,14 +29,14 @@ jobs:
 
       # GPUI's Linux platform, PipeWire with clang for its bindings, Mesa's
       # software Vulkan driver for the headless app, because the runner has no
-      # GPU, and a PipeWire for the tests.
+      # GPU, and a PipeWire and a D-Bus for the tests.
       - name: System packages
         run: |
           sudo apt-get update
           sudo apt-get install -y mesa-vulkan-drivers libvulkan1 libxkbcommon-x11-dev \
             libwayland-dev libfontconfig-dev libx11-xcb-dev libxcb1-dev \
             libpipewire-0.3-dev clang \
-            pipewire pipewire-bin wireplumber
+            pipewire pipewire-bin wireplumber dbus-daemon
 
       - uses: dtolnay/rust-toolchain@stable
         with:
@@ -124,7 +124,8 @@ jobs:
       - name: Flatpak
         run: |
           sudo apt-get update
-          sudo apt-get install -y flatpak flatpak-builder
+          sudo apt-get install -y flatpak flatpak-builder jq pipewire pipewire-bin \
+            wireplumber dbus-daemon
           # Ubuntu keeps programs in containers from making sandboxes.
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
           flatpak remote-add --user --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo
@@ -136,9 +137,8 @@ jobs:
 
       - name: Try it
         run: |
-          flatpak install --user -y --noninteractive target/packages/*.flatpak
-          flatpak run io.github.cebor.oxicaster --help
-          flatpak run --command=sh io.github.cebor.oxicaster -c 'command -v pw-cat pw-dump'
+          export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-$(mktemp -d)}"
+          dbus-run-session -- packaging/smoke-flatpak.sh
 
       - uses: actions/upload-artifact@v7
         with:

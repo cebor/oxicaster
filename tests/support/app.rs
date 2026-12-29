@@ -12,6 +12,11 @@ pub struct App {
 
 impl App {
     pub fn start(scratch: &Scratch, args: &[&str]) -> Self {
+        Self::start_in(scratch, args, &[])
+    }
+
+    /// The same with these variables, as in another desktop.
+    pub fn start_in(scratch: &Scratch, args: &[&str], desktop: &[(&str, &str)]) -> Self {
         let control = scratch.path("control");
         let program = oxicaster();
         let host = with_the_test(program.get_program())
@@ -21,6 +26,7 @@ impl App {
             .args(args)
             // Backups stay in the scratch directory too.
             .env("XDG_STATE_HOME", scratch.path("state"))
+            .envs(desktop.iter().copied())
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())

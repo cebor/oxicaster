@@ -7,6 +7,8 @@
 pub mod app;
 #[cfg(feature = "remote")]
 pub mod pipewire;
+#[cfg(feature = "remote")]
+pub mod portal;
 
 use std::io::{Read, Write};
 use std::net::Shutdown;

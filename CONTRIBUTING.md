@@ -31,8 +31,9 @@ Everything else runs the real program against a simulated Streamer X
 (`tests/support`) on the other side of the report channel and checks only what is
 visible from outside. The tests of the app are headless and need a GPU or Mesa's
 lavapipe. Those with sound start a PipeWire of their own with made-up sound cards
-(`tests/support/pipewire.rs`) and need PipeWire, its tools and WirePlumber 0.5,
-and a C compiler for the made-up sound card (`tests/support/card.c`).
+(`tests/support/pipewire.rs`) and need PipeWire, its tools, WirePlumber
+0.5, `dbus-daemon` and a C compiler for the made-up sound card
+(`tests/support/card.c`).
 
 ## Commits
 
@@ -110,3 +111,5 @@ packaging/smoke.sh
 ```
 
 `packaging/flatpak.sh` then makes the Flatpak, outside the container.
+`packaging/smoke-flatpak.sh` tries it, but installs it and uses the PipeWire of the
+user, so leave that one to CI.

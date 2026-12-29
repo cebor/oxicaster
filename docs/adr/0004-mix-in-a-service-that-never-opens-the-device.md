@@ -12,4 +12,4 @@ The virtual sources exist only as long as the service does. When it ends, howeve
 
 ## Consequences
 
-The app and the service need a way to talk to each other, and after an update an old service may still run beside a new app. Autostart differs between the packages: Flatpak needs the permission of the desktop.
+The app and the service need a way to talk to each other, and after an update an old service may still run beside a new app. Autostart differs between the packages: Flatpak needs the permission of the desktop. The app sets it up and not the service, because only an app that was just opened knows where oxicaster is after it was moved or updated.

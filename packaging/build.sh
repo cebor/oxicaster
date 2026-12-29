@@ -56,15 +56,18 @@ gzip -n9 "$deb/usr/share/doc/oxicaster/LICENSES-crates.html"
 touch "$work/debian/control"
 depends=$(cd "$work" && dpkg-shlibdeps -O "$deb/usr/bin/oxicaster" | sed -n 's/^shlibs:Depends=//p')
 install -m755 packaging/deb-postinst "$deb/DEBIAN/postinst"
-# The graphics and Wayland libraries are loaded at run time.
+# The graphics and Wayland libraries and the modules of PipeWire are loaded at run time.
+# PipeWire itself is only suggested: installing it could replace the sound server of a
+# computer that still uses another one.
 cat > "$deb/DEBIAN/control" <<EOF
 Package: oxicaster
 Version: $version
 Architecture: amd64
 Maintainer: Felix Itzenplitz <felix@stkn.org>
 Installed-Size: $(du -sk "$deb/usr" | cut -f1)
-Depends: $depends, libvulkan1, libegl1, libwayland-client0
+Depends: $depends, libpipewire-0.3-modules, libvulkan1, libegl1, libwayland-client0
 Recommends: mesa-vulkan-drivers, pipewire-bin, udisks2
+Suggests: pipewire, wireplumber | pipewire-session-manager
 Section: sound
 Priority: optional
 Homepage: https://github.com/cebor/oxicaster
