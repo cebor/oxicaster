@@ -1466,6 +1466,24 @@ fn what_the_desktop_turned_off_stays_off() {
 
 /// Such as on a computer with another sound server.
 #[test]
+fn the_levels_are_those_that_oxicaster_saved() {
+    let closed = Studio::new().close();
+    let dir = closed.scratch.path("state").join("oxicaster/simulated");
+    std::fs::create_dir_all(&dir).unwrap();
+    let saved = r#"{ "is_on": true, "sources": [
+        { "key": "chat", "name": "Chat", "level": { "position": 0.7, "is_muted": false } },
+        { "key": "system", "name": "System", "level": { "position": 0.4, "is_muted": true } }
+    ] }"#;
+    std::fs::write(dir.join("virtual-sources.json"), saved).unwrap();
+    let studio = closed.open();
+    studio.app.reads("virtual-sources", "On");
+    a_moment();
+    studio.app.reads("chat-level", "70 %");
+    studio.app.reads("system-level", "40 %");
+    studio.app.reads("system-mute", "Muted");
+}
+
+#[test]
 fn what_never_started_does_not_start_at_login() {
     let studio = Studio::new();
     studio.pipewire.kill();
