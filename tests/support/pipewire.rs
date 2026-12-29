@@ -3,10 +3,12 @@
 //! the user: neither the socket nor the settings, D-Bus or any hardware.
 
 use std::fs;
+use std::io::Write;
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
+use std::sync::LazyLock;
 use std::time::Instant;
 
 use serde_json::Value;
@@ -97,7 +99,42 @@ impl Recording {
 /// the stream mix of a Streamer X.
 pub struct Card {
     _nodes: Process,
-    _device: Process,
+    device: Process,
+}
+
+impl Card {
+    /// Puts something into its output or takes it out. PipeWire tells of it as of every
+    /// other change of a sound card, such as its volume or its profile.
+    pub fn change(&self, is_plugged: bool) {
+        let words = if is_plugged { "plugged" } else { "unplugged" };
+        let mut card = self.device.0.stdin.as_ref().unwrap();
+        writeln!(card, "{words}").unwrap();
+    }
+}
+
+/// The program that is a made-up card, built once for all tests of this process.
+fn card_program() -> &'static Path {
+    static PROGRAM: LazyLock<PathBuf> = LazyLock::new(|| {
+        let flags = Command::new("pkg-config")
+            .args(["--cflags", "--libs", "libpipewire-0.3"])
+            .output()
+            .unwrap();
+        let flags = String::from_utf8(flags.stdout).unwrap();
+        let program = Path::new(env!("CARGO_TARGET_TMPDIR")).join("made-up-card");
+        // Another process may run the old one.
+        let new = program.with_added_extension(std::process::id().to_string());
+        let built = Command::new("cc")
+            .arg("-o")
+            .arg(&new)
+            .arg(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/support/card.c"))
+            .args(flags.split_whitespace())
+            .status()
+            .unwrap();
+        assert!(built.success(), "the made-up card cannot be built");
+        fs::rename(new, &program).unwrap();
+        program
+    });
+    &PROGRAM
 }
 
 impl PipeWire {
@@ -157,19 +194,9 @@ impl PipeWire {
         product: &str,
         priority: u32,
     ) -> Card {
-        // The factory is one for ALSA cards. It opens the path, and keeps the
-        // device although there is nothing.
-        let device = format!(
-            "{{ factory.name = api.alsa.pcm.device, api.alsa.path = none
-                media.class = Audio/Device, device.name = {name}
-                device.vendor.id = \"{vendor}\", device.product.id = \"{product}\" }}"
-        );
-        let device = spawn(command(&self.dir, "pw-cli").args([
-            "-m",
-            "create-device",
-            "spa-device-factory",
-            &device,
-        ]));
+        let mut card = command(&self.dir, card_program().to_str().unwrap());
+        card.args([name, vendor, product]).stdin(Stdio::piped());
+        let device = spawn(&mut card);
         let id = until("the made-up card does not appear", || {
             self.objects()
                 .iter()
@@ -180,6 +207,7 @@ impl PipeWire {
             format!(
                 "{{ media.class = {class}, node.name = {name}-{kind}
                     node.description = {name}, device.id = {id}
+                    card.profile.device = 0
                     priority.session = {priority} }}"
             )
         };
@@ -200,7 +228,7 @@ impl PipeWire {
         });
         Card {
             _nodes: nodes,
-            _device: device,
+            device,
         }
     }
 

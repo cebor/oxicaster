@@ -156,6 +156,7 @@ impl Oxicaster {
                 ),
             }),
             self.mirror.sound_trouble().map(Into::into),
+            self.sound_meanwhile(),
             self.refused.clone(),
             self.closes
                 .then(|| "oxicaster closes when the transfer is over.".into()),
@@ -258,8 +259,7 @@ impl Oxicaster {
                 .when(self.mirror.can_connect(), |page| {
                     page.child(text!("Plug it in over USB, then press Connect."))
                         .child(self.connect_button(cx))
-                })
-                .children(self.sound_meanwhile()),
+                }),
         )
     }
 

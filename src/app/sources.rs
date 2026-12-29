@@ -665,15 +665,15 @@ impl Oxicaster {
 
     /// The most important thing to know now.
     fn mixing_hint(&self, window: &Window) -> AnyElement {
+        let state = self.mixing.state();
         warning(if self.mixing.place.is_none() {
             return quiet(UNAVAILABLE);
         } else if let Some(why) = &self.mixing.sources_switch.trouble {
             format!("Off: {why}.")
+        } else if let Some(words) = state.and_then(|state| without_streamer(&state.outlet)) {
+            words
         } else {
-            match self.mixing.state() {
-                Some(state) if state.outlet != Outlet::StreamerX => {
-                    without_streamer(&state.outlet).unwrap_or_default()
-                }
+            match state {
                 Some(_) if self.mixing.is_too_loud() => {
                     "Too loud together: it distorts. Turn one down.".into()
                 }
@@ -714,12 +714,15 @@ impl Oxicaster {
         })
     }
 
-    /// Where the sound goes without the Streamer X, for the page before it is connected.
-    pub(super) fn sound_meanwhile(&self) -> Option<AnyElement> {
-        let words = without_streamer(&self.mixing.state()?.outlet)?;
-        Some(any(said("meanwhile", format!("Virtual sources: {words}"))
-            .whitespace_normal()
-            .text_color(theme::warning())))
+    /// Where the sound goes without the Streamer X, for every place where the Virtual
+    /// sources are not shown.
+    pub(super) fn sound_meanwhile(&self) -> Option<String> {
+        let is_shown = self.page == Page::Mixer
+            && self.lower == Lower::VirtualSources
+            && self.mirror.tree().is_some();
+        let state = self.mixing.state().filter(|_| !is_shown)?;
+        let words = without_streamer(&state.outlet)?;
+        Some(format!("Virtual sources: {words}"))
     }
 
     fn virtual_source(

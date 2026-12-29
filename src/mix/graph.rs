@@ -15,7 +15,7 @@ use std::time::{Duration, Instant};
 use pipewire::client::{Client, ClientChangeMask, ClientListener};
 use pipewire::context::ContextRc;
 use pipewire::core::{CoreRc, Listener as CoreListener};
-use pipewire::device::{Device, DeviceListener};
+use pipewire::device::{Device, DeviceChangeMask, DeviceListener};
 use pipewire::keys;
 use pipewire::link::Link;
 use pipewire::loop_::Timeout;
@@ -85,14 +85,10 @@ enum Event {
     Client(u32, Properties),
     /// What a stream is, if that is new, and whether it plays.
     Stream(u32, Option<Properties>, bool),
-    /// Whether something is plugged into one of the outputs of a sound card, by its number
-    /// there. The first one of a new list says so.
-    Route {
-        card: u32,
-        is_first: bool,
-        output: i32,
-        is_plugged: bool,
-    },
+    /// What is plugged into a sound card may have changed.
+    Plugs(u32),
+    /// Nothing is plugged into this one of the outputs of a sound card.
+    Unplugged(u32, i32),
     /// Which of the outputs of its sound card a device is.
     Output(u32, i32),
     /// The volume of the pair with this number: the loudest side, and mute.
@@ -130,10 +126,39 @@ enum Hardware {
 enum Found {
     Client(Client, ClientListener),
     Stream(Stream),
-    Device(Device, DeviceListener),
+    Device(SoundCard),
     Node(Seen),
     Port(Port),
     Defaults(Defaults),
+}
+
+struct SoundCard {
+    // Ends before what it listens to.
+    _listener: DeviceListener,
+    device: Device,
+    /// `None` until it is known.
+    hardware: Option<Hardware>,
+    /// The outputs into which nothing is plugged, by their numbers there. `None` until
+    /// they were read.
+    unplugged: Option<HashSet<i32>>,
+    /// What takes the place of `unplugged` once all of it was told, and what says so.
+    reading: Option<(AsyncSeq, HashSet<i32>)>,
+    /// Whether they changed while they were read.
+    is_outdated: bool,
+}
+
+impl SoundCard {
+    /// Reads what is plugged in. PipeWire does not tell all of it by itself.
+    fn read_plugs(&mut self, core: &CoreRc) -> Result<(), String> {
+        self.is_outdated = self.reading.is_some();
+        if !self.is_outdated {
+            self.device
+                .enum_params(0, Some(ParamType::Route), 0, u32::MAX);
+            let told = core.sync(0).map_err(|e| format!("PipeWire: {e}"))?;
+            self.reading = Some((told, HashSet::new()));
+        }
+        Ok(())
+    }
 }
 
 /// Where PipeWire keeps the default output and where streams were moved to.
@@ -255,7 +280,7 @@ pub struct Graph {
     read_again: Option<Instant>,
     /// What says that PipeWire has got the default output that was chosen here.
     choosing: Option<AsyncSeq>,
-    devices: HashMap<u32, (DeviceListener, Device)>,
+    devices: HashMap<u32, SoundCard>,
     /// The clients, and what is known about them.
     clients: HashMap<u32, (ClientListener, Client, Option<Properties>)>,
     streams: BTreeMap<u32, Stream>,
@@ -269,10 +294,6 @@ pub struct Graph {
     outlet: Outlet,
     /// The default output from before System, by its name.
     earlier: Option<String>,
-    /// The outputs of the sound cards into which nothing is plugged.
-    unplugged: HashSet<(u32, i32)>,
-    /// What the sound cards are, once that is known.
-    hardware: HashMap<u32, Hardware>,
     nodes: BTreeMap<u32, Seen>,
     ports: BTreeMap<u32, Port>,
     events: Events,
@@ -352,8 +373,6 @@ impl Graph {
             monitor: None,
             outlet: Outlet::default(),
             earlier: None,
-            unplugged: HashSet::new(),
-            hardware: HashMap::new(),
             nodes: BTreeMap::new(),
             ports: BTreeMap::new(),
             events,
@@ -563,8 +582,8 @@ impl Graph {
 
     fn take(&mut self, event: Event) -> Result<(), String> {
         match event {
-            Event::Appeared(id, Found::Device(device, listener)) => {
-                self.devices.insert(id, (listener, device));
+            Event::Appeared(id, Found::Device(card)) => {
+                self.devices.insert(id, card);
             }
             Event::Appeared(id, Found::Client(client, listener)) => {
                 self.clients.insert(id, (listener, client, None));
@@ -603,21 +622,29 @@ impl Graph {
                     self.is_known = true;
                 }
                 self.choosing.take_if(|choosing| *choosing == seq);
+                for card in self.devices.values_mut() {
+                    if let Some((_, unplugged)) = card.reading.take_if(|(told, _)| *told == seq) {
+                        card.unplugged = Some(unplugged);
+                        if card.is_outdated {
+                            card.read_plugs(&self.core)?;
+                        }
+                    }
+                }
             }
             Event::Card(id, hardware) => {
-                self.hardware.insert(id, hardware);
-            }
-            Event::Route {
-                card,
-                is_first,
-                output,
-                is_plugged,
-            } => {
-                if is_first {
-                    self.unplugged.retain(|(id, _)| *id != card);
+                if let Some(card) = self.devices.get_mut(&id) {
+                    card.hardware = Some(hardware);
                 }
-                if !is_plugged {
-                    self.unplugged.insert((card, output));
+            }
+            Event::Plugs(id) => {
+                if let Some(card) = self.devices.get_mut(&id) {
+                    card.read_plugs(&self.core)?;
+                }
+            }
+            Event::Unplugged(id, output) => {
+                let card = self.devices.get_mut(&id);
+                if let Some((_, unplugged)) = card.and_then(|card| card.reading.as_mut()) {
+                    unplugged.insert(output);
                 }
             }
             Event::Output(id, output) => {
@@ -635,8 +662,6 @@ impl Graph {
                 self.streams.remove(&id);
                 self.learn(|known| known.set_target(id, None));
                 self.devices.remove(&id);
-                self.hardware.remove(&id);
-                self.unplugged.retain(|(card, _)| *card != id);
                 self.nodes.remove(&id);
                 self.ports.remove(&id);
                 let gone = self.defaults.take_if(|defaults| defaults.global.id == id);
@@ -702,7 +727,7 @@ impl Graph {
     }
 
     fn hardware(&self, node: &Seen) -> Option<Hardware> {
-        self.hardware.get(&node.device?).copied()
+        self.devices.get(&node.device?)?.hardware
     }
 
     /// The playback device of the Streamer X.
@@ -734,9 +759,11 @@ impl Graph {
     /// The sound card that stands in for the Streamer X: the one the user chose as the
     /// default output, or else the one the session manager would take.
     fn stand_in(&self) -> Option<u32> {
-        let is_known = |card| self.hardware.contains_key(card);
+        let is_known = |card: &SoundCard| {
+            card.hardware.is_some() && (card.unplugged.is_some() || card.reading.is_none())
+        };
         // Before that, the Streamer X may be there already.
-        if !self.is_known || !self.devices.keys().all(is_known) {
+        if !self.is_known || !self.devices.values().all(is_known) {
             return None;
         }
         self.outputs()
@@ -755,8 +782,10 @@ impl Graph {
 
     /// Whether something can be heard there: not at an HDMI output without a screen.
     fn is_plugged(&self, node: &Seen) -> bool {
-        let output = node.device.zip(node.output);
-        output.is_none_or(|output| !self.unplugged.contains(&output))
+        let card = node.device.and_then(|id| self.devices.get(&id));
+        let unplugged = card.and_then(|card| card.unplugged.as_ref());
+        let output = unplugged.zip(node.output);
+        output.is_none_or(|(unplugged, output)| !unplugged.contains(&output))
     }
 
     /// Takes the name of the default output from before System.
@@ -848,6 +877,17 @@ impl Graph {
         Ok(())
     }
 
+    /// The wires from a fader into the ports of a sound card: both sides into one that has
+    /// only one.
+    fn wires_to_card(
+        &self,
+        fader: u32,
+        card: Vec<u32>,
+    ) -> impl Iterator<Item = (u32, u32)> + use<> {
+        let sides = self.ports(fader, true).into_iter();
+        sides.zip(card.into_iter().cycle()).take(SIDES)
+    }
+
     /// Wires the virtual devices to the Streamer X, also when that is back, and to
     /// another sound card meanwhile.
     fn wire(&mut self) {
@@ -857,11 +897,16 @@ impl Graph {
         let retired = self.retired.iter().map(|old| &old.pair);
         for pair in self.pairs.iter().chain(retired) {
             let before = wanted.len();
-            for (from, to) in [(pair.shown_id, pair.fader_id), (pair.fader_id, playback)] {
-                if let (Some(from), Some(to)) = (from, to) {
-                    // Both sides into a card that has only one.
-                    let to = self.ports(to, false).into_iter().cycle();
-                    wanted.extend(self.ports(from, true).into_iter().zip(to).take(SIDES));
+            if let (Some(shown), Some(fader)) = (pair.shown_id, pair.fader_id) {
+                let to_fader = self.ports(fader, false);
+                wanted.extend(
+                    self.ports(shown, true)
+                        .into_iter()
+                        .zip(to_fader)
+                        .take(SIDES),
+                );
+                if let Some(playback) = playback {
+                    wanted.extend(self.wires_to_card(fader, self.ports(playback, false)));
                 }
             }
             // To the fader and from there, for each side.
@@ -878,9 +923,7 @@ impl Graph {
             // Without a sound card, nothing is recorded either.
             if !mix.is_empty() && !card.is_empty() {
                 wanted.extend(mix.into_iter().zip(self.ports(fader, false)).take(SIDES));
-                // Both sides into a card that has only one.
-                let card = card.into_iter().cycle();
-                wanted.extend(self.ports(fader, true).into_iter().zip(card).take(SIDES));
+                wanted.extend(self.wires_to_card(fader, card));
                 if let Some(levels) = &self.levels {
                     let to = self.ports(levels.id(), false);
                     let to = to.into_iter().skip(levels::MONITOR * SIDES);
@@ -1253,13 +1296,19 @@ fn find(
         ObjectType::Device if get(*keys::MEDIA_CLASS) == Some("Audio/Device") => {
             let device: Device = registry.bind(global).ok()?;
             let id = global.id;
-            let routes = events.clone();
+            let unplugged = events.clone();
             // The registry does not tell the USB ids.
             let listener = device
                 .add_listener_local()
                 .info(move |info| {
-                    // Without them, nothing changed that matters here.
-                    let Some(properties) = info.props() else {
+                    let change = info.change_mask();
+                    let has_plugs = || info.params().iter().any(|it| it.id() == ParamType::Route);
+                    if change.contains(DeviceChangeMask::PARAMS) && has_plugs() {
+                        events.borrow_mut().push_back(Event::Plugs(id));
+                    }
+                    // Empty when they did not change.
+                    let is_new = change.contains(DeviceChangeMask::PROPS);
+                    let Some(properties) = info.props().filter(|_| is_new) else {
                         return;
                     };
                     let ids = ["device.vendor.id", "device.product.id"];
@@ -1270,28 +1319,29 @@ fn find(
                     };
                     events.borrow_mut().push_back(Event::Card(id, hardware));
                 })
-                .param(move |_, _, index, _, pod| {
+                .param(move |_, _, _, _, pod| {
                     let Some(route) = pod.and_then(read) else {
                         return;
                     };
-                    if let Some(Value::Int(output)) = property(&route, spa::SPA_PARAM_ROUTE_device)
+                    let available = property(&route, spa::SPA_PARAM_ROUTE_available);
+                    let output = property(&route, spa::SPA_PARAM_ROUTE_device);
+                    if let (Some(Value::Id(available)), Some(Value::Int(output))) =
+                        (available, output)
+                        && available.0 == spa::SPA_PARAM_AVAILABILITY_no
                     {
-                        let available = property(&route, spa::SPA_PARAM_ROUTE_available);
-                        let is_unplugged = matches!(
-                            available,
-                            Some(Value::Id(id)) if id.0 == spa::SPA_PARAM_AVAILABILITY_no
-                        );
-                        routes.borrow_mut().push_back(Event::Route {
-                            card: id,
-                            is_first: index == 0,
-                            output: *output,
-                            is_plugged: !is_unplugged,
-                        });
+                        let event = Event::Unplugged(id, *output);
+                        unplugged.borrow_mut().push_back(event);
                     }
                 })
                 .register();
-            device.subscribe_params(&[ParamType::Route]);
-            Some(Found::Device(device, listener))
+            Some(Found::Device(SoundCard {
+                _listener: listener,
+                device,
+                hardware: None,
+                unplugged: None,
+                reading: None,
+                is_outdated: false,
+            }))
         }
         ObjectType::Client => {
             let client: Client = registry.bind(global).ok()?;

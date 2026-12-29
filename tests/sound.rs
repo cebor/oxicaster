@@ -1040,6 +1040,24 @@ fn the_sound_goes_to_another_sound_card_while_the_streamer_x_is_gone() {
     );
 }
 
+/// Every real sound card tells of changes, such as its volume.
+#[test]
+fn a_change_of_the_streamer_x_does_not_replace_it() {
+    let studio = Studio::new();
+    let (app, pipewire) = (&studio.app, &studio.pipewire);
+    let _program = pipewire.play_tone_anywhere();
+    studio.turn_on();
+    app.shows("-6 dB");
+    let speakers = pipewire.record("speakers-capture");
+    let arrives = pipewire.record("streamer-capture");
+    studio.streamer.as_ref().unwrap().change(true);
+    a_moment();
+    a_moment();
+    app.hides(ON_SPEAKERS);
+    assert!(is_heard(&arrives, 0.5), "{:?}", arrives.peaks());
+    assert!(speakers.peaks().iter().all(|peak| *peak == 0.0));
+}
+
 #[test]
 fn every_virtual_source_is_heard_on_the_other_sound_card() {
     let mut studio = Studio::new();
@@ -1061,15 +1079,25 @@ fn every_virtual_source_is_heard_on_the_other_sound_card() {
     app.reads("system-level", "70 %");
     studio.streamer = None;
     app.shows(ON_SPEAKERS);
-    for (key, _, peak) in sources {
-        let _program = pipewire.play_tone(&format!("oxicaster.{key}"));
-        wait_until(|| is_heard(&speakers, peak));
-    }
+    let each_is_heard = |card| {
+        for (key, _, peak) in sources {
+            let _program = pipewire.play_tone(&format!("oxicaster.{key}"));
+            wait_until(|| is_heard(card, peak));
+        }
+    };
+    each_is_heard(&speakers);
     // Faders and mute work there too.
     let _program = pipewire.play_tone("oxicaster.game");
     wait_until(|| is_heard(&speakers, 0.5));
     app.tap("#game-mute");
     wait_until(|| highest(&speakers) == 0.0);
+    drop(_program);
+    studio.streamer = Some(pipewire.plug("streamer", "0x19f7", "0x0038"));
+    app.loses(ON_SPEAKERS);
+    app.tap("#game-mute");
+    let before = speakers.peaks().len();
+    each_is_heard(&pipewire.record("streamer-capture"));
+    assert!(speakers.peaks()[before..].iter().all(|peak| *peak == 0.0));
 }
 
 #[test]
@@ -1105,9 +1133,9 @@ fn programs_do_not_stop_without_any_sound_card() {
 fn the_service_starts_without_the_streamer_x() {
     let mut studio = Studio::new();
     let _program = studio.pipewire.play_tone_as("firefox", "Firefox", &[]);
+    // Their end would be told above the switch and move it.
+    studio.app.tap("#live");
     studio.streamer = None;
-    // This moves the switch.
-    studio.app.shows_part("No live displays");
     studio.turn_on();
     studio.app.shows(ON_SPEAKERS);
     let speakers = studio.pipewire.record("speakers-capture");
@@ -1128,23 +1156,68 @@ fn the_service_starts_without_the_streamer_x() {
     let arrives = studio.pipewire.record("streamer-capture");
     wait_until(|| is_heard(&arrives, 0.5));
     wait_until(|| highest(&speakers) == 0.0);
-    // A start with the Streamer X in place takes no other sound card, not even for a
-    // moment.
-    a_moment();
-    studio.kill_service();
-    drop(_program);
-    a_moment();
-    let before = speakers.peaks().len();
-    let _program = studio.pipewire.play_tone("streamer-playback");
-    studio.app.shows("Off: the service ended.");
-    studio.turn_on();
-    a_moment();
-    assert!(speakers.peaks()[before..].iter().all(|peak| *peak == 0.0));
     studio.turn_off();
     assert_eq!(
         studio.pipewire.chosen_output().as_deref(),
         Some("speakers-playback")
     );
+}
+
+/// Not even for a moment, while PipeWire still tells the service what is there.
+#[test]
+fn a_start_with_the_streamer_x_in_place_takes_no_other_sound_card() {
+    let studio = Studio::new();
+    let (app, pipewire) = (&studio.app, &studio.pipewire);
+    let _program = pipewire.play_tone_as("firefox", "Firefox", &[]);
+    studio.turn_on();
+    wait_until(|| is_in(app, "firefox", "system"));
+    drag_program(app, "firefox", "game");
+    wait_until(|| is_in(app, "firefox", "game"));
+    a_moment();
+    for _ in 0..3 {
+        studio.kill_service();
+        app.shows("Off: the service ended.");
+        // Without the service, the program shall not play on the speakers either.
+        pipewire.choose_output("streamer-playback");
+        let speakers = pipewire.record("speakers-capture");
+        wait_until(|| highest(&speakers) == 0.0);
+        a_moment();
+        let before = speakers.peaks().len();
+        app.tap("#virtual-sources");
+        app.reads("game-sound", "Game: -6 dB");
+        a_moment();
+        let peaks = speakers.peaks();
+        assert!(peaks[before..].iter().all(|peak| *peak == 0.0), "{peaks:?}");
+    }
+}
+
+#[test]
+fn a_sound_card_with_nothing_plugged_in_does_not_stand_in() {
+    let mut studio = Studio::new();
+    let (app, pipewire) = (&studio.app, &studio.pipewire);
+    let screen = pipewire.plug("screen", "0x1111", "0x2222");
+    let _program = pipewire.play_tone_anywhere();
+    studio.speakers.as_ref().unwrap().change(false);
+    studio.turn_on();
+    studio.streamer = None;
+    // Although the speakers were the default output.
+    let on_screen = "Plays on screen until the Streamer X is back.";
+    app.shows(on_screen);
+    let heard = pipewire.record("screen-capture");
+    wait_until(|| is_heard(&heard, 0.5));
+    for _ in 0..3 {
+        // Quick changes, as of a plug that goes in.
+        for is_plugged in [true, false, true] {
+            studio.speakers.as_ref().unwrap().change(is_plugged);
+        }
+        app.shows(ON_SPEAKERS);
+        studio.speakers.as_ref().unwrap().change(false);
+        app.shows(on_screen);
+    }
+    screen.change(false);
+    app.shows(NO_OUTLET);
+    screen.change(true);
+    app.shows(on_screen);
 }
 
 /// The usual case: the Streamer X was the default output before.
@@ -1201,10 +1274,16 @@ fn an_app_without_the_streamer_x_says_where_the_sound_goes() {
     drop(studio.link);
     studio.app.shows("Not connected");
     studio.app.shows(ON_SPEAKERS);
+    let words = format!("Virtual sources: {ON_SPEAKERS}");
+    studio.app.hides(&words);
+    // Also where they are not shown.
+    studio.app.tap("#choose-headset");
+    studio.app.shows(&words);
+    studio.app.tap("#page-pads");
+    studio.app.shows(&words);
     drop(studio.app);
     let app = listening(&studio.scratch, &studio.device, &studio.pipewire);
     app.shows("Connect your Streamer X");
-    let words = format!("Virtual sources: {ON_SPEAKERS}");
     app.shows(&words);
     let _streamer = studio.pipewire.plug("streamer", "0x19f7", "0x0038");
     app.loses(&words);
