@@ -2594,3 +2594,28 @@ fn another_pipewire_is_only_for_a_simulated_device() {
     assert_eq!(output.status.code(), Some(2));
     assert!(String::from_utf8_lossy(&output.stderr).contains("--pipewire needs --simulate"));
 }
+
+/// No test: for `docs/images/take.sh`, a PipeWire with sound cards and programs. Writes its
+/// socket into the file `OXICASTER_PICTURES` and lasts until the end of its input.
+#[test]
+#[ignore = "only for docs/images/take.sh"]
+fn a_studio_for_pictures() {
+    let scratch = Scratch::new();
+    let pipewire = PipeWire::start(&scratch);
+    let _cards = [
+        pipewire.plug("Speakers", "0x1234", "0x5678"),
+        pipewire.plug("Headphones", "0x1111", "0x2222"),
+        pipewire.plug("streamer", "0x19f7", "0x0038"),
+    ];
+    pipewire.choose_output("streamer-playback");
+    let _programs = [
+        ("supertuxkart", "SuperTuxKart"),
+        ("mumble", "Mumble"),
+        ("strawberry", "Strawberry"),
+        ("firefox", "Firefox"),
+    ]
+    .map(|(binary, name)| pipewire.play_tone_as(binary, name, &[]));
+    let file = std::env::var_os("OXICASTER_PICTURES").expect("run docs/images/take.sh");
+    std::fs::write(file, pipewire.socket().to_str().unwrap()).unwrap();
+    std::io::copy(&mut std::io::stdin(), &mut std::io::sink()).unwrap();
+}

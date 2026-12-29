@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Takes the pictures of the README again, headless and from the simulated
-# device. Needs curl, ffmpeg and perl.
+# device. Needs curl, ffmpeg and perl, and what the tests with sound need
+# (CONTRIBUTING.md).
 #
 # The voice is Mark Nelson reading "The Time Machine" for LibriVox, which is in
 # the public domain. A made-up sound does not look like a voice.
@@ -34,7 +35,12 @@ app=target/agent/release/oxicaster
     --simulate "$work/streamer-x.reports" --sound "$work/voice.f32" \
     > /dev/null 2> "$work/log" &
 
-ctl() { "$app" ctl "$work/socket" "$@" > /dev/null; }
+ctl() {
+    local options=()
+    # Those of ctl itself come before the socket.
+    [[ $1 != --wait ]] || { options=("$1" "$2"); shift 2; }
+    "$app" ctl "${options[@]}" "$work/socket" "$@" > /dev/null
+}
 # Presses a key on a control: press ID KEY TIMES
 press() {
     ctl tap "#$1"
@@ -50,20 +56,24 @@ picture() {
     sleep "$2"
     ctl screenshot --no-pointer --crop "${@:3}" "docs/images/$1.png"
 }
+set_mixer() {
+    press microphone-mixLevelWithAnchor down 71
+    press usb-1-streammixmixLevel up 58
+    press usb-2-mixLevelWithAnchor down 12
+    press pads-mixLevelWithAnchor down 14
+}
+window=(12 12 1280 800)
 effects=(28 407 1248 389)
 
 ctl tap '#connect'
 ctl wait-for Connected
 ctl tap '#microphone-inputPower'
 ctl tap '#confirm'
-press microphone-mixLevelWithAnchor down 71
-press usb-1-streammixmixLevel up 58
-press usb-2-mixLevelWithAnchor down 12
-press pads-mixLevelWithAnchor down 14
+set_mixer
 press microphone-eqLowGain down 16
 press microphone-eqMidGain up 12
 press microphone-eqHighGain up 22
-picture mixer 15 12 12 1280 800
+picture mixer 15 "${window[@]}"
 
 ctl tap '#effect-noise-gate'
 picture noise-gate 12.4 "${effects[@]}"
@@ -81,3 +91,49 @@ ctl tap '#wireless-channelBypassProcessing'
 press wireless-channelDepth up 12
 picture simple 17 "${effects[@]}"
 ctl quit
+
+# The Virtual sources, with the Monitor on, in a PipeWire of their own with made-up
+# sound cards and programs. The tones of those last a minute.
+mkfifo "$work/end"
+OXICASTER_PICTURES=$work/pipewire cargo test --features remote --target-dir target/agent \
+    --test sound -- --ignored --exact a_studio_for_pictures \
+    < "$work/end" > "$work/studio.log" 2>&1 &
+exec 3> "$work/end"
+timeout 300 sh -c "until [ -s '$work/pipewire' ]; do sleep 0.1; done"
+mkdir -p "$work/oxicaster/simulated"
+cat > "$work/oxicaster/simulated/virtual-sources.json" <<'EOF'
+{
+  "is_on": true,
+  "sources": [
+    { "key": "game", "name": "Game", "icon": "Gamepad", "level": { "position": 0.7, "is_muted": false } },
+    { "key": "chat", "name": "Chat", "icon": "Speech", "level": { "position": 0.9, "is_muted": false } },
+    { "key": "music", "name": "Music", "icon": "Note", "level": { "position": 0.5, "is_muted": false } },
+    { "key": "system", "name": "System", "icon": "Computer", "level": { "position": 0.6, "is_muted": false } }
+  ],
+  "programs": {
+    "supertuxkart": { "name": "SuperTuxKart", "place": "game" },
+    "mumble": { "name": "Mumble", "place": "chat" },
+    "strawberry": { "name": "Strawberry", "place": "music" }
+  },
+  "monitor": {
+    "is_on": true,
+    "is_warned": true,
+    "card": { "key": "Headphones-playback", "name": "Headphones" },
+    "level": { "position": 0.8, "is_muted": false }
+  }
+}
+EOF
+"$app" --headless --control "$work/socket" --size 1304x824 --scale 2 \
+    --simulate "$work/streamer-x.reports" --pipewire "$(< "$work/pipewire")" \
+    > /dev/null 2>> "$work/log" &
+ctl --wait 60000 info
+ctl tap '#connect'
+ctl wait-for Connected
+ctl tap '#microphone-inputPower'
+ctl tap '#confirm'
+set_mixer
+ctl tap '#choose-usb-1'
+ctl wait-for --timeout 15000 '#program-firefox'
+picture virtual-sources 3 "${window[@]}"
+ctl quit
+exec 3>&-

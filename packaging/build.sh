@@ -72,8 +72,9 @@ Section: sound
 Priority: optional
 Homepage: https://github.com/cebor/oxicaster
 Description: Unofficial settings app for the RØDE Streamer X
- Sets gain, mix levels and effects of the RØDE Streamer X, which its maker
- supports only on Windows and macOS. Not affiliated with RØDE.
+ Sets gain, mix levels, effects and pads of the RØDE Streamer X, which its maker
+ supports only on Windows and macOS. Gives programs a level each, and plays the
+ stream mix on another sound card as well. Not affiliated with RØDE.
 EOF
 dpkg-deb --root-owner-group -Zxz --build "$deb" "$out/oxicaster_${version}_amd64.deb"
 
