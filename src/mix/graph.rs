@@ -80,7 +80,8 @@ enum Event {
     Stream(u32, Option<Properties>, bool),
     /// The volume of the pair with this number: the loudest side, and mute.
     Volume(u32, Option<f32>, Option<bool>),
-    /// What a sound card does to the sound before it cuts off what is too loud.
+    /// What a sound card does to the sound before it cuts off what is too loud. 0 when
+    /// it is muted.
     SoftVolume(u32, f32),
     /// The ids of the devices of the pair with this number, one at a time.
     Made(u32, Half, u32),
@@ -294,7 +295,10 @@ impl Graph {
     /// Lets PipeWire tell what is new, for at most this long, and wires what can
     /// be wired. An error means that the connection is gone.
     pub fn turn(&mut self, timeout: Option<Duration>) -> Result<(), String> {
-        let timeout = timeout.map_or(Timeout::Infinite, Timeout::Finite);
+        // PipeWire counts whole milliseconds: less than one would be no wait at all.
+        let whole =
+            |time: Duration| Duration::from_millis(time.as_nanos().div_ceil(1_000_000) as u64);
+        let timeout = timeout.map_or(Timeout::Infinite, |time| Timeout::Finite(whole(time)));
         self.main.loop_().iterate(timeout);
         loop {
             // Not held while an event is handled: that may tell the next one.
@@ -352,7 +356,8 @@ impl Graph {
                 .count()
                 == SIDES
         };
-        let level = |pair: &Pair| (pair.source.key.clone(), levels.now(pair.slot).round());
+        // Adding 0 leaves no -0.
+        let level = |pair: &Pair| (pair.source.key.clone(), levels.now(pair.slot).round() + 0.0);
         Sound {
             levels: self.pairs.iter().filter(is_wired).map(level).collect(),
             is_too_loud: levels.is_too_loud(),
@@ -837,7 +842,8 @@ fn make(
         .param(move |_, _, _, _, pod| {
             if let Some(properties) = pod.and_then(read) {
                 let level = loudest_side(&properties, spa::SPA_PROP_channelVolumes);
-                let event = Event::Volume(number, level, read_mute(&properties));
+                let is_muted = read_switch(&properties, spa::SPA_PROP_mute);
+                let event = Event::Volume(number, level, is_muted);
                 volume.borrow_mut().push_back(event);
             }
         })
@@ -888,7 +894,8 @@ fn send_level(node: &Node, level: Level) {
     }
 }
 
-/// Takes what matters here, and listens to it.
+/// Takes what matters here, and listens to it. The device that measures gets its
+/// ports at once.
 fn find(
     registry: &RegistryRc,
     global: &pipewire::registry::GlobalObject<&DictRef>,
@@ -973,6 +980,9 @@ fn find(
                     .add_listener_local()
                     .param(move |_, _, _, _, pod| {
                         let volume = pod.and_then(read).and_then(|properties| {
+                            if read_switch(&properties, spa::SPA_PROP_softMute) == Some(true) {
+                                return Some(0.0);
+                            }
                             loudest_side(&properties, spa::SPA_PROP_softVolumes)
                         });
                         if let Some(volume) = volume {
@@ -1058,9 +1068,9 @@ fn loudest_side(properties: &Object, key: u32) -> Option<f32> {
     }
 }
 
-fn read_mute(properties: &Object) -> Option<bool> {
-    match property(properties, spa::SPA_PROP_mute)? {
-        Value::Bool(is_muted) => Some(*is_muted),
+fn read_switch(properties: &Object, key: u32) -> Option<bool> {
+    match property(properties, key)? {
+        Value::Bool(is_on) => Some(*is_on),
         _ => None,
     }
 }

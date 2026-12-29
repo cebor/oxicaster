@@ -1232,7 +1232,7 @@ pub fn level_bar(level: Option<f32>, color: Rgba) -> impl IntoElement {
         |_, _, _| {},
         move |bounds, (), window, _| match level {
             Some(level) => cells(level, color, bounds, window),
-            None => window.paint_quad(outline(bounds, theme::edge(), BorderStyle::Solid)),
+            None => window.paint_quad(outline(bounds, theme::unlit(), BorderStyle::Solid)),
         },
     )
     .size_full()
