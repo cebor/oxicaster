@@ -30,6 +30,7 @@ use pipewire::spa::pod::deserialize::PodDeserializer;
 use pipewire::spa::pod::serialize::PodSerializer;
 use pipewire::spa::pod::{Object, Pod, Property, Value, ValueArray};
 use pipewire::spa::sys as spa;
+use pipewire::spa::utils::Id;
 use pipewire::spa::utils::dict::DictRef;
 use pipewire::spa::utils::result::AsyncSeq;
 use pipewire::types::ObjectType;
@@ -1268,10 +1269,8 @@ fn make_fader(
             *keys::FACTORY_NAME => "support.null-audio-sink",
             *keys::NODE_NAME => name,
             // PipeWire would make it a normal output. With a class that nobody
-            // knows, the session manager and the desktops leave it alone, so its
-            // ports have to be asked for here.
+            // knows, the session manager and the desktops leave it alone.
             *keys::MEDIA_CLASS => "oxicaster/Fader",
-            "adapter.auto-port-config" => "{ mode = dsp, monitor = true, position = preserve }",
             "audio.channels" => SIDES.to_string(),
             "audio.position" => "FL,FR",
             "monitor.channel-volumes" => "true",
@@ -1282,8 +1281,52 @@ fn make_fader(
         .add_listener_local()
         .info(move |info| events.borrow_mut().push_back(made(info.id())))
         .register();
+    ask_for_ports(&fader);
     send_level(&fader, level);
     Ok((fader, listener))
+}
+
+/// Gives a device a port for each side, and one to hear it again after its volume. For
+/// others the session manager does this. The property `adapter.auto-port-config` would do
+/// the same, but not in PipeWire 1.4.2.
+fn ask_for_ports(node: &Node) {
+    let id = |id| Value::Id(Id(id));
+    let sides = vec![Id(spa::SPA_AUDIO_CHANNEL_FL), Id(spa::SPA_AUDIO_CHANNEL_FR)];
+    let format = [
+        (spa::SPA_FORMAT_mediaType, id(spa::SPA_MEDIA_TYPE_audio)),
+        (spa::SPA_FORMAT_mediaSubtype, id(spa::SPA_MEDIA_SUBTYPE_raw)),
+        (spa::SPA_FORMAT_AUDIO_format, id(spa::SPA_AUDIO_FORMAT_F32P)),
+        // Any will do: it is not kept, but PipeWire 1.4 refuses a format without one.
+        (spa::SPA_FORMAT_AUDIO_rate, Value::Int(48_000)),
+        (spa::SPA_FORMAT_AUDIO_channels, Value::Int(SIDES as i32)),
+        (
+            spa::SPA_FORMAT_AUDIO_position,
+            Value::ValueArray(ValueArray::Id(sides)),
+        ),
+    ];
+    let format = Value::Object(Object {
+        type_: spa::SPA_TYPE_OBJECT_Format,
+        id: spa::SPA_PARAM_Format,
+        properties: format.map(|(key, value)| Property::new(key, value)).into(),
+    });
+    let ports = [
+        (
+            spa::SPA_PARAM_PORT_CONFIG_direction,
+            id(spa::SPA_DIRECTION_INPUT),
+        ),
+        (
+            spa::SPA_PARAM_PORT_CONFIG_mode,
+            id(spa::SPA_PARAM_PORT_CONFIG_MODE_dsp),
+        ),
+        (spa::SPA_PARAM_PORT_CONFIG_monitor, Value::Bool(true)),
+        (spa::SPA_PARAM_PORT_CONFIG_format, format),
+    ];
+    let ports = Object {
+        type_: spa::SPA_TYPE_OBJECT_ParamPortConfig,
+        id: spa::SPA_PARAM_PortConfig,
+        properties: ports.map(|(key, value)| Property::new(key, value)).into(),
+    };
+    set(node, ParamType::PortConfig, ports);
 }
 
 /// Sets the volume and mute of a device.
@@ -1297,16 +1340,21 @@ fn send_level(node: &Node, level: Level) {
         ),
         Property::new(spa::SPA_PROP_mute, Value::Bool(level.is_muted)),
     ];
-    let object = Value::Object(Object {
+    let object = Object {
         type_: spa::SPA_TYPE_OBJECT_Props,
         id: spa::SPA_PARAM_Props,
         properties,
-    });
+    };
+    set(node, ParamType::Props, object);
+}
+
+fn set(node: &Node, what: ParamType, object: Object) {
+    let object = Value::Object(object);
     let Ok((written, _)) = PodSerializer::serialize(Cursor::new(Vec::new()), &object) else {
         return;
     };
     if let Some(pod) = Pod::from_bytes(&written.into_inner()) {
-        node.set_param(ParamType::Props, 0, pod);
+        node.set_param(what, 0, pod);
     }
 }
 

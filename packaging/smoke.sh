@@ -35,8 +35,11 @@ XDG_STATE_HOME=$(mktemp -d)
 work=$(mktemp -d)
 trap 'kill $(jobs -p) 2> /dev/null || true' EXIT
 
-# procps for pkill, and a PipeWire that the deb only suggests.
-apt-get install -y ./*.deb procps pipewire
+apt-get install -y --no-install-recommends ./*.deb
+# Without this module, nothing can connect to PipeWire. The packages below bring it too.
+test -f /usr/lib/x86_64-linux-gnu/pipewire-0.3/libpipewire-module-protocol-native.so
+# procps for pkill.
+apt-get install -y procps pipewire pipewire-bin
 test -f /usr/lib/udev/rules.d/70-oxicaster.rules
 try /usr/bin/oxicaster
 

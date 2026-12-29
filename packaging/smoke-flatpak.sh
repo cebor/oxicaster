@@ -10,7 +10,7 @@ flatpak install --user -y --noninteractive target/packages/*.flatpak
 flatpak run $id --help
 flatpak run --command=sh $id -c 'command -v pw-cat pw-dump'
 
-trap 'kill $(jobs -p) 2> /dev/null || true' EXIT
+trap 'kill $(jobs -p) 2> /dev/null; pkill pw-cat; flatpak kill $id 2> /dev/null; true' EXIT
 if [[ ! -S $XDG_RUNTIME_DIR/pipewire-0 ]]; then
     pipewire 2> /dev/null &
     timeout 10 sh -c "until [ -S '$XDG_RUNTIME_DIR/pipewire-0' ]; do sleep 0.1; done"
@@ -21,15 +21,57 @@ fi
 # The settings say that the Virtual sources were on. This is what a login starts then.
 settings=$HOME/.var/app/$id/.local/state/oxicaster
 mkdir -p "$settings"
-echo '{ "is_on": true }' > "$settings/virtual-sources.json"
+cat > "$settings/virtual-sources.json" <<'EOF'
+{
+  "is_on": true,
+  "programs": { "a-game": { "name": "A game", "place": "game" } }
+}
+EOF
 flatpak run --command=oxicaster $id mix < /dev/null &
-for _ in $(seq 150); do
-    if pw-dump | jq -e 'any(.[]; .info?.props?["node.name"]? == "oxicaster.system")' > /dev/null; then
-        echo "the service has made its devices"
-        flatpak kill $id
-        exit
-    fi
-    sleep 0.1
-done
-echo "the service made no devices" >&2
-exit 1
+
+# Waits until jq finds this to be so.
+wait_for() {
+    for _ in $(seq 150); do
+        if pw-dump | jq -e "$1" > /dev/null; then
+            return
+        fi
+        sleep 0.1
+    done
+    echo "this does not become so: $1" >&2
+    pw-dump | jq -c ".[] | [.id, .type, .info?.props?[\"node.name\"]?, .info?[\"output-node-id\"]?, .info?[\"input-node-id\"]?]" | grep "Node\|Link" >&2
+    return 1
+}
+wait_for 'any(.[]; .info?.props?["node.name"]? == "oxicaster.game")'
+echo "the service has made its devices"
+
+# A made-up Streamer X, because without any sound card the service leaves the programs alone.
+work=$(mktemp -d)
+# shellcheck disable=SC2046 # These are several arguments.
+cc -o "$work/card" tests/support/card.c $(pkg-config --cflags --libs libpipewire-0.3)
+mkfifo "$work/changes"
+"$work/card" streamer 0x19f7 0x0038 < "$work/changes" &
+exec 3> "$work/changes"
+wait_for 'any(.[]; .info?.props?["device.name"]? == "streamer")'
+card=$(pw-dump | jq '.[] | select(.info?.props?["device.name"]? == "streamer") | .id')
+node() {
+    echo "{ media.class = $1, node.name = $2, device.id = $card, card.profile.device = 0 }"
+}
+pw-loopback --capture-props "$(node Audio/Sink streamer-playback)" \
+    --playback-props "$(node Audio/Source streamer-capture)" &
+
+# A program that the service has to put into its place. It ends while the session manager
+# does not know the new devices yet.
+play() {
+    PIPEWIRE_PROPS='{ application.id = a-game, application.process.binary = a-game }' \
+        pw-cat --playback --raw --format s16 --rate 48000 --channels 2 - < /dev/zero
+}
+until play 2> /dev/null; do sleep 0.2; done &
+wait_for '
+    def id(name): map(select(.info?.props?["node.name"]? == name)) | first | .id;
+    def plays(from; to): any(.[];
+        .info?["output-node-id"]? == from and .info?["input-node-id"]? == to);
+    id("pw-cat") as $program | id("oxicaster.game") as $game
+    | id("oxicaster.game.fader") as $fader | id("streamer-playback") as $streamer
+    | all($program, $game, $fader, $streamer; . != null)
+        and plays($program; $game) and plays($game; $fader) and plays($fader; $streamer)'
+echo "the program plays through its place into the Streamer X"

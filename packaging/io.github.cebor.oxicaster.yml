@@ -5,6 +5,7 @@ runtime-version: "25.08"
 sdk: org.freedesktop.Sdk
 command: oxicaster
 finish-args:
+  # The window: Wayland, or X11 and its shared memory.
   - --share=ipc
   - --socket=wayland
   - --socket=fallback-x11

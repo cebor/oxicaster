@@ -208,7 +208,7 @@ impl Oxicaster {
             }
             (None, _) => {}
         }
-        if let Some(words) = mixing.refusal(Switched::Monitor) {
+        if let Some(words) = mixing.login_trouble(Switched::Monitor) {
             return two_lines(words);
         }
         quiet("Plays the stream mix on another sound card as well.")

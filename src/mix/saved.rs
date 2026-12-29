@@ -9,7 +9,6 @@ use serde::{Deserialize, Serialize};
 
 use super::programs::Assignments;
 use super::{Monitor, Place, Switched, VirtualSource, first_sources, replace};
-use crate::backup;
 
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -45,10 +44,7 @@ impl Default for Saved {
 }
 
 fn path(place: &Place) -> io::Result<PathBuf> {
-    let is_real = matches!(place, Place::User);
-    let dir = backup::folder(is_real)
-        .ok_or_else(|| io::Error::other("neither XDG_STATE_HOME nor HOME is set"))?;
-    Ok(dir.join("virtual-sources.json"))
+    Ok(place.settings()?.join("virtual-sources.json"))
 }
 
 impl Saved {
@@ -64,11 +60,12 @@ impl Saved {
         }
     }
 
-    /// Turns something off while no service runs. A running one is told instead.
-    pub fn turn_off(place: &Place, which: Switched) -> Result<(), String> {
+    /// Turns something off while no service runs. A running one is told instead. Gives whether
+    /// anything is still on.
+    pub fn turn_off(place: &Place, which: Switched) -> Result<bool, String> {
         let lock = place.lock().map_err(|e| e.to_string())?;
         if lock.try_lock().is_err() {
-            return Ok(());
+            return Ok(true);
         }
         let mut saved = Self::read(place)?;
         let is_on = match which {
@@ -78,7 +75,7 @@ impl Saved {
         if std::mem::take(is_on) {
             saved.write(place)?;
         }
-        Ok(())
+        Ok(saved.is_on || saved.monitor.is_on)
     }
 
     pub fn write(&self, place: &Place) -> Result<(), String> {
