@@ -40,6 +40,8 @@ const VENDOR: &str = "000019F7";
 const STREAMER_X: &str = "00000038";
 /// Source: CasterManager c01b150, `device_monitor.py`; unconfirmed.
 const STREAMER_X_MULTITRACK: &str = "00000055";
+/// Its video and HDMI audio, a USB device of its own (`SPEC.md`, 3.1).
+const VIDEO: &str = "00000051";
 const CONTROL_INTERFACE: &str = "06";
 
 /// The `bcdDevice` of the release on which the positions of the mix levels were
@@ -97,6 +99,8 @@ pub enum Source {
 #[derive(Debug)]
 pub enum OpenError {
     NotConnected,
+    /// Only `VIDEO` is there.
+    Partial,
     Multitrack,
     /// The interface is not the one the protocol notes describe.
     UnknownInterface,
@@ -112,6 +116,11 @@ impl fmt::Display for OpenError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::NotConnected => f.write_str("No Streamer X found. Is it plugged in?"),
+            Self::Partial => f.write_str(
+                "The Streamer X has not started completely. If it stays like this, pull out \
+                 all of its cables, also the power supply, and plug them in again. That can \
+                 take a few tries.",
+            ),
             Self::Multitrack => f.write_str(
                 "The Streamer X is in multitrack mode, which oxicaster does not support. \
                  Switch it back to stereo mode.",
@@ -182,6 +191,9 @@ fn find_in(hidraw: &Path) -> Result<Found, OpenError> {
         else {
             continue;
         };
+        if product == VIDEO && matches!(problem, OpenError::NotConnected) {
+            problem = OpenError::Partial;
+        }
         if product == STREAMER_X_MULTITRACK {
             problem = OpenError::Multitrack;
         }
@@ -588,6 +600,17 @@ mod tests {
             Sys::new(&[multitrack]).find(),
             Err(OpenError::Multitrack)
         ));
+        let video = Hid {
+            ids: "000019F7:00000051",
+            interface: Some("07\n"),
+            ..CONTROL
+        };
+        assert!(matches!(Sys::new(&[video]).find(), Err(OpenError::Partial)));
+        // It says nothing beside something that says more.
+        for hids in [[video, multitrack], [multitrack, video]] {
+            assert!(matches!(Sys::new(&hids).find(), Err(OpenError::Multitrack)));
+        }
+        assert!(Sys::new(&[video, CONTROL]).find().is_ok());
         let changed = Hid {
             descriptor: &DESCRIPTOR[..45],
             ..CONTROL

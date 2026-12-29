@@ -434,6 +434,11 @@ reacted. After plugging in only USB again, `19f7:0051` came back but `19f7:0038`
 did not. Pulling all cables, the power supply too, for 30 seconds helped. Whether
 the sleep or the session of the day before was the cause is unknown.
 
+Felix knows the second part from his device: when it loses the power from USB and gets it
+back, it sometimes starts only in part. It happened again on 2026-12-29, after only the USB
+cable was pulled out for three minutes. Without all cables, the power supply too, it was
+back on the second try. When only `19f7:0051` is there, the app says what helps.
+
 A session that ends before its dump is read to the end leaves the rest in the
 device. The next one gets that rest first and fails, until everything was read.
 Two sessions at the same time caused it; never open two.
