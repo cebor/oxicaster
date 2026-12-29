@@ -1294,6 +1294,8 @@ fn make(
             "audio.position" => "FL,FR",
             // Recordings are before the volume and mute.
             "monitor.channel-volumes" => "false",
+            // Or the session manager sets the volume it remembers, or 100 %.
+            "state.restore-props" => "false",
         },
     )?;
     let (fader, fader_listener) = make_fader(
