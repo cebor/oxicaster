@@ -21,8 +21,8 @@ use pipewire::loop_::Timeout;
 use pipewire::main_loop::MainLoopRc;
 use pipewire::metadata::{Metadata, MetadataListener};
 use pipewire::node::{Node, NodeChangeMask, NodeListener, NodeState};
-use pipewire::properties::properties;
-use pipewire::registry::{Listener as RegistryListener, RegistryRc};
+use pipewire::properties::{PropertiesBox, properties};
+use pipewire::registry::{GlobalObject, Listener as RegistryListener, RegistryRc};
 use pipewire::spa::param::ParamType;
 use pipewire::spa::pod::deserialize::PodDeserializer;
 use pipewire::spa::pod::serialize::PodSerializer;
@@ -60,6 +60,10 @@ const OURS: &str = "oxicaster.";
 /// How long the old devices of a Virtual source stay beside the new ones, so
 /// that the sound moves over without a gap.
 const OVERLAP: Duration = Duration::from_millis(300);
+
+/// How long after a new client everything in `Defaults` is read again. By then it has
+/// read them itself. Shorter than the time a new stream belongs to the session manager.
+const READ_AGAIN: Duration = Duration::from_millis(400);
 
 /// What PipeWire tells. It is kept until the loop has turned, so that nothing
 /// changes while something is being told.
@@ -104,7 +108,27 @@ enum Found {
     Device(Device, DeviceListener),
     Node(Seen),
     Port(Port),
-    Defaults(Metadata, MetadataListener),
+    Defaults(Defaults),
+}
+
+/// Where PipeWire keeps the default output and where streams were moved to.
+///
+/// While a client begins to read it, PipeWire tells the others nothing of what
+/// changes in that moment, not even later (`impl->pending` in its
+/// `module-metadata/metadata.c`). So it is read again after each new client.
+struct Defaults {
+    // Ends before what it listens to.
+    _listener: MetadataListener,
+    metadata: Metadata,
+    global: GlobalObject<PropertiesBox>,
+}
+
+/// What `Defaults` says.
+#[derive(Default)]
+struct Known {
+    chosen: Option<String>,
+    used: Option<String>,
+    moved: HashMap<u32, String>,
 }
 
 /// The sound of a program.
@@ -177,16 +201,19 @@ pub struct Graph {
     /// Only while somebody watches.
     levels: Option<Levels>,
     links: HashMap<(u32, u32), Link>,
-    defaults: Option<(u32, MetadataListener, Metadata)>,
-    /// What says that the values of `defaults` are known. `None` once it came.
-    asked: Option<AsyncSeq>,
-    /// The same for a default output that was chosen here.
+    defaults: Option<Defaults>,
+    known: Known,
+    /// Whether `known` is whole.
+    is_known: bool,
+    /// What takes the place of `known` once all of it was told, and what says so.
+    reading: Option<(AsyncSeq, Known)>,
+    read_again: Option<Instant>,
+    /// What says that PipeWire has got the default output that was chosen here.
     choosing: Option<AsyncSeq>,
     devices: HashMap<u32, (DeviceListener, Device)>,
     /// The clients, and what is known about them.
     clients: HashMap<u32, (ClientListener, Client, Option<Properties>)>,
     streams: BTreeMap<u32, Stream>,
-    moved: HashMap<u32, String>,
     pairs: Vec<Pair>,
     retired: Vec<Retired>,
     /// How many pairs were made.
@@ -196,10 +223,8 @@ pub struct Graph {
     streamers: HashSet<u32>,
     nodes: BTreeMap<u32, Seen>,
     ports: BTreeMap<u32, Port>,
-    chosen: Option<String>,
-    used: Option<String>,
     events: Events,
-    _registry: RegistryRc,
+    registry: RegistryRc,
     core: CoreRc,
     context: ContextRc,
     place: Place,
@@ -268,12 +293,14 @@ impl Graph {
             levels: None,
             links: HashMap::new(),
             defaults: None,
-            asked: None,
+            known: Known::default(),
+            is_known: false,
+            reading: None,
+            read_again: None,
             choosing: None,
             devices: HashMap::new(),
             clients: HashMap::new(),
             streams: BTreeMap::new(),
-            moved: HashMap::new(),
             made: pairs.len() as u32,
             pairs,
             retired: Vec::new(),
@@ -281,10 +308,8 @@ impl Graph {
             streamers: HashSet::new(),
             nodes: BTreeMap::new(),
             ports: BTreeMap::new(),
-            chosen: None,
-            used: None,
             events,
-            _registry: registry,
+            registry,
             core,
             context,
             place: place.clone(),
@@ -308,6 +333,9 @@ impl Graph {
                 None => break,
             }
         }
+        if self.read_again.is_some_and(|at| at <= Instant::now()) {
+            self.read_again()?;
+        }
         self.wire();
         self.retire();
         self.recognize();
@@ -322,7 +350,45 @@ impl Graph {
     /// When `turn` has to come at the latest.
     pub fn wants_turn(&self) -> Option<Instant> {
         let retired = self.retired.iter().filter_map(|old| old.until);
-        retired.chain(self.levels.as_ref().map(Levels::next)).min()
+        retired
+            .chain(self.levels.as_ref().map(Levels::next))
+            .chain(self.read_again)
+            .min()
+    }
+
+    /// Begins to read `defaults` anew.
+    fn read_again(&mut self) -> Result<(), String> {
+        self.read_again = None;
+        let Some(old) = self.defaults.take() else {
+            return Ok(());
+        };
+        let new = read_defaults(&self.registry, old.global, &self.events);
+        self.listen_to(new.ok_or("PipeWire does not tell the default output")?)
+    }
+
+    fn listen_to(&mut self, defaults: Defaults) -> Result<(), String> {
+        self.defaults = Some(defaults);
+        let told = self.core.sync(0).map_err(|e| format!("PipeWire: {e}"))?;
+        self.reading = Some((told, Known::default()));
+        Ok(())
+    }
+
+    /// Takes something new that `defaults` says, or what is sent there from here.
+    fn learn(&mut self, change: impl Fn(&mut Known)) {
+        change(&mut self.known);
+        if let Some((_, known)) = &mut self.reading {
+            change(known);
+        }
+    }
+
+    /// Sends where a stream shall play: the serial number of a device, or no choice.
+    fn send_target(&mut self, stream: u32, serial: Option<String>) {
+        if let Some(defaults) = &self.defaults {
+            let kind = serial.as_ref().map(|_| "Spa:Id");
+            let metadata = &defaults.metadata;
+            metadata.set_property(stream, MOVED, kind, serial.as_deref());
+            self.learn(|known| known.set_target(stream, serial.clone()));
+        }
     }
 
     /// Measures from now on, or no longer.
@@ -397,27 +463,25 @@ impl Graph {
     /// Moves everything that shall play into or record from one device to another.
     fn redirect(&mut self, from: Option<u32>, to: Option<u32>) {
         let serial = |id: Option<u32>| self.nodes.get(&id?)?.serial.clone();
-        let (Some((_, _, defaults)), Some(from), Some(to)) =
-            (&self.defaults, serial(from), serial(to))
-        else {
+        let (Some(from), Some(to)) = (serial(from), serial(to)) else {
             return;
         };
         let asks = |stream: &Stream| {
             let properties = stream.properties.as_ref();
             properties.is_some_and(|own| ASKED.iter().any(|key| own.get(key) == Some(&from)))
         };
-        let moved = self.moved.iter().filter(|(_, target)| **target == from);
+        let all_moved = &self.known.moved;
+        let moved = all_moved.iter().filter(|(_, target)| **target == from);
         let asking = self
             .streams
             .iter()
-            .filter(|(id, stream)| !self.moved.contains_key(id) && asks(stream));
+            .filter(|(id, stream)| !all_moved.contains_key(id) && asks(stream));
         let ids: Vec<_> = moved
             .map(|(id, _)| *id)
             .chain(asking.map(|(id, _)| *id))
             .collect();
         for id in ids {
-            defaults.set_property(id, MOVED, Some("Spa:Id"), Some(&to));
-            self.moved.insert(id, to.clone());
+            self.send_target(id, Some(to.clone()));
         }
     }
 
@@ -448,6 +512,8 @@ impl Graph {
             }
             Event::Appeared(id, Found::Client(client, listener)) => {
                 self.clients.insert(id, (listener, client, None));
+                self.read_again
+                    .get_or_insert_with(|| Instant::now() + READ_AGAIN);
             }
             Event::Client(id, properties) => {
                 if let Some((_, _, known)) = self.clients.get_mut(&id) {
@@ -465,11 +531,8 @@ impl Graph {
                     }
                 }
             }
-            Event::Moved(id, Some(target)) => {
-                self.moved.insert(id, target);
-            }
-            Event::Moved(id, None) => {
-                self.moved.remove(&id);
+            Event::Moved(id, target) => {
+                self.learn(|known| known.set_target(id, target.clone()));
             }
             Event::Appeared(id, Found::Node(node)) => {
                 self.nodes.insert(id, node);
@@ -477,13 +540,12 @@ impl Graph {
             Event::Appeared(id, Found::Port(port)) => {
                 self.ports.insert(id, port);
             }
-            Event::Appeared(id, Found::Defaults(defaults, listener)) => {
-                self.defaults = Some((id, listener, defaults));
-                let asked = self.core.sync(0);
-                self.asked = Some(asked.map_err(|e| format!("PipeWire: {e}"))?);
-            }
+            Event::Appeared(_, Found::Defaults(defaults)) => self.listen_to(defaults)?,
             Event::Done(seq) => {
-                self.asked.take_if(|asked| *asked == seq);
+                if let Some((_, known)) = self.reading.take_if(|(told, _)| *told == seq) {
+                    self.known = known;
+                    self.is_known = true;
+                }
                 self.choosing.take_if(|choosing| *choosing == seq);
             }
             Event::StreamerX(id) => {
@@ -492,22 +554,21 @@ impl Graph {
             Event::Gone(id) => {
                 self.clients.remove(&id);
                 self.streams.remove(&id);
-                self.moved.remove(&id);
+                self.learn(|known| known.set_target(id, None));
                 self.devices.remove(&id);
                 self.streamers.remove(&id);
                 self.nodes.remove(&id);
                 self.ports.remove(&id);
-                if self
-                    .defaults
-                    .take_if(|(defaults, ..)| *defaults == id)
-                    .is_some()
-                {
-                    self.moved.clear();
+                let gone = self.defaults.take_if(|defaults| defaults.global.id == id);
+                if gone.is_some() {
+                    self.known.moved.clear();
+                    self.is_known = false;
+                    self.reading = None;
                 }
             }
             Event::Default { key, name } => match key.as_str() {
-                CHOSEN => self.chosen = name,
-                USED => self.used = name,
+                CHOSEN => self.learn(|known| known.chosen = name.clone()),
+                USED => self.learn(|known| known.used = name.clone()),
                 _ => {}
             },
             Event::Made(number, half, id) => {
@@ -633,7 +694,7 @@ impl Graph {
 
     /// Whether something else than the program itself chose its target.
     pub fn is_moved(&self, stream: u32) -> bool {
-        self.moved.contains_key(&stream)
+        self.known.moved.contains_key(&stream)
     }
 
     /// Where a stream shall play. A device that is gone counts as no choice.
@@ -642,7 +703,7 @@ impl Graph {
             let properties = self.streams.get(&stream)?.properties.as_ref()?;
             ASKED.iter().find_map(|key| properties.get(key))
         };
-        let Some(target) = self.moved.get(&stream).or_else(asked) else {
+        let Some(target) = self.known.moved.get(&stream).or_else(asked) else {
             return Target::Default;
         };
         let found = self.nodes.values().find(|node| {
@@ -664,15 +725,8 @@ impl Graph {
 
     /// Moves a stream.
     pub fn aim(&mut self, stream: u32, to: &Target) {
-        let Some((_, _, defaults)) = &self.defaults else {
-            return;
-        };
         let device = match to {
-            Target::Default => {
-                defaults.set_property(stream, MOVED, None, None);
-                self.moved.remove(&stream);
-                return;
-            }
+            Target::Default => return self.send_target(stream, None),
             Target::Source(key) => {
                 // The old device until the new one is there.
                 let retired = self.retired.iter().map(|old| &old.pair);
@@ -688,8 +742,7 @@ impl Graph {
                 .find(|node| node.is_output && node.name == *name),
         };
         if let Some(serial) = device.and_then(|node| node.serial.clone()) {
-            defaults.set_property(stream, MOVED, Some("Spa:Id"), Some(&serial));
-            self.moved.insert(stream, serial);
+            self.send_target(stream, Some(serial));
         }
     }
 
@@ -750,22 +803,22 @@ impl Graph {
 
     /// Whether the default output can be read and set.
     pub fn knows_default(&self) -> bool {
-        self.defaults.is_some() && self.asked.is_none()
+        self.is_known
     }
 
     /// The default output the user chose. `None` without a choice.
     pub fn chosen(&self) -> Option<&str> {
-        self.chosen.as_deref()
+        self.known.chosen.as_deref()
     }
 
     /// Whether System is the chosen default output.
     pub fn is_chosen(&self) -> bool {
-        self.chosen.as_ref() == Some(&device_name(SYSTEM))
+        self.known.chosen.as_ref() == Some(&device_name(SYSTEM))
     }
 
     /// Whether System is the default output in use.
     pub fn is_used(&self) -> bool {
-        self.used.as_ref() == Some(&device_name(SYSTEM))
+        self.known.used.as_ref() == Some(&device_name(SYSTEM))
     }
 
     /// Makes System the default output.
@@ -775,13 +828,14 @@ impl Graph {
 
     /// Chooses a default output by name, or none.
     pub fn choose(&mut self, name: Option<String>) {
-        if let Some((_, _, defaults)) = &self.defaults {
+        if let Some(defaults) = &self.defaults {
             let value = name
                 .as_ref()
                 .map(|name| serde_json::json!({ "name": name }).to_string());
             let kind = value.as_ref().map(|_| "Spa:String:JSON");
-            defaults.set_property(CORE, CHOSEN, kind, value.as_deref());
-            self.chosen = name;
+            let metadata = &defaults.metadata;
+            metadata.set_property(CORE, CHOSEN, kind, value.as_deref());
+            self.learn(|known| known.chosen = name.clone());
             // Fails only when the connection is gone.
             self.choosing = self.core.sync(0).ok();
         }
@@ -790,6 +844,15 @@ impl Graph {
     /// Whether PipeWire has not got the last choice yet.
     pub fn is_choosing(&self) -> bool {
         self.choosing.is_some()
+    }
+}
+
+impl Known {
+    fn set_target(&mut self, stream: u32, target: Option<String>) {
+        match target {
+            Some(target) => self.moved.insert(stream, target),
+            None => self.moved.remove(&stream),
+        };
     }
 }
 
@@ -1009,33 +1072,47 @@ fn find(
             place: number(*keys::PORT_ID)?,
         })),
         ObjectType::Metadata if get("metadata.name") == Some("default") => {
-            let defaults: Metadata = registry.bind(global).ok()?;
-            let listener = defaults
-                .add_listener_local()
-                .property(move |subject, key, _, value| {
-                    if subject != CORE {
-                        // Without a key, all of them are taken back.
-                        if key.is_none_or(|key| key == MOVED) {
-                            // "-1" stands for no choice.
-                            let target = value.filter(|value| *value != "-1").map(str::to_owned);
-                            events.borrow_mut().push_back(Event::Moved(subject, target));
-                        }
-                    } else if let Some(key) = key {
-                        let name = value
-                            .and_then(|value| serde_json::from_str(value).ok())
-                            .and_then(|value: serde_json::Value| {
-                                Some(value.get("name")?.as_str()?.to_owned())
-                            });
-                        let key = key.to_owned();
-                        events.borrow_mut().push_back(Event::Default { key, name });
-                    }
-                    0
-                })
-                .register();
-            Some(Found::Defaults(defaults, listener))
+            read_defaults(registry, global.to_owned(), &events).map(Found::Defaults)
         }
         _ => None,
     }
+}
+
+/// Listens to all that is there now, and to what changes.
+fn read_defaults(
+    registry: &RegistryRc,
+    global: GlobalObject<PropertiesBox>,
+    events: &Events,
+) -> Option<Defaults> {
+    let metadata: Metadata = registry.bind(&global).ok()?;
+    let events = events.clone();
+    let listener = metadata
+        .add_listener_local()
+        .property(move |subject, key, _, value| {
+            if subject != CORE {
+                // Without a key, all of them are taken back.
+                if key.is_none_or(|key| key == MOVED) {
+                    // "-1" stands for no choice.
+                    let target = value.filter(|value| *value != "-1").map(str::to_owned);
+                    events.borrow_mut().push_back(Event::Moved(subject, target));
+                }
+            } else if let Some(key) = key {
+                let name = value
+                    .and_then(|value| serde_json::from_str(value).ok())
+                    .and_then(|value: serde_json::Value| {
+                        Some(value.get("name")?.as_str()?.to_owned())
+                    });
+                let key = key.to_owned();
+                events.borrow_mut().push_back(Event::Default { key, name });
+            }
+            0
+        })
+        .register();
+    Some(Defaults {
+        _listener: listener,
+        metadata,
+        global,
+    })
 }
 
 /// Keeps what tells which program it is and where it wants to play.

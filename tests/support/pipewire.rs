@@ -269,6 +269,14 @@ impl PipeWire {
         }
     }
 
+    /// Lets programs come and go all the time that read where the others play, until
+    /// the values are dropped. While one begins to read, PipeWire tells the others
+    /// nothing new.
+    pub fn disturb(&self) -> [Process; 4] {
+        let forever = "while :; do pw-metadata 0; done";
+        [(); 4].map(|()| spawn(command(&self.dir, "sh").args(["-c", forever])))
+    }
+
     /// The output the user chose, by name.
     pub fn chosen_output(&self) -> Option<String> {
         self.output("default.configured.audio.sink")
@@ -283,8 +291,18 @@ impl PipeWire {
             .and_then(|entry| Some(entry["value"]["name"].as_str()?.to_owned()))
     }
 
-    /// Chooses the default output, as the settings of a desktop do.
+    /// Chooses the default output, as the settings of a desktop do, and waits until
+    /// it is used.
     pub fn choose_output(&self, name: &str) {
+        self.send_output(name);
+        until("the output is not used", || {
+            (self.output("default.audio.sink")? == name).then_some(())
+        });
+    }
+
+    /// The same without waiting. Beside `disturb`, an old `pw-dump` never prints
+    /// anything valid.
+    pub fn send_output(&self, name: &str) {
         let value = format!("{{\"name\":\"{name}\"}}");
         let key = "default.configured.audio.sink";
         let done = command(&self.dir, "pw-metadata")
@@ -293,9 +311,6 @@ impl PipeWire {
             .status()
             .unwrap();
         assert!(done.success());
-        until("the output is not used", || {
-            (self.output("default.audio.sink")? == name).then_some(())
-        });
     }
 
     /// Sets the volume of a device, as volume keys do.
@@ -385,9 +400,11 @@ impl PipeWire {
     }
 
     fn objects(&self) -> Vec<Value> {
-        let output = command(&self.dir, "pw-dump").output().unwrap();
         // It prints nothing valid while something changes.
-        serde_json::from_slice(&output.stdout).unwrap_or_default()
+        until("pw-dump prints nothing valid", || {
+            let output = command(&self.dir, "pw-dump").output().unwrap();
+            serde_json::from_slice(&output.stdout).ok()
+        })
     }
 }
 

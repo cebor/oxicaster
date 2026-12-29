@@ -551,6 +551,33 @@ fn a_program_without_a_place_goes_to_system() {
 }
 
 #[test]
+fn programs_reach_system_while_others_connect() {
+    let studio = Studio::new();
+    let (app, pipewire) = (&studio.app, &studio.pipewire);
+    studio.turn_on();
+    let first = pipewire.play_tone_as("slack", "Chromium", &[]);
+    wait_until(|| is_in(app, "slack", "system"));
+    drag_program(app, "slack", "chat");
+    wait_until(|| is_in(app, "slack", "chat"));
+    app.tap("#chat-mute");
+    a_moment();
+    drop(first);
+    let _others = pipewire.disturb();
+    for _ in 0..6 {
+        app.shows("slack, silent");
+        // The session manager takes it for the other one, and moves it to Chat.
+        let second = pipewire.play_tone_as("chromium", "Chromium", &[]);
+        app.shows("-6 dB");
+        assert!(is_in(app, "chromium", "system"));
+        drop(second);
+        app.loses("-6 dB");
+        let _first = pipewire.play_tone_as("slack", "Chromium", &[]);
+        app.shows("slack, plays");
+        a_moment();
+    }
+}
+
+#[test]
 fn a_program_on_another_sound_card_is_left_there() {
     let studio = Studio::new();
     let (app, pipewire) = (&studio.app, &studio.pipewire);
@@ -876,6 +903,20 @@ fn turning_it_off_brings_everything_back() {
     a_moment();
     let peaks = recording.peaks();
     assert!(peaks[2..].iter().all(|peak| *peak > 0.4), "{peaks:?}");
+}
+
+#[test]
+fn another_output_is_noticed_while_others_connect() {
+    let studio = Studio::new();
+    studio.turn_on();
+    let _others = studio.pipewire.disturb();
+    let words = "System does not get the other programs: another default output is chosen.";
+    for _ in 0..20 {
+        studio.pipewire.send_output("streamer-playback");
+        studio.app.shows(words);
+        studio.pipewire.send_output(SYSTEM);
+        studio.app.loses(words);
+    }
 }
 
 #[test]
