@@ -55,6 +55,12 @@
     <display_length compare="ge">960</display_length>
   </requires>
   <releases>
+    <release version="0.3.0" date="2026-12-29">
+      <url>https://github.com/cebor/oxicaster/releases/tag/v0.3.0</url>
+      <description>
+        <p>Games, chat and music get a fader each, programs are dragged to them, and the stream mix can be heard on another sound card as well.</p>
+      </description>
+    </release>
     <release version="0.2.2" date="2026-12-28">
       <url>https://github.com/cebor/oxicaster/releases/tag/v0.2.2</url>
       <description>
