@@ -10,17 +10,49 @@ try() {
     echo "== $*"
     "$@" dump --simulate "$fixture" | jq -e '.. | objects | select(.name? == "INPUTSOURCE")' > /dev/null
 }
+
+# Starts the service of the Virtual sources as a login does, and looks for its devices.
+try_service() {
+    echo "== $* mix"
+    "$@" mix "$socket" < /dev/null &
+    local devices
+    for _ in $(seq 100); do
+        devices=$(pw-dump --remote "$socket" |
+            jq '[.[].info?.props?["node.name"]? | select(. == "oxicaster.game" or . == "oxicaster.system")] | unique | length')
+        if [[ $devices == 2 ]]; then
+            pkill -f "mix(-work)? $socket"
+            wait $! || true
+            return
+        fi
+        sleep 0.1
+    done
+    echo "the service made no devices" >&2
+    return 1
+}
+
 export XDG_STATE_HOME
 XDG_STATE_HOME=$(mktemp -d)
 work=$(mktemp -d)
+trap 'kill $(jobs -p) 2> /dev/null || true' EXIT
 
-apt-get install -y ./*.deb
+# procps for pkill, and a PipeWire that the deb only suggests.
+apt-get install -y ./*.deb procps pipewire
 test -f /usr/lib/udev/rules.d/70-oxicaster.rules
 try /usr/bin/oxicaster
+
+# A PipeWire of its own. The settings say that the Virtual sources were on.
+socket=$work/pipewire-0
+XDG_RUNTIME_DIR=$work pipewire 2> /dev/null &
+timeout 10 sh -c "until [ -S '$socket' ]; do sleep 0.1; done"
+mkdir -p "$XDG_STATE_HOME/oxicaster/simulated"
+echo '{ "is_on": true }' > "$XDG_STATE_HOME/oxicaster/simulated/virtual-sources.json"
+try_service /usr/bin/oxicaster
 
 # These two take the libraries of the system that the deb has pulled in.
 tar -xzf ./*.tar.gz -C "$work"
 try "$work"/oxicaster-*/bin/oxicaster
+try_service "$work"/oxicaster-*/bin/oxicaster
 
 chmod +x ./*.AppImage
 try ./*.AppImage --appimage-extract-and-run
+try_service ./*.AppImage --appimage-extract-and-run

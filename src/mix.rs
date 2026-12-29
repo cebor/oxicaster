@@ -5,6 +5,7 @@
 mod graph;
 pub mod guard;
 mod levels;
+pub mod login;
 mod programs;
 mod saved;
 pub mod service;

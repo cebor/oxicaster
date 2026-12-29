@@ -11,6 +11,7 @@ use std::io::{self, ErrorKind};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
+use async_channel::Sender;
 use gpui::{
     AnyElement, App, Context, Div, FocusHandle, FontWeight, KeyDownEvent, MouseButton,
     MouseDownEvent, Pixels, Rgba, Role, SharedString, Stateful, Task, Window, accesskit, div,
@@ -25,7 +26,7 @@ use super::parts::{
 use super::{Oxicaster, Page, graph, theme};
 use crate::mix::{
     self, Card, Icon, Level, MONITOR, Monitor, News, Next, Order, Outlet, Place, Saved, Sound,
-    State, Switched, VirtualSource,
+    State, Switched, VirtualSource, login,
 };
 use crate::settings::Source;
 use crate::sound::SILENCE;
@@ -96,6 +97,10 @@ pub struct Mixing {
     unsent: Vec<Order>,
     /// Why the last changes are not saved.
     unsaved: Option<String>,
+    /// Has the service start at each login or not, and tells why it does not.
+    login: Option<(Sender<bool>, Task<()>)>,
+    /// Why it does not start at each login although it should.
+    refusal: login::Refusal,
     /// Whether the settings could not be read when the app was opened.
     is_unreadable: bool,
     sources_switch: Switch,
@@ -137,6 +142,8 @@ impl Mixing {
             is_new: false,
             unsent: Vec::new(),
             unsaved: None,
+            login: None,
+            refusal: None,
             is_unreadable: false,
             sources_switch: Switch::default(),
             monitor_switch: Switch::default(),
@@ -195,6 +202,13 @@ impl Mixing {
             None if is_on => Phase::On,
             None => Phase::Off,
         }
+    }
+
+    /// Why the service does not start at login, or still does, if it matters here.
+    fn refusal(&self, which: Switched) -> Option<String> {
+        let is_off = |which| self.phase(which) == Phase::Off;
+        let matters = !is_off(which) || is_off(which.other());
+        self.refusal.clone().filter(|_| matters)
     }
 
     /// What the service said, while the Virtual sources are on.
@@ -400,6 +414,10 @@ impl Oxicaster {
         mixing.sources_switch.wants = saved.is_on.then_some(true);
         mixing.monitor_switch.wants = saved.monitor.is_on.then_some(true);
         mixing.monitor = saved.monitor;
+        if trouble.is_none() {
+            self.keep_login(was_on, cx);
+        }
+        let mixing = &mut self.mixing;
         match next {
             Ok(Some(next)) => {
                 mixing.is_resuming = true;
@@ -408,6 +426,36 @@ impl Oxicaster {
             Ok(None) => {}
             Err(e) => mixing.fail(&e.to_string(), cx),
         }
+    }
+
+    /// Has the service start at each login, or no longer.
+    fn keep_login(&mut self, starts: bool, cx: &mut Context<Self>) {
+        let mixing = &mut self.mixing;
+        let Some(place) = &mixing.place else { return };
+        let (wants, _) = mixing.login.get_or_insert_with(|| {
+            let (wants, refusals) = login::keep(place);
+            let taking = cx.spawn(async move |this, cx| {
+                while let Ok(refusal) = refusals.recv().await {
+                    let known = this.update(cx, |this, cx| {
+                        this.mixing.refusal = refusal;
+                        cx.notify();
+                    });
+                    if known.is_err() {
+                        return;
+                    }
+                }
+            });
+            (wants, taking)
+        });
+        // It listens as long as there is a way to it.
+        let _ = wants.try_send(starts);
+    }
+
+    /// The same, for what is on now.
+    fn settle_login(&mut self, cx: &mut Context<Self>) {
+        let is_on = |which| matches!(self.mixing.phase(which), Phase::Starting | Phase::On);
+        let starts = Switched::ALL.into_iter().any(is_on);
+        self.keep_login(starts, cx);
     }
 
     fn follow_mixing(
@@ -475,6 +523,7 @@ impl Oxicaster {
             Some(News::Refused(why)) => {
                 mixing.sources_switch.wants = None;
                 mixing.sources_switch.trouble = Some(why);
+                self.settle_login(cx);
             }
             // Only a window that was just opened is surely the newest one.
             Some(News::Foreign) if mixing.is_resuming => {
@@ -662,6 +711,7 @@ impl Oxicaster {
         let switch = self.mixing.switch_mut(which);
         switch.wants = Some(on);
         switch.trouble = None;
+        self.settle_login(cx);
         self.need_service(cx);
         self.order(
             match which {
@@ -920,6 +970,11 @@ impl Oxicaster {
                         .filter(|source| source.level.is_muted)
                         .map(|source| source.name.as_str())
                         .collect();
+                    if muted.is_empty()
+                        && let Some(words) = self.mixing.refusal(Switched::VirtualSources)
+                    {
+                        return two_lines(words);
+                    }
                     return match muted[..] {
                         [] if state.programs.is_empty() => {
                             quiet("Programs appear here when they play sound.")
@@ -934,7 +989,10 @@ impl Oxicaster {
                         )),
                     };
                 }
-                None => return any(div()),
+                None => {
+                    let refusal = self.mixing.refusal(Switched::VirtualSources);
+                    return refusal.map_or_else(|| any(div()), two_lines);
+                }
             }
         })
     }
@@ -1223,7 +1281,11 @@ fn warning(words: impl Into<SharedString>) -> AnyElement {
 
 /// Why something is off. It may name a file, which needs a second line.
 fn trouble(why: &str) -> AnyElement {
-    any(said("hint", format!("Off: {why}."))
+    two_lines(format!("Off: {why}."))
+}
+
+fn two_lines(words: impl Into<SharedString>) -> AnyElement {
+    any(said("hint", words)
         .text_color(theme::warning())
         .text_size(px(13.0))
         .line_height(px(16.0))

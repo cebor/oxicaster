@@ -8,7 +8,9 @@ use gpui::{
 use super::super::mixer::Sizes;
 use super::super::parts::{SMALL, icon, lit, panel, pressable, said, tab, toggled};
 use super::super::{Oxicaster, theme};
-use super::{Lower, Mixing, Phase, RESTARTING, Strip, UNAVAILABLE, mute, quiet, trouble, warning};
+use super::{
+    Lower, Mixing, Phase, RESTARTING, Strip, UNAVAILABLE, mute, quiet, trouble, two_lines, warning,
+};
 use crate::mix::{self, Card, MONITOR, Missing, Order, Switched};
 use crate::settings::Question;
 use crate::sound::SILENCE;
@@ -205,6 +207,9 @@ impl Oxicaster {
                 return warning("Silent until the Streamer X is back.");
             }
             (None, _) => {}
+        }
+        if let Some(words) = mixing.refusal(Switched::Monitor) {
+            return two_lines(words);
         }
         quiet("Plays the stream mix on another sound card as well.")
     }

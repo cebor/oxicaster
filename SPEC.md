@@ -183,7 +183,7 @@ and labeled as an estimate. No sound is saved or sent anywhere.
 Built so far: the switch, Game, Chat, Music and System with their faders and mute, the
 recording of each one, the programs in them, their names and icons, adding and removing
 them, their levels and the warning, the monitor, and the service with its restart after a
-crash. The rest, such as the start at login, is planned.
+crash and its start at login. Felix has not tried it on his own computer yet.
 Everything here happens on the computer, in PipeWire: nothing new is written to the device.
 
 **Virtual sources**
@@ -268,8 +268,21 @@ Everything here happens on the computer, in PipeWire: nothing new is written to 
   file. When they cannot be written, the virtual sources do not turn on, because the
   default output from before could be lost; the monitor goes on. The app says on every page
   that changes may be lost, and the service tries again every 5 s.
-- All packages can do the same. Where the system refuses the start at login, the app
-  says so and starts the service when it is opened.
+- While one of the switches is on, the service starts at each login. deb, AppImage and
+  tar.gz have an entry in `~/.config/autostart` for it, the Flatpak asks the Background
+  portal of the desktop, which keeps an entry of its own. When both switches are off, there
+  is none. The app looks after it: each time it is opened, the entry gets the path of that
+  oxicaster or AppImage, so one that was moved or updated under another name has to be
+  opened once.
+- Where the system refuses the start at login, or the user turned it off in the settings of
+  the desktop, the app says so in the panels of what is on, and starts the service when it
+  is opened. What was turned off there is not turned on again.
+- In a Flatpak, PipeWire lets the service make devices and move programs because it
+  registers as a manager (`media.category`). That needs no permission beyond the socket of
+  PipeWire, which the live displays use too. Tried with PipeWire 1.4 and 1.6, WirePlumber
+  0.5 and the portal 1.22, without a sound card.
+- The Background portal needs the part of a desktop that belongs to it. GNOME and KDE have
+  one; with only that of GTK there is none, and the service does not start at login.
 - With `--simulate`, the PipeWire of the user is never touched.
 
 ## 3. Device and protocol

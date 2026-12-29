@@ -11,7 +11,8 @@ finish-args:
   # The GPU, and /dev/hidraw* of the Streamer X: Flatpak has no narrower
   # permission for hidraw.
   - --device=all
-  # pw-dump and pw-cat for the live displays.
+  # pw-dump and pw-cat for the live displays, and the service of the Virtual sources
+  # and the Monitor. The start at login needs nothing: every Flatpak may ask the portals.
   - --filesystem=xdg-run/pipewire-0
   # The sounds of the pads are on a drive that the Streamer X shows while one is
   # loaded. UDisks2 mounts it, below one of these two.
