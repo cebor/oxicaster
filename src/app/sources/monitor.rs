@@ -28,8 +28,9 @@ impl Mixing {
 
     fn monitor_words(&self) -> (&'static str, Rgba) {
         match self.phase(Switched::Monitor) {
-            Phase::Off | Phase::Stopping => ("Monitor off", theme::text_muted()),
+            Phase::Off => ("Monitor off", theme::text_muted()),
             Phase::Starting => ("Monitor starts", theme::text_muted()),
+            Phase::Stopping => ("Monitor stops", theme::text_muted()),
             Phase::On if self.missing().is_some() => ("Monitor waits", theme::warning()),
             Phase::On if self.monitor.level.is_muted => ("Monitor muted", theme::alarm()),
             Phase::On => ("Monitor on", theme::text()),
@@ -108,16 +109,26 @@ impl Oxicaster {
     }
 
     fn choose_card(&mut self, card: Card, cx: &mut Context<Self>) {
-        // Without a service, it hears of it when it starts.
         self.mixing.monitor.card = Some(card.clone());
-        self.order(Order::Choose(card), cx);
+        self.mixing.wants_card = Some(card);
+        self.send_card(cx);
         cx.notify();
+    }
+
+    /// Has the service save the chosen sound card. It starts for that if need be, and
+    /// ends again when nothing is on.
+    pub(super) fn send_card(&mut self, cx: &mut Context<Self>) {
+        if self.mixing.joined.is_none() {
+            // It hears of the card first.
+            self.need_service(cx);
+        } else if let Some(card) = self.mixing.wants_card.clone() {
+            self.order(Order::Choose(card), cx);
+        }
     }
 
     pub(in super::super) fn monitor(&self, window: &Window, cx: &mut Context<Self>) -> Div {
         let sizes = Sizes::new(window);
-        // As high as the effects.
-        let height = sizes.tiles + sizes.effects + px(58.0);
+        let height = sizes.lower();
         panel()
             .flex_none()
             .gap(sizes.gap)
@@ -158,8 +169,8 @@ impl Oxicaster {
                             ))
                             .child(said(
                                 "monitor-late",
-                                "Your voice comes late here. The headphones at the Streamer X \
-                                 have no delay.",
+                                "Your voice comes late here, later than in the headphones at the \
+                                 Streamer X.",
                             )),
                     ),
             )
@@ -196,19 +207,22 @@ impl Oxicaster {
 
     fn monitor_level(&self, height: Pixels, window: &Window, cx: &mut Context<Self>) -> Div {
         let mixing = &self.mixing;
-        let is_on = mixing.phase(Switched::Monitor) == Phase::On;
+        let phase = mixing.phase(Switched::Monitor);
         let strip = Strip {
             key: MONITOR,
             name: "Monitor",
             level: mixing.monitor.level,
             color: theme::text(),
-            is_usable: is_on,
+            is_usable: phase == Phase::On,
         };
-        let sound = if is_on && mixing.missing().is_none() {
-            let sound = mixing.sound.as_ref();
-            sound.and_then(|sound| sound.levels.get(MONITOR).copied())
-        } else {
-            Some(SILENCE)
+        let sound = match phase {
+            Phase::Off => Some(SILENCE),
+            Phase::On if mixing.missing().is_some() => Some(SILENCE),
+            Phase::On => {
+                let sound = mixing.sound.as_ref();
+                sound.and_then(|sound| sound.levels.get(MONITOR).copied())
+            }
+            Phase::Starting | Phase::Stopping => None,
         };
         let height = height - px(48.0);
         div()
@@ -327,7 +341,11 @@ fn card_row(
         } else {
             gpui::transparent_black()
         })
-        .when(is_chosen, |s| s.bg(theme::raised_pressed()))
+        .when(is_chosen, |s| {
+            s.bg(theme::raised_pressed())
+                // It has the edge already that shows the keyboard elsewhere.
+                .focus_visible(|s| s.border_2().border_color(theme::text()))
+        })
         .when(!is_chosen, |s| s.hover(|s| s.bg(theme::raised_hover())))
         .on_click(cx.listener(move |this, _, _, cx| this.choose_card(pressed.clone(), cx)))
         .child(icon(

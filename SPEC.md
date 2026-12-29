@@ -226,6 +226,9 @@ Everything here happens on the computer, in PipeWire: nothing new is written to 
   be a loop. Outputs that are no sound card, such as those of an equalizer, are not
   offered either, because they could play on into the Streamer X. When the chosen sound
   card is missing, the monitor waits; it never takes another one.
+- A sound card is known by its name in PipeWire. Two of the same model without serial
+  numbers may get each other's name after they were unplugged (assumed, not tested).
+- It begins at 50 %, because loud speakers could feed back at once.
 - A screen or sound card whose sound reaches an input of the Streamer X makes a loop too.
   oxicaster cannot see that.
 - When it is turned on for the first time, the app warns of feedback through speakers.

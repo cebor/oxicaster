@@ -22,7 +22,8 @@ use super::parts::{
 };
 use super::{Oxicaster, Page, graph, theme};
 use crate::mix::{
-    self, Icon, Level, MONITOR, Monitor, News, Order, Place, Saved, Sound, State, VirtualSource,
+    self, Card, Icon, Level, MONITOR, Monitor, News, Order, Place, Saved, Sound, State,
+    VirtualSource,
 };
 use crate::settings::Source;
 use crate::sound::SILENCE;
@@ -40,6 +41,10 @@ pub enum Lower {
 enum Switched {
     VirtualSources,
     Monitor,
+}
+
+impl Switched {
+    const ALL: [Self; 2] = [Self::VirtualSources, Self::Monitor];
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -80,11 +85,13 @@ pub struct Mixing {
     told: Option<State>,
     /// Whether it has not said yet what was on before the app was opened.
     is_resuming: bool,
-    sources: Switch,
+    sources_switch: Switch,
     monitor_switch: Switch,
     /// The settings of the Monitor, also while there is no service. Whether it is on
     /// is said by `phase`.
     monitor: Monitor,
+    /// The sound card that was chosen, until the service says that it knows it.
+    wants_card: Option<Card>,
     cards: Option<monitor::Cards>,
     /// How loud everything is now. `None` while that is not shown.
     sound: Option<Sound>,
@@ -112,9 +119,10 @@ impl Mixing {
             joined: None,
             told: None,
             is_resuming: false,
-            sources: Switch::default(),
+            sources_switch: Switch::default(),
             monitor_switch: Switch::default(),
             monitor: Monitor::default(),
+            wants_card: None,
             cards: None,
             sound: None,
             pull: None,
@@ -145,14 +153,14 @@ impl Mixing {
 
     fn switch(&self, which: Switched) -> &Switch {
         match which {
-            Switched::VirtualSources => &self.sources,
+            Switched::VirtualSources => &self.sources_switch,
             Switched::Monitor => &self.monitor_switch,
         }
     }
 
     fn switch_mut(&mut self, which: Switched) -> &mut Switch {
         match which {
-            Switched::VirtualSources => &mut self.sources,
+            Switched::VirtualSources => &mut self.sources_switch,
             Switched::Monitor => &mut self.monitor_switch,
         }
     }
@@ -211,13 +219,21 @@ impl Mixing {
     fn take(&mut self, state: State, cx: &mut App) {
         let is_first = std::mem::take(&mut self.is_resuming);
         for (switch, is_on) in [
-            (&mut self.sources, state.is_on),
+            (&mut self.sources_switch, state.is_on),
             (&mut self.monitor_switch, state.monitor.is_on),
         ] {
             // Another answer is of before it heard what is wanted.
             switch.wants.take_if(|wants| is_first || *wants == is_on);
+            if is_on {
+                switch.trouble = None;
+            }
         }
         self.monitor = state.monitor.clone();
+        self.wants_card
+            .take_if(|card| self.monitor.card.as_ref() == Some(card));
+        if self.wants_card.is_some() {
+            self.monitor.card.clone_from(&self.wants_card);
+        }
         self.told = Some(state);
         self.tidy(cx);
     }
@@ -269,7 +285,7 @@ impl Mixing {
         self.joined = None;
         self.told = None;
         self.is_resuming = false;
-        self.sources.wants = None;
+        self.sources_switch.wants = None;
         self.monitor_switch.wants = None;
         self.sound = None;
         self.tidy(cx);
@@ -277,7 +293,7 @@ impl Mixing {
 
     /// The same, and what was on says why it no longer is.
     fn fail(&mut self, why: &str, cx: &mut App) {
-        for which in [Switched::VirtualSources, Switched::Monitor] {
+        for which in Switched::ALL {
             if self.phase(which) != Phase::Off {
                 self.switch_mut(which).trouble = Some(why.to_owned());
             }
@@ -336,7 +352,7 @@ impl Oxicaster {
             joined => joined,
         };
         let mixing = &mut self.mixing;
-        mixing.sources.wants = saved.is_on.then_some(true);
+        mixing.sources_switch.wants = saved.is_on.then_some(true);
         mixing.monitor_switch.wants = saved.monitor.is_on.then_some(true);
         mixing.monitor = saved.monitor;
         match joined {
@@ -386,11 +402,13 @@ impl Oxicaster {
             }
             Some(News::Hello { .. }) => {}
             Some(News::Stopped) => {
-                let both = [Switched::VirtualSources, Switched::Monitor];
-                let wanted = both.map(|which| (which, mixing.switch(which).wants));
+                let wanted = Switched::ALL.map(|which| (which, mixing.switch(which).wants));
                 mixing.leave(cx);
+                // What it had not heard of before it ended.
+                if self.mixing.wants_card.is_some() {
+                    self.send_card(cx);
+                }
                 for (which, wants) in wanted {
-                    // It had ended before it could hear of it.
                     if wants == Some(true) {
                         self.turn(which, true, cx);
                     }
@@ -410,8 +428,7 @@ impl Oxicaster {
     pub(super) fn watch_mixing(&mut self, cx: &mut Context<Self>) {
         let is_mixer = self.page == Page::Mixer && self.mirror.tree().is_some();
         self.watch_cards(is_mixer && self.lower == Lower::Monitor, cx);
-        let both = [Switched::VirtualSources, Switched::Monitor];
-        let is_on = both.map(|which| self.mixing.phase(which) == Phase::On);
+        let is_on = Switched::ALL.map(|which| self.mixing.phase(which) == Phase::On);
         let is_shown = is_mixer && is_on.contains(&true);
         if self.mixing.sound.is_some() != is_shown {
             self.mixing.sound = is_shown.then(Sound::default);
@@ -439,34 +456,36 @@ impl Oxicaster {
 
     /// Turns something on or off, with the service that it needs.
     fn turn(&mut self, which: Switched, on: bool, cx: &mut Context<Self>) {
-        let Some(place) = &self.mixing.place else {
-            return;
-        };
-        let service = if self.mixing.joined.is_none() {
-            Some(mix::start(place))
-        } else {
-            None
-        };
         let switch = self.mixing.switch_mut(which);
         switch.wants = Some(on);
         switch.trouble = None;
-        match service {
-            Some(Ok(joined)) => self.follow_mixing(joined, cx),
-            Some(Err(e)) => self.mixing.fail(&e.to_string(), cx),
-            None => {}
-        }
-        match which {
-            Switched::VirtualSources => self.order(Order::Turn(on), cx),
-            Switched::Monitor => {
-                // It may have been chosen while there was no service.
-                if let Some(card) = self.mixing.monitor.card.clone().filter(|_| on) {
-                    self.order(Order::Choose(card), cx);
-                }
-                self.order(Order::TurnMonitor(on), cx);
-            }
-        }
+        self.need_service(cx);
+        self.order(
+            match which {
+                Switched::VirtualSources => Order::Turn(on),
+                Switched::Monitor => Order::TurnMonitor(on),
+            },
+            cx,
+        );
         self.mixing.tidy(cx);
         cx.notify();
+    }
+
+    /// Starts the service if there is none.
+    fn need_service(&mut self, cx: &mut Context<Self>) {
+        let (None, Some(place)) = (&self.mixing.joined, &self.mixing.place) else {
+            return;
+        };
+        match mix::start(place) {
+            Ok(joined) => {
+                self.follow_mixing(joined, cx);
+                // The last one may have failed before it heard of it.
+                if let Some(card) = self.mixing.wants_card.clone() {
+                    self.order(Order::Choose(card), cx);
+                }
+            }
+            Err(e) => self.mixing.fail(&e.to_string(), cx),
+        }
     }
 
     pub(super) fn order(&mut self, order: Order, cx: &mut Context<Self>) {
@@ -575,8 +594,7 @@ impl Oxicaster {
 
     pub(super) fn virtual_sources(&self, window: &Window, cx: &mut Context<Self>) -> Div {
         let sizes = Sizes::new(window);
-        // As high as the effects.
-        let height = sizes.tiles + sizes.effects + px(58.0);
+        let height = sizes.lower();
         let mixing = &self.mixing;
         panel()
             .flex_none()
@@ -648,7 +666,7 @@ impl Oxicaster {
     fn mixing_hint(&self, window: &Window) -> AnyElement {
         warning(if self.mixing.place.is_none() {
             return quiet(UNAVAILABLE);
-        } else if let Some(why) = &self.mixing.sources.trouble {
+        } else if let Some(why) = &self.mixing.sources_switch.trouble {
             format!("Off: {why}.")
         } else {
             match self.mixing.state() {

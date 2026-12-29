@@ -1234,6 +1234,50 @@ fn the_monitor_waits_for_its_sound_card() {
 }
 
 #[test]
+fn a_sound_card_chosen_while_the_monitor_is_off_counts() {
+    let studio = Studio::new();
+    let (app, pipewire) = (&studio.app, &studio.pipewire);
+    let _headset = pipewire.plug("headset", "0x1111", "0x2222");
+    let _voice = pipewire.play_tone("streamer-playback");
+    turn_monitor_on(app);
+    app.tap("#monitor");
+    app.reads("monitor", "Off");
+    wait_until(|| studio.services().is_empty());
+    let speakers = pipewire.record("speakers-capture");
+    let headset = pipewire.record("headset-capture");
+    app.tap("#card-headset-playback");
+    a_moment();
+    // Nothing runs for it.
+    assert!(studio.services().is_empty());
+    app.reads("choose-monitor", "Monitor off");
+
+    // Also when the Virtual sources are what starts the service.
+    app.tap("#choose-usb-1");
+    studio.turn_on();
+    app.tap("#choose-monitor");
+    app.tap("#monitor");
+    app.reads("choose-monitor", "Monitor on");
+    wait_until(|| AT_FIRST.contains(&highest(&headset)));
+    assert!(speakers.peaks().iter().all(|peak| *peak == 0.0));
+}
+
+#[test]
+fn what_is_on_again_no_longer_says_why_it_was_off() {
+    let studio = Studio::new();
+    let app = &studio.app;
+    studio.turn_on();
+    turn_monitor_on(app);
+    a_moment();
+    studio.kill_service();
+    app.shows("Off: the service ended.");
+    app.tap("#monitor");
+    app.reads("choose-monitor", "Monitor on");
+    app.tap("#choose-usb-1");
+    app.reads("virtual-sources", "On");
+    app.loses("Off: the service ended.");
+}
+
+#[test]
 fn the_monitor_never_takes_another_microphone() {
     let scratch = Scratch::new();
     let pipewire = PipeWire::start(&scratch);
