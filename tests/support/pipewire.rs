@@ -2,6 +2,7 @@
 //! cards. It lives in the scratch directory and shares nothing with the one of
 //! the user: neither the socket nor the settings, D-Bus or any hardware.
 
+use std::cell::RefCell;
 use std::fs;
 use std::io::Write;
 use std::os::unix::fs::PermissionsExt;
@@ -63,9 +64,9 @@ impl Drop for Process {
 }
 
 pub struct PipeWire {
-    // Ends before the daemon.
-    _manager: Process,
-    _daemon: Process,
+    /// Ends before the daemon.
+    manager: RefCell<Process>,
+    daemon: RefCell<Process>,
     dir: PathBuf,
 }
 
@@ -147,32 +148,32 @@ impl PipeWire {
         let config = dir.join("daemon.conf");
         fs::write(&config, DAEMON).unwrap();
 
-        let daemon = spawn(command(&dir, "pipewire").arg("-c").arg(config));
-        let socket = dir.join("pipewire-0");
-        until("PipeWire does not start", || {
-            UnixStream::connect(&socket).ok()
-        });
-        // Both choose the part without hardware.
-        let version = command(&dir, "wireplumber")
-            .arg("--version")
-            .output()
-            .unwrap();
-        let policy = if String::from_utf8_lossy(&version.stdout).contains("libwireplumber 0.4.") {
-            ["-c", "policy.conf"]
-        } else {
-            ["-p", "policy"]
-        };
-        let manager = spawn(command(&dir, "wireplumber").args(policy));
+        let daemon = start_daemon(&dir);
+        let manager = start_manager(&dir);
         Self {
-            _manager: manager,
-            _daemon: daemon,
+            manager: RefCell::new(manager),
+            daemon: RefCell::new(daemon),
             dir,
         }
     }
 
+    /// Starts it again after `kill`, without any sound card.
+    pub fn start_again(&self) {
+        // The old one has to be gone first: it holds the socket.
+        let _ = self.daemon.borrow_mut().0.wait();
+        self.daemon.replace(start_daemon(&self.dir));
+        self.restart_manager();
+    }
+
+    /// Ends the session manager and starts it again.
+    pub fn restart_manager(&self) {
+        kill(&self.manager.borrow().0.id().to_string());
+        drop(self.manager.replace(start_manager(&self.dir)));
+    }
+
     /// Ends it as a crash does.
     pub fn kill(&self) {
-        kill(&self._daemon.0.id().to_string());
+        kill(&self.daemon.borrow().0.id().to_string());
     }
 
     pub fn socket(&self) -> PathBuf {
@@ -447,6 +448,33 @@ impl PipeWire {
             serde_json::from_slice(&output.stdout).ok()
         })
     }
+}
+
+fn start_daemon(dir: &Path) -> Process {
+    let daemon = spawn(
+        command(dir, "pipewire")
+            .arg("-c")
+            .arg(dir.join("daemon.conf")),
+    );
+    let socket = dir.join("pipewire-0");
+    until("PipeWire does not start", || {
+        UnixStream::connect(&socket).ok()
+    });
+    daemon
+}
+
+fn start_manager(dir: &Path) -> Process {
+    // Both choose the part without hardware.
+    let version = command(dir, "wireplumber")
+        .arg("--version")
+        .output()
+        .unwrap();
+    let policy = if String::from_utf8_lossy(&version.stdout).contains("libwireplumber 0.4.") {
+        ["-c", "policy.conf"]
+    } else {
+        ["-p", "policy"]
+    };
+    spawn(command(dir, "wireplumber").args(policy))
 }
 
 /// A program that knows only the PipeWire in this directory.

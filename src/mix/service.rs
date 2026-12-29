@@ -2,11 +2,11 @@
 //! PipeWire and never opens the control interface of the device.
 
 use std::cell::RefCell;
-use std::fs::{self, File};
-use std::io::{self, IsTerminal};
-use std::os::fd::AsFd;
+use std::fs;
+use std::io;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::PathBuf;
+use std::process::ExitCode;
 use std::rc::Rc;
 use std::thread;
 use std::time::{Duration, Instant};
@@ -14,6 +14,7 @@ use std::time::{Duration, Instant};
 use pipewire::channel::{self, Sender};
 
 use super::graph::Graph;
+use super::guard::first_app;
 use super::programs::{self, Programs};
 use super::saved::Saved;
 use super::{
@@ -32,6 +33,38 @@ const HANDOVER: Duration = Duration::from_secs(1);
 /// How long a level stays before it is saved.
 const REST: Duration = Duration::from_millis(300);
 
+/// The command that only brings the earlier default output back. Not for users.
+pub const PUT_BACK: &str = "mix-put-back";
+
+/// How the service ends when a new start would not help.
+pub const FINAL: u8 = 2;
+
+/// Why the service cannot go on.
+struct Failure {
+    why: String,
+    /// Whether a new start would fail in the same way.
+    is_final: bool,
+}
+
+impl From<String> for Failure {
+    /// What PipeWire does not do now, it may do after a new start.
+    fn from(why: String) -> Self {
+        Self {
+            why,
+            is_final: false,
+        }
+    }
+}
+
+impl Failure {
+    fn last(why: String) -> Self {
+        Self {
+            why,
+            is_final: true,
+        }
+    }
+}
+
 /// What comes from the apps.
 enum Call {
     Joined(UnixStream),
@@ -42,14 +75,8 @@ enum Call {
 
 /// Runs until the Virtual sources and the Monitor are off. The argument is the socket
 /// of another PipeWire than that of the user.
-pub fn run(socket: Option<PathBuf>) -> Result<(), ()> {
+pub fn run(socket: Option<PathBuf>) -> ExitCode {
     let place = socket.map_or(Place::User, Place::Private);
-    // The app that started it. Without one, as after a login, there is none.
-    let first = (!io::stdin().is_terminal())
-        .then(|| io::stdin().as_fd().try_clone_to_owned().ok())
-        .flatten()
-        .map(UnixStream::from)
-        .filter(|stream| stream.peer_addr().is_ok());
     let mut service = Service {
         apps: Vec::new(),
         joined: 0,
@@ -58,13 +85,58 @@ pub fn run(socket: Option<PathBuf>) -> Result<(), ()> {
         sound: Sound::default(),
     };
     let (calls, called) = channel::channel();
-    if let Some(app) = first {
+    if let Some(app) = first_app() {
         service.welcome(app, &calls);
     }
-    let end = service.mix(&calls, called);
-    let is_fine = end.is_ok();
-    service.tell(&end.map_or_else(News::Failed, |()| News::Stopped));
-    if is_fine { Ok(()) } else { Err(()) }
+    match service.mix(&calls, called) {
+        Ok(news) => {
+            service.tell(&news);
+            ExitCode::SUCCESS
+        }
+        // The guard hears it. The apps learn it from there, if it is the end.
+        Err(Failure { why, is_final }) => {
+            println!("{why}");
+            if is_final {
+                FINAL.into()
+            } else {
+                ExitCode::FAILURE
+            }
+        }
+    }
+}
+
+/// Brings the earlier default output back after the service has given up: System is gone.
+pub fn put_back(socket: Option<PathBuf>) -> ExitCode {
+    let place = socket.map_or(Place::User, Place::Private);
+    let work = || {
+        let saved = Saved::read(&place);
+        let mut graph = Graph::open(&place)?;
+        let end = Instant::now() + START;
+        while !graph.knows_default() {
+            let left = end.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                return Err("PipeWire has no default output".to_owned());
+            }
+            graph.turn(Some(left))?;
+        }
+        let Ok(mut saved) = saved else {
+            return hand_over(&mut graph, None);
+        };
+        if saved.is_claimed {
+            saved.is_claimed = false;
+            hand_over(&mut graph, saved.before.take())?;
+            // The next start claims it again.
+            saved.write(&place)?;
+        }
+        Ok(())
+    };
+    match work() {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(why) => {
+            println!("{why}");
+            ExitCode::FAILURE
+        }
+    }
 }
 
 struct App {
@@ -87,13 +159,14 @@ struct Service {
 }
 
 impl Service {
-    fn mix(&mut self, calls: &Sender<Call>, called: channel::Receiver<Call>) -> Result<(), String> {
-        let dir = self.place.directory().map_err(|e| e.to_string())?;
-        // Goes with the process, however that ends.
-        let lock = File::create(dir.join("lock")).map_err(|e| e.to_string())?;
-        lock.try_lock()
-            .map_err(|_| "another service of oxicaster is still running".to_owned())?;
-        let mut saved = Saved::read(&self.place)?;
+    /// Gives the last words for the apps. The guard holds the lock, so there is no other
+    /// service.
+    fn mix(
+        &mut self,
+        calls: &Sender<Call>,
+        called: channel::Receiver<Call>,
+    ) -> Result<News, Failure> {
+        let mut saved = Saved::read(&self.place).map_err(Failure::last)?;
         let mut door = Some(Door::open(&self.place, calls.clone()).map_err(|e| e.to_string())?);
 
         let mut graph = Graph::open(&self.place)?;
@@ -124,7 +197,8 @@ impl Service {
                 if door.take().is_none() {
                     // The apps rely on hearing what became of their orders.
                     self.tell(&News::State(state(&saved, &graph)));
-                    return saved.write(&self.place);
+                    saved.write(&self.place).map_err(Failure::last)?;
+                    return Ok(News::Stopped);
                 }
                 graph.turn(Some(Duration::ZERO))?;
                 continue;
@@ -145,6 +219,7 @@ impl Service {
 
             let mut assigned = saved.programs.clone();
             let mut monitor = saved.monitor.clone();
+            let mut is_replaced = false;
             for call in waiting.take() {
                 match call {
                     Call::Joined(app) => self.welcome(app, calls),
@@ -154,7 +229,11 @@ impl Service {
                         was_asked = true;
                         if !saved.is_on {
                             saved.is_on = true;
-                            saved.write(&self.place)?;
+                            if let Err(why) = saved.write(&self.place) {
+                                saved.is_on = false;
+                                self.tell(&News::Refused(why));
+                                continue;
+                            }
                             graph.turn_on(&saved.sources)?;
                             settles = Some(Instant::now() + START);
                         }
@@ -228,6 +307,7 @@ impl Service {
                             graph.remove(&key);
                         }
                     }
+                    Call::Order(_, Order::End) => is_replaced = true,
                     Call::Order(_, Order::Assign { program, place }) => {
                         programs.assign(&mut graph, &mut assigned, &program, &place);
                     }
@@ -251,8 +331,23 @@ impl Service {
                 }
                 saved.is_claimed = true;
                 // Before the default changes, or it could not go back.
-                saved.write(&self.place)?;
-                graph.choose_system();
+                match saved.write(&self.place) {
+                    Ok(()) => graph.choose_system(),
+                    Err(why) => {
+                        // The Monitor needs no default output and goes on.
+                        saved.is_claimed = false;
+                        saved.is_on = false;
+                        saved.sources = graph.sources().cloned().collect();
+                        graph.turn_off();
+                        was_asked = true;
+                        self.tell(&News::Refused(why));
+                    }
+                }
+            }
+            if !graph.knows_default() {
+                // The session manager is gone, and with it where the streams were. The next
+                // one may not know it: that is no choice of the user.
+                programs = Programs::default();
             }
             // Like the default output: not into silence.
             if saved.is_claimed && graph.knows_default() {
@@ -272,6 +367,12 @@ impl Service {
                 unsaved = None;
                 // The sound goes on without it, and the end tries again.
                 let _ = saved.write(&self.place);
+            }
+
+            if is_replaced {
+                // The next one takes it from here.
+                saved.write(&self.place).map_err(Failure::last)?;
+                return Ok(News::Replaced);
             }
 
             let state = state(&saved, &graph);
@@ -364,6 +465,12 @@ fn state(saved: &Saved, graph: &Graph) -> State {
 /// Brings the earlier default output back, unless the user chose another one, and
 /// waits for the programs to move there.
 fn hand_over(graph: &mut Graph, before: Option<String>) -> Result<(), String> {
+    let end = Instant::now() + HANDOVER;
+    // Nobody corrects this decision later.
+    graph.read_again()?;
+    while graph.is_reading() && Instant::now() < end {
+        graph.turn(Some(end.saturating_duration_since(Instant::now())))?;
+    }
     if !graph.is_chosen() {
         return Ok(());
     }

@@ -8,7 +8,9 @@ use gpui::{
 use super::super::mixer::Sizes;
 use super::super::parts::{SMALL, icon, lit, panel, pressable, said, tab, toggled};
 use super::super::{Oxicaster, theme};
-use super::{Lower, Mixing, Phase, Strip, Switched, UNAVAILABLE, mute, quiet, warning};
+use super::{
+    Lower, Mixing, Phase, RESTARTING, Strip, Switched, UNAVAILABLE, mute, quiet, trouble, warning,
+};
 use crate::mix::{self, Card, MONITOR, Missing, Order};
 use crate::settings::Question;
 use crate::sound::SILENCE;
@@ -142,7 +144,8 @@ impl Oxicaster {
                     .when(self.mixing.place.is_some(), |row| {
                         row.child(self.mixing_switch(Switched::Monitor, cx))
                     })
-                    .child(div().flex_1().min_w_0().child(self.monitor_hint())),
+                    .child(div().flex_1().min_w_0().child(self.monitor_hint()))
+                    .children(self.again_button(Switched::Monitor, cx)),
             )
             .child(
                 div()
@@ -183,7 +186,10 @@ impl Oxicaster {
             return quiet(UNAVAILABLE);
         }
         if let Some(why) = &mixing.switch(Switched::Monitor).trouble {
-            return warning(format!("Off: {why}."));
+            return trouble(why);
+        }
+        if mixing.rejoining.is_some() && mixing.phase(Switched::Monitor) == Phase::On {
+            return warning(RESTARTING);
         }
         let missing = mixing.missing();
         match (missing, &mixing.monitor.card) {

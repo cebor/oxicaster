@@ -7,7 +7,9 @@ mod programs;
 
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
+use std::io::ErrorKind;
 use std::rc::Rc;
+use std::time::Duration;
 
 use gpui::{
     AnyElement, App, Context, Div, FocusHandle, FontWeight, KeyDownEvent, MouseButton,
@@ -18,12 +20,12 @@ use gpui::{
 use super::controls::Asked;
 use super::mixer::{Look, Sizes, track};
 use super::parts::{
-    BODY, LARGE, any, focusable, icon, knob, lit, panel, pressable, said, tab, toggled,
+    BODY, LARGE, any, button, focusable, icon, knob, lit, panel, pressable, said, tab, toggled,
 };
 use super::{Oxicaster, Page, graph, theme};
 use crate::mix::{
-    self, Card, Icon, Level, MONITOR, Monitor, News, Order, Outlet, Place, Saved, Sound, State,
-    VirtualSource,
+    self, Card, Icon, Level, MONITOR, Monitor, News, Next, Order, Outlet, Place, Saved, Sound,
+    State, VirtualSource,
 };
 use crate::settings::Source;
 use crate::sound::SILENCE;
@@ -75,6 +77,12 @@ struct Pull {
     position: Option<f64>,
 }
 
+/// How often the next service is looked for.
+const LOOK: Duration = Duration::from_millis(50);
+
+const REPLACED: &str =
+    "another version of oxicaster took over. Close this window and open it again";
+
 /// What the app knows about the service.
 pub struct Mixing {
     /// `None` where there is no PipeWire to mix in.
@@ -85,6 +93,13 @@ pub struct Mixing {
     told: Option<State>,
     /// Whether it has not said yet what was on before the app was opened.
     is_resuming: bool,
+    /// Whether it is of another version and was told to end.
+    is_replacing: bool,
+    /// The search for the next service, after one that is gone without a word, until that
+    /// one says something. All stays as it was meanwhile.
+    rejoining: Option<Task<()>>,
+    /// Whether the settings could not be read when the app was opened.
+    is_unreadable: bool,
     sources_switch: Switch,
     monitor_switch: Switch,
     /// The settings of the Monitor, also while there is no service. Whether it is on
@@ -119,6 +134,9 @@ impl Mixing {
             joined: None,
             told: None,
             is_resuming: false,
+            is_replacing: false,
+            rejoining: None,
+            is_unreadable: false,
             sources_switch: Switch::default(),
             monitor_switch: Switch::default(),
             monitor: Monitor::default(),
@@ -219,6 +237,8 @@ impl Mixing {
 
     fn take(&mut self, state: State, cx: &mut App) {
         let is_first = std::mem::take(&mut self.is_resuming);
+        self.rejoining = None;
+        self.is_unreadable = false;
         for (switch, is_on) in [
             (&mut self.sources_switch, state.is_on),
             (&mut self.monitor_switch, state.monitor.is_on),
@@ -286,6 +306,8 @@ impl Mixing {
         self.joined = None;
         self.told = None;
         self.is_resuming = false;
+        self.is_replacing = false;
+        self.rejoining = None;
         self.sources_switch.wants = None;
         self.monitor_switch.wants = None;
         self.sound = None;
@@ -345,14 +367,19 @@ impl Oxicaster {
         let Some(place) = &self.mixing.place else {
             return;
         };
-        // The service says it if they cannot be read.
-        let saved = Saved::read(place).unwrap_or_default();
+        let read = Saved::read(place);
+        let trouble = read.as_ref().err().cloned();
+        let saved = read.unwrap_or_default();
         let was_on = saved.is_on || saved.monitor.is_on;
         let joined = match mix::join(place) {
             Ok(None) if was_on => mix::start(place).map(Some),
             joined => joined,
         };
         let mixing = &mut self.mixing;
+        mixing.is_unreadable = trouble.is_some();
+        for which in Switched::ALL {
+            mixing.switch_mut(which).trouble.clone_from(&trouble);
+        }
         mixing.sources_switch.wants = saved.is_on.then_some(true);
         mixing.monitor_switch.wants = saved.monitor.is_on.then_some(true);
         mixing.monitor = saved.monitor;
@@ -376,7 +403,13 @@ impl Oxicaster {
                 let news = news.recv().await.ok();
                 let is_last = !matches!(
                     news,
-                    Some(News::State(_) | News::Sound(_) | News::Hello { .. })
+                    Some(
+                        News::State(_)
+                            | News::Sound(_)
+                            | News::Hello { .. }
+                            | News::Refused(_)
+                            | News::Foreign
+                    )
                 );
                 let known = this.update(cx, |this, cx| {
                     this.take_mixing(news, cx);
@@ -415,13 +448,91 @@ impl Oxicaster {
                     }
                 }
             }
+            Some(News::Refused(why)) => {
+                mixing.sources_switch.wants = None;
+                mixing.sources_switch.trouble = Some(why);
+            }
+            // Only a window that was just opened is surely the newest one.
+            Some(News::Foreign) if mixing.is_resuming => {
+                mixing.is_replacing = true;
+                self.order(Order::End, cx);
+            }
+            Some(News::Foreign | News::Replaced) => mixing.fail(REPLACED, cx),
             Some(News::Failed(why)) => mixing.fail(&why, cx),
-            None => mixing.fail("the service ended", cx),
+            None if mixing.is_replacing => {
+                mixing.is_replacing = false;
+                mixing.joined = None;
+                self.need_service(cx);
+            }
+            None => self.rejoin(cx),
         }
         if let Some(Asked::Remove(key)) = &self.asking
             && self.mixing.remove_question(key).is_none()
         {
             self.asking = None;
+        }
+    }
+
+    /// Looks for the service that starts again, or finds out why none does.
+    fn rejoin(&mut self, cx: &mut Context<Self>) {
+        self.mixing.joined = None;
+        if let Some(sound) = &mut self.mixing.sound {
+            // Nobody measures it now.
+            *sound = Sound::default();
+        }
+        let Some(place) = self.mixing.place.clone() else {
+            return;
+        };
+        self.mixing.rejoining = Some(cx.spawn(async move |this, cx| {
+            let next = loop {
+                match mix::join_next(&place) {
+                    Ok(Next::Soon) => cx.background_executor().timer(LOOK).await,
+                    next => break next,
+                }
+            };
+            // The app may be closing.
+            let _ = this.update(cx, |this, cx| {
+                match next {
+                    Ok(Next::Joined(joined)) => {
+                        this.follow_mixing(joined, cx);
+                        this.say_again(cx);
+                    }
+                    Ok(Next::Never(why)) => this.mixing.fail(&why, cx),
+                    Ok(Next::Soon) => {}
+                    Err(e) => this.mixing.fail(&e.to_string(), cx),
+                }
+                cx.notify();
+            });
+        }));
+    }
+
+    /// Tells a new service what the last one may not have heard.
+    fn say_again(&mut self, cx: &mut Context<Self>) {
+        let mixing = &self.mixing;
+        let turns = [
+            mixing.sources_switch.wants.map(Order::Turn),
+            mixing.monitor_switch.wants.map(Order::TurnMonitor),
+        ];
+        let card = mixing.wants_card.clone().map(Order::Choose);
+        let watch = mixing.sound.is_some().then_some(Order::Watch(true));
+        for order in turns.into_iter().flatten().chain(card).chain(watch) {
+            self.order(order, cx);
+        }
+    }
+
+    /// Turns on again what is off although it should not be.
+    fn try_again(&mut self, cx: &mut Context<Self>) {
+        if self.mixing.is_unreadable {
+            // What was on is known only once they can be read.
+            self.resume_mixing(cx);
+            cx.notify();
+            return;
+        }
+        let off = Switched::ALL.map(|which| self.mixing.switch(which).trouble.is_some());
+        for (which, is_off) in Switched::ALL.into_iter().zip(off) {
+            if is_off {
+                self.turn(which, true, cx);
+            }
         }
     }
 
@@ -474,6 +585,10 @@ impl Oxicaster {
 
     /// Starts the service if there is none.
     fn need_service(&mut self, cx: &mut Context<Self>) {
+        if self.mixing.rejoining.is_some() {
+            // The next one is told what is wanted.
+            return;
+        }
         let (None, Some(place)) = (&self.mixing.joined, &self.mixing.place) else {
             return;
         };
@@ -492,6 +607,8 @@ impl Oxicaster {
     pub(super) fn order(&mut self, order: Order, cx: &mut Context<Self>) {
         if let Some((service, _)) = &self.mixing.joined
             && let Err(e) = service.order(order)
+            // Its end is heard of in a moment, and the next one is told what is wanted.
+            && !matches!(e.kind(), ErrorKind::BrokenPipe | ErrorKind::ConnectionReset)
         {
             let why = format!("the service does not answer: {e}");
             self.mixing.fail(&why, cx);
@@ -613,6 +730,7 @@ impl Oxicaster {
                         row.child(self.mixing_switch(Switched::VirtualSources, cx))
                     })
                     .child(div().flex_1().min_w_0().child(self.mixing_hint(window)))
+                    .children(self.again_button(Switched::VirtualSources, cx))
                     .children(self.elsewhere(cx))
                     .children(
                         mixing
@@ -665,11 +783,14 @@ impl Oxicaster {
 
     /// The most important thing to know now.
     fn mixing_hint(&self, window: &Window) -> AnyElement {
-        let state = self.mixing.state();
-        warning(if self.mixing.place.is_none() {
+        let mixing = &self.mixing;
+        let state = mixing.state();
+        warning(if mixing.place.is_none() {
             return quiet(UNAVAILABLE);
-        } else if let Some(why) = &self.mixing.sources_switch.trouble {
-            format!("Off: {why}.")
+        } else if let Some(why) = &mixing.sources_switch.trouble {
+            return trouble(why);
+        } else if mixing.rejoining.is_some() && state.is_some() {
+            format!("{RESTARTING} Until then, programs play through another sound card.")
         } else if let Some(words) = state.and_then(|state| without_streamer(&state.outlet)) {
             words
         } else {
@@ -714,12 +835,44 @@ impl Oxicaster {
         })
     }
 
+    fn again_button(&self, which: Switched, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
+        self.mixing.switch(which).trouble.as_ref()?;
+        let id = match which {
+            Switched::VirtualSources => "virtual-sources-again",
+            Switched::Monitor => "monitor-again",
+        };
+        let button = button(id, "Try again");
+        Some(button.on_click(cx.listener(|this, _, _, cx| this.try_again(cx))))
+    }
+
+    /// Whether the panel of this is in sight.
+    fn is_shown(&self, which: Switched) -> bool {
+        let lower = match which {
+            Switched::VirtualSources => Lower::VirtualSources,
+            Switched::Monitor => Lower::Monitor,
+        };
+        self.page == Page::Mixer && self.lower == lower && self.mirror.tree().is_some()
+    }
+
+    /// Why something is off, for every place where it is not shown.
+    pub(super) fn mixing_trouble(&self) -> Option<String> {
+        let why = |which| self.mixing.switch(which).trouble.as_ref();
+        let whys = Switched::ALL.map(why);
+        let shown = Switched::ALL.into_iter().find(|it| self.is_shown(*it));
+        let shown = shown.and_then(why);
+        let (who, why) = match whys {
+            [Some(why), other] if Some(why) == other => ("Virtual sources and Monitor are", why),
+            [Some(why), _] if shown != Some(why) => ("Virtual sources are", why),
+            [_, Some(why)] => ("The Monitor is", why),
+            _ => return None,
+        };
+        (shown != Some(why)).then(|| format!("{who} off: {why}."))
+    }
+
     /// Where the sound goes without the Streamer X, for every place where the Virtual
     /// sources are not shown.
     pub(super) fn sound_meanwhile(&self) -> Option<String> {
-        let is_shown = self.page == Page::Mixer
-            && self.lower == Lower::VirtualSources
-            && self.mirror.tree().is_some();
+        let is_shown = self.is_shown(Switched::VirtualSources);
         let state = self.mixing.state().filter(|_| !is_shown)?;
         let words = without_streamer(&state.outlet)?;
         Some(format!("Virtual sources: {words}"))
@@ -937,6 +1090,8 @@ fn without_streamer(outlet: &Outlet) -> Option<String> {
     }
 }
 
+const RESTARTING: &str = "The service starts again.";
+
 const UNAVAILABLE: &str = "Unavailable: a simulated device has no PipeWire. --pipewire names one.";
 
 fn quiet(words: impl Into<SharedString>) -> AnyElement {
@@ -948,6 +1103,16 @@ fn quiet(words: impl Into<SharedString>) -> AnyElement {
 
 fn warning(words: impl Into<SharedString>) -> AnyElement {
     any(said("hint", words).text_color(theme::warning()).truncate())
+}
+
+/// Why something is off. It may name a file, which needs a second line.
+fn trouble(why: &str) -> AnyElement {
+    any(said("hint", format!("Off: {why}."))
+        .text_color(theme::warning())
+        .text_size(px(13.0))
+        .line_height(px(16.0))
+        .whitespace_normal()
+        .line_clamp(2))
 }
 
 fn mute(strip: &Strip, cx: &mut Context<Oxicaster>) -> Stateful<Div> {

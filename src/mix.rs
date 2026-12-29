@@ -3,14 +3,15 @@
 //! Here is what the app and the service say to each other.
 
 mod graph;
+pub mod guard;
 mod levels;
 mod programs;
 mod saved;
 pub mod service;
 
 use std::collections::BTreeMap;
-use std::fs::{self, DirBuilder};
-use std::io::{self, BufRead, BufReader, Write};
+use std::fs::{self, DirBuilder, File};
+use std::io::{self, BufRead, BufReader, Read, Write};
 use std::net::Shutdown;
 use std::os::fd::OwnedFd;
 use std::os::unix::fs::DirBuilderExt;
@@ -26,12 +27,16 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
 pub use saved::Saved;
 
-/// The command of the process that `start` starts. Not for users.
+/// The command of the process that `start` starts, which starts the service and starts it
+/// again after a crash. Not for users.
 pub const MIX: &str = "mix";
+
+/// The command of the service itself. Not for users.
+pub const WORK: &str = "mix-work";
 
 /// Changes whenever an app and a service with different ones would not
 /// understand each other.
-const VERSION: u32 = 7;
+const VERSION: u32 = 8;
 
 /// The key of the Virtual source that is the default output. It always exists.
 pub const SYSTEM: &str = "system";
@@ -44,6 +49,9 @@ pub const MOST: usize = 6;
 
 /// A side that takes nothing for this long is stuck. It must not stop the other.
 const PATIENCE: Duration = Duration::from_millis(500);
+
+/// How long a service of another version may take to end.
+const REPLACING: Duration = Duration::from_secs(5);
 
 /// The PipeWire that is mixed in.
 #[derive(Clone)]
@@ -76,6 +84,33 @@ impl Place {
 
     fn socket(&self) -> io::Result<PathBuf> {
         Ok(self.directory()?.join("mix"))
+    }
+
+    /// Who runs the service holds the lock on this file. It goes with the process,
+    /// however that ends.
+    fn lock(&self) -> io::Result<File> {
+        File::create(self.directory()?.join("lock"))
+    }
+
+    /// Where it is written why the service has given up.
+    fn reason(&self) -> io::Result<PathBuf> {
+        Ok(self.directory()?.join("reason"))
+    }
+
+    /// The way to the service, if it can be reached now.
+    fn connect(&self) -> io::Result<Option<UnixStream>> {
+        match UnixStream::connect(self.socket()?) {
+            Ok(stream) => Ok(Some(stream)),
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused
+                ) =>
+            {
+                Ok(None)
+            }
+            Err(e) => Err(e),
+        }
     }
 }
 
@@ -256,15 +291,22 @@ pub struct Sound {
 /// What the service says.
 #[derive(Serialize, Deserialize)]
 pub enum News {
-    /// The first of all.
+    /// The first of all. Every version says it in this form.
     Hello {
         version: u32,
     },
     State(State),
     /// Only for who watches.
     Sound(Sound),
+    /// The Virtual sources could not be turned on, or not stay on.
+    Refused(String),
     /// It ends, as it was told to.
     Stopped,
+    /// It ends because an app of another version has one of its own.
+    Replaced,
+    /// Not said by the service: it is of another version.
+    #[serde(skip)]
+    Foreign,
     /// It ends because it cannot go on.
     Failed(String),
 }
@@ -295,6 +337,8 @@ pub enum Order {
     },
     /// Whether this app shows what they sound like.
     Watch(bool),
+    /// Makes room for a service of another version. Every version says it in this form.
+    End,
 }
 
 fn say(mut to: &UnixStream, what: &impl Serialize) -> io::Result<()> {
@@ -305,7 +349,7 @@ fn say(mut to: &UnixStream, what: &impl Serialize) -> io::Result<()> {
 
 /// Everything that arrives until the other side is gone. What is not understood
 /// is an error.
-fn hear<T: DeserializeOwned>(from: UnixStream) -> impl Iterator<Item = io::Result<T>> {
+fn hear<T: DeserializeOwned>(from: impl Read) -> impl Iterator<Item = io::Result<T>> {
     BufReader::new(from)
         .lines()
         .map(|line| Ok(serde_json::from_str(&line?)?))
@@ -327,22 +371,36 @@ impl Drop for Service {
     }
 }
 
-type Joined = (Service, Receiver<News>);
+pub type Joined = (Service, Receiver<News>);
 
 /// The service, if it runs.
 pub fn join(place: &Place) -> io::Result<Option<Joined>> {
-    match UnixStream::connect(place.socket()?) {
-        Ok(stream) => listen(stream).map(Some),
-        Err(e)
-            if matches!(
-                e.kind(),
-                io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused
-            ) =>
-        {
-            Ok(None)
-        }
-        Err(e) => Err(e),
+    place.connect()?.map(listen).transpose()
+}
+
+/// What became of a service that is gone without a word.
+pub enum Next {
+    /// It is there again.
+    Joined(Joined),
+    /// It is about to start again.
+    Soon,
+    /// It has given up.
+    Never(String),
+}
+
+/// Looks for the next service after one that is gone without a word.
+pub fn join_next(place: &Place) -> io::Result<Next> {
+    if let Some(joined) = join(place)? {
+        return Ok(Next::Joined(joined));
     }
+    if place.lock()?.try_lock().is_err() {
+        return Ok(Next::Soon);
+    }
+    // Written before the lock was gone.
+    let why = fs::read_to_string(place.reason()?);
+    Ok(Next::Never(
+        why.unwrap_or_else(|_| "the service ended".into()),
+    ))
 }
 
 /// The service, which starts if it does not run. If all was off, it waits for an
@@ -377,17 +435,31 @@ fn listen(stream: UnixStream) -> io::Result<Joined> {
     let service = Service(stream.try_clone()?);
     let (sender, news) = async_channel::unbounded();
     thread::spawn(move || {
-        for heard in hear(stream) {
-            let heard = match heard {
+        let mut is_foreign = false;
+        for heard in hear(&stream) {
+            let news = match heard {
+                // Nothing else it says can be understood. Only its end counts.
+                _ if is_foreign => {
+                    if heard.is_err_and(|e| e.kind() == io::ErrorKind::WouldBlock) {
+                        let why = "another service of oxicaster is still running";
+                        // Fails only when nobody listens.
+                        let _ = sender.send_blocking(News::Failed(why.into()));
+                        return;
+                    }
+                    continue;
+                }
                 Ok(News::Hello { version: VERSION }) => continue,
-                Ok(News::Hello { .. }) | Err(_) => Err(()),
-                Ok(news) => Ok(news),
+                Ok(News::Hello { .. }) => {
+                    is_foreign = true;
+                    // Fails only for a wrong time.
+                    let _ = stream.set_read_timeout(Some(REPLACING));
+                    News::Foreign
+                }
+                Ok(news) => news,
+                // It is gone, or says nothing that makes sense.
+                Err(_) => return,
             };
-            let is_last = heard.is_err();
-            let news = heard.unwrap_or_else(|()| {
-                News::Failed("the running service is of another version of oxicaster".into())
-            });
-            if sender.send_blocking(news).is_err() || is_last {
+            if sender.send_blocking(news).is_err() {
                 return;
             }
         }
@@ -396,7 +468,7 @@ fn listen(stream: UnixStream) -> io::Result<Joined> {
 }
 
 /// Tells which sound cards the Monitor can play on, whenever that changes, until the
-/// receiver is dropped. The service need not run. An error is the last message.
+/// receiver is dropped. The service need not run.
 pub fn watch_cards(place: &Place) -> Receiver<Result<Vec<Card>, String>> {
     /// How long it takes to notice that nobody listens any more.
     const PAUSE: Duration = Duration::from_millis(500);
@@ -418,8 +490,12 @@ pub fn watch_cards(place: &Place) -> Receiver<Result<Vec<Card>, String>> {
             }
             Ok(())
         };
-        if let Err(why) = watch() {
-            let _ = sender.send_blocking(Err(why));
+        // PipeWire may be there again a moment later.
+        while let Err(why) = watch() {
+            if sender.send_blocking(Err(why)).is_err() {
+                return;
+            }
+            thread::sleep(PAUSE);
         }
     });
     cards

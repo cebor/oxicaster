@@ -182,7 +182,8 @@ and labeled as an estimate. No sound is saved or sent anywhere.
 
 Built so far: the switch, Game, Chat, Music and System with their faders and mute, the
 recording of each one, the programs in them, their names and icons, adding and removing
-them, their levels and the warning, the monitor, and the service. The rest is planned.
+them, their levels and the warning, the monitor, and the service with its restart after a
+crash. The rest, such as the start at login, is planned.
 Everything here happens on the computer, in PipeWire: nothing new is written to the device.
 
 **Virtual sources**
@@ -247,8 +248,20 @@ Everything here happens on the computer, in PipeWire: nothing new is written to 
 - A process of its own does this, while the virtual sources or the monitor are on, also
   with the window closed and again after each login. It never opens the control interface
   of the device ([ADR 0004](docs/adr/0004-mix-in-a-service-that-never-opens-the-device.md)).
-- After a crash it starts again; meanwhile the programs play through a normal sound
-  card. After several failures it gives up, and the app shows the reason.
+- After a crash, or when PipeWire goes away, it starts again with everything as before;
+  meanwhile the programs play through a normal sound card. After five failures with less
+  than a minute of work in between it gives up, which takes at least 7 s. Then the
+  default output from before System is back, and the app shows the reason and offers to try
+  again. Who starts it again is a small process of its own
+  ([ADR 0005](docs/adr/0005-guard-the-service-with-a-process-of-its-own.md)).
+- If PipeWire itself is gone when it gives up, the default output cannot be changed. The
+  session manager then uses another one, because System does not exist.
+- There is never more than one service for a user.
+- An app that is opened after an update ends a service of another version and starts its
+  own with the same settings. An app that was open before says that it must be opened again.
+- Settings that cannot be read are never overwritten: nothing starts, and the app names the
+  file. When they cannot be written, the virtual sources do not turn on, because the
+  default output from before could be lost; the monitor goes on.
 - All packages can do the same. Where the system refuses the start at login, the app
   says so and starts the service when it is opened.
 - With `--simulate`, the PipeWire of the user is never touched.
