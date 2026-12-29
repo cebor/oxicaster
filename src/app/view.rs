@@ -158,6 +158,7 @@ impl Oxicaster {
             self.mirror.sound_trouble().map(Into::into),
             self.sound_meanwhile(),
             self.mixing_trouble(),
+            self.mixing_unsaved(),
             self.refused.clone(),
             self.closes
                 .then(|| "oxicaster closes when the transfer is over.".into()),

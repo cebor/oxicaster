@@ -256,12 +256,18 @@ Everything here happens on the computer, in PipeWire: nothing new is written to 
   ([ADR 0005](docs/adr/0005-guard-the-service-with-a-process-of-its-own.md)).
 - If PipeWire itself is gone when it gives up, the default output cannot be changed. The
   session manager then uses another one, because System does not exist.
-- There is never more than one service for a user.
+- There is never more than one service for a user. The exception is a Flatpak beside
+  another package: they do not share the folder where the service is found.
+- What is changed in the app while the service starts again is kept and told to the next one.
+  What was turned off stays off, also when no next one comes.
+- After it has given up, "Try again" brings back all that was on, and a switch only what it
+  belongs to.
 - An app that is opened after an update ends a service of another version and starts its
   own with the same settings. An app that was open before says that it must be opened again.
 - Settings that cannot be read are never overwritten: nothing starts, and the app names the
   file. When they cannot be written, the virtual sources do not turn on, because the
-  default output from before could be lost; the monitor goes on.
+  default output from before could be lost; the monitor goes on. The app says on every page
+  that changes may be lost, and the service tries again every 5 s.
 - All packages can do the same. Where the system refuses the start at login, the app
   says so and starts the service when it is opened.
 - With `--simulate`, the PipeWire of the user is never touched.

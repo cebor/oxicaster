@@ -28,25 +28,18 @@ fn main() -> ExitCode {
             Err(_) => ExitCode::FAILURE,
         };
     }
-    if std::env::args_os()
-        .nth(1)
-        .is_some_and(|arg| arg == mix::MIX)
-    {
-        return match mix::guard::run(std::env::args_os().nth(2).map(Into::into)) {
-            Ok(()) => ExitCode::SUCCESS,
-            Err(()) => ExitCode::FAILURE,
-        };
-    }
-    if let Some(what) = std::env::args_os()
-        .nth(1)
-        .filter(|arg| arg == mix::WORK || arg == mix::service::PUT_BACK)
-    {
-        let socket = std::env::args_os().nth(2).map(Into::into);
-        return if what == mix::WORK {
-            mix::service::run(socket)
-        } else {
-            mix::service::put_back(socket)
-        };
+    if let Some(what) = std::env::args_os().nth(1) {
+        let socket = || std::env::args_os().nth(2).map(Into::into);
+        if what == mix::MIX {
+            return match mix::guard::run(socket()) {
+                Ok(()) => ExitCode::SUCCESS,
+                Err(()) => ExitCode::FAILURE,
+            };
+        } else if what == mix::WORK {
+            return mix::service::run(socket());
+        } else if what == mix::service::PUT_BACK {
+            return mix::service::put_back(socket());
+        }
     }
     // `ctl` talks to a running headless app and never starts one.
     #[cfg(feature = "remote")]

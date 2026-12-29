@@ -25,6 +25,7 @@ use std::time::Duration;
 use async_channel::Receiver;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
+use graph::{Graph, Ground};
 pub use saved::Saved;
 
 /// The command of the process that `start` starts, which starts the service and starts it
@@ -50,8 +51,13 @@ pub const MOST: usize = 6;
 /// A side that takes nothing for this long is stuck. It must not stop the other.
 const PATIENCE: Duration = Duration::from_millis(500);
 
-/// How long a service of another version may take to end.
+/// How long a service may take to make room for another one.
 const REPLACING: Duration = Duration::from_secs(5);
+
+/// How long a service may take to say `Hello`. It may have to wait for another one first.
+const GREETING: Duration = Duration::from_secs(10);
+
+pub const STILL_RUNNING: &str = "another service of oxicaster is still running";
 
 /// The PipeWire that is mixed in.
 #[derive(Clone)]
@@ -61,7 +67,43 @@ pub enum Place {
     Private(PathBuf),
 }
 
+/// What can be turned on and off by itself.
+#[derive(Clone, Copy, PartialEq)]
+pub enum Switched {
+    VirtualSources,
+    Monitor,
+}
+
+impl Switched {
+    pub const ALL: [Self; 2] = [Self::VirtualSources, Self::Monitor];
+
+    pub fn other(self) -> Self {
+        match self {
+            Self::VirtualSources => Self::Monitor,
+            Self::Monitor => Self::VirtualSources,
+        }
+    }
+}
+
+impl From<Option<PathBuf>> for Place {
+    /// From the argument of the service, which is only there for another PipeWire.
+    fn from(socket: Option<PathBuf>) -> Self {
+        socket.map_or(Self::User, Self::Private)
+    }
+}
+
 impl Place {
+    /// This program, to do something for this PipeWire. The path works even after an update
+    /// has replaced the program.
+    fn command(&self, what: &str) -> Command {
+        let mut command = Command::new("/proc/self/exe");
+        command.arg0("oxicaster").arg(what);
+        if let Self::Private(socket) = self {
+            command.arg(socket);
+        }
+        command
+    }
+
     /// Where the service of this PipeWire can be reached. Only the user can.
     fn directory(&self) -> io::Result<PathBuf> {
         let dir = match self {
@@ -276,6 +318,8 @@ pub struct State {
     pub monitor: Monitor,
     /// What keeps the Monitor silent while it is on.
     pub missing: Option<Missing>,
+    /// Why the last changes are not saved.
+    pub unsaved: Option<String>,
 }
 
 /// What the Virtual sources and the Monitor sound like now, for the displays.
@@ -288,10 +332,10 @@ pub struct Sound {
     pub is_too_loud: bool,
 }
 
-/// What the service says.
+/// What an app hears from the service.
 #[derive(Serialize, Deserialize)]
 pub enum News {
-    /// The first of all. Every version says it in this form.
+    /// The first of all that the service says. Every version says it in this form.
     Hello {
         version: u32,
     },
@@ -304,10 +348,10 @@ pub enum News {
     Stopped,
     /// It ends because an app of another version has one of its own.
     Replaced,
-    /// Not said by the service: it is of another version.
+    /// It is of another version. This side finds it out.
     #[serde(skip)]
     Foreign,
-    /// It ends because it cannot go on.
+    /// There is none. The guard says it, or this side finds it out.
     Failed(String),
 }
 
@@ -337,7 +381,8 @@ pub enum Order {
     },
     /// Whether this app shows what they sound like.
     Watch(bool),
-    /// Makes room for a service of another version. Every version says it in this form.
+    /// Makes room for a service of another version. Every version says it in this form, and
+    /// skips what it does not understand before it.
     End,
 }
 
@@ -359,8 +404,8 @@ fn hear<T: DeserializeOwned>(from: impl Read) -> impl Iterator<Item = io::Result
 pub struct Service(UnixStream);
 
 impl Service {
-    pub fn order(&self, order: Order) -> io::Result<()> {
-        say(&self.0, &order)
+    pub fn order(&self, order: &Order) -> io::Result<()> {
+        say(&self.0, order)
     }
 }
 
@@ -378,18 +423,16 @@ pub fn join(place: &Place) -> io::Result<Option<Joined>> {
     place.connect()?.map(listen).transpose()
 }
 
-/// What became of a service that is gone without a word.
+/// What is known about the service.
 pub enum Next {
-    /// It is there again.
     Joined(Joined),
-    /// It is about to start again.
+    /// It is about to start.
     Soon,
-    /// It has given up.
+    /// There is none. After one that is gone without a word, this is why.
     Never(String),
 }
 
-/// Looks for the next service after one that is gone without a word.
-pub fn join_next(place: &Place) -> io::Result<Next> {
+pub fn look(place: &Place) -> io::Result<Next> {
     if let Some(joined) = join(place)? {
         return Ok(Next::Joined(joined));
     }
@@ -403,20 +446,12 @@ pub fn join_next(place: &Place) -> io::Result<Next> {
     ))
 }
 
-/// The service, which starts if it does not run. If all was off, it waits for an
-/// order to turn something on.
+/// Starts the service, which waits for one that is about to end. If all was off, it waits
+/// for an order to turn something on.
 pub fn start(place: &Place) -> io::Result<Joined> {
-    if let Some(joined) = join(place)? {
-        return Ok(joined);
-    }
     let (ours, theirs) = UnixStream::pair()?;
-    // This path works even after an update has replaced the program.
-    let mut command = Command::new("/proc/self/exe");
-    command.arg0("oxicaster").arg(MIX);
-    if let Place::Private(socket) = place {
-        command.arg(socket);
-    }
-    let mut service = command
+    let mut service = place
+        .command(MIX)
         // Its first connection: this way it can say why it does not start.
         .stdin(OwnedFd::from(theirs))
         .stdout(Stdio::null())
@@ -432,23 +467,32 @@ pub fn start(place: &Place) -> io::Result<Joined> {
 /// Listens on a thread of its own until the service or `Service` is gone.
 fn listen(stream: UnixStream) -> io::Result<Joined> {
     stream.set_write_timeout(Some(PATIENCE))?;
+    stream.set_read_timeout(Some(GREETING))?;
     let service = Service(stream.try_clone()?);
     let (sender, news) = async_channel::unbounded();
     thread::spawn(move || {
         let mut is_foreign = false;
         for heard in hear(&stream) {
             let news = match heard {
+                Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
+                    let why = if is_foreign {
+                        STILL_RUNNING
+                    } else {
+                        "the service does not answer"
+                    };
+                    // Fails only when nobody listens.
+                    let _ = sender.send_blocking(News::Failed(why.into()));
+                    return;
+                }
                 // Nothing else it says can be understood. Only its end counts.
-                _ if is_foreign => {
-                    if heard.is_err_and(|e| e.kind() == io::ErrorKind::WouldBlock) {
-                        let why = "another service of oxicaster is still running";
-                        // Fails only when nobody listens.
-                        let _ = sender.send_blocking(News::Failed(why.into()));
+                _ if is_foreign => continue,
+                Ok(News::Hello { version: VERSION }) => {
+                    // From now on it speaks only when there is something new.
+                    if stream.set_read_timeout(None).is_err() {
                         return;
                     }
                     continue;
                 }
-                Ok(News::Hello { version: VERSION }) => continue,
                 Ok(News::Hello { .. }) => {
                     is_foreign = true;
                     // Fails only for a wrong time.
@@ -475,8 +519,8 @@ pub fn watch_cards(place: &Place) -> Receiver<Result<Vec<Card>, String>> {
     let place = place.clone();
     let (sender, cards) = async_channel::unbounded();
     thread::spawn(move || {
-        let watch = || {
-            let mut graph = graph::Graph::open(&place)?;
+        let watch = |ground: &Ground| {
+            let mut graph = Graph::open(ground, &place)?;
             let mut told = None;
             while !sender.is_closed() {
                 graph.turn(Some(PAUSE))?;
@@ -490,8 +534,16 @@ pub fn watch_cards(place: &Place) -> Receiver<Result<Vec<Card>, String>> {
             }
             Ok(())
         };
+        let ground = match Ground::new() {
+            Ok(ground) => ground,
+            Err(why) => {
+                // Fails only when nobody listens.
+                let _ = sender.send_blocking(Err(why));
+                return;
+            }
+        };
         // PipeWire may be there again a moment later.
-        while let Err(why) = watch() {
+        while let Err(why) = watch(&ground) {
             if sender.send_blocking(Err(why)).is_err() {
                 return;
             }
