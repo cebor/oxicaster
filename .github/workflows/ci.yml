@@ -58,6 +58,33 @@ jobs:
       - name: Test
         run: cargo test --features remote --locked
 
+  sound:
+    name: Sound on Debian 13
+    runs-on: ubuntu-latest
+    # Its PipeWire 1.4 needs other things than the 1.0 of Ubuntu.
+    container: debian:13
+    timeout-minutes: 60
+    steps:
+      - name: System packages
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends git ca-certificates curl \
+            build-essential pkg-config procps mesa-vulkan-drivers libvulkan1 \
+            libxkbcommon-x11-dev libwayland-dev libfontconfig-dev libx11-xcb-dev \
+            libxcb1-dev libpipewire-0.3-dev clang fonts-dejavu-core \
+            pipewire pipewire-bin wireplumber dbus-daemon
+
+      - uses: actions/checkout@v7
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      - name: Test
+        run: cargo test --test sound --features remote --locked
+
   packages:
     name: tar.gz / deb / AppImage
     runs-on: ubuntu-latest
