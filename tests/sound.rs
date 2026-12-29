@@ -2353,6 +2353,30 @@ fn the_service_runs_while_either_switch_is_on() {
 }
 
 #[test]
+fn the_monitor_says_when_its_sound_card_is_turned_down_itself() {
+    let studio = Studio::new();
+    let (app, pipewire) = (&studio.app, &studio.pipewire);
+    turn_monitor_on(app);
+    let tip = "Plays the stream mix on another sound card as well.";
+    app.shows(tip);
+    // 40 % in the volume controls of the desktops.
+    pipewire.set_card_volume("speakers-playback", 0.064);
+    app.shows("At 40 % in the settings of the system: speakers.");
+    pipewire.mute_card("speakers-playback");
+    let muted = "Muted in the settings of the system: speakers.";
+    app.shows(muted);
+    // Only the chosen one counts.
+    let _headset = pipewire.plug("headset", "0x1111", "0x2222");
+    app.tap_when_shown("#card-headset-playback");
+    app.shows(tip);
+    app.tap("#card-speakers-playback");
+    app.shows(muted);
+    app.tap("#monitor");
+    app.reads("monitor", "Off");
+    app.shows(tip);
+}
+
+#[test]
 fn the_monitor_waits_for_its_sound_card() {
     let studio = Studio::new();
     let (app, pipewire) = (&studio.app, &studio.pipewire);

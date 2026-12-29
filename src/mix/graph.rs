@@ -95,9 +95,9 @@ enum Event {
     Output(u32, i32),
     /// The volume of the pair with this number: the loudest side, and mute.
     Volume(u32, Option<f32>, Option<bool>),
-    /// What a sound card does to the sound before it cuts off what is too loud. 0 when
-    /// it is muted.
-    SoftVolume(u32, f32),
+    /// What a sound card does to the sound before it cuts off what is too loud, 0 when
+    /// it is muted; and how it is set in the settings of the system.
+    CardVolume(u32, Option<f32>, Option<Level>),
     /// The ids of the devices of the pair with this number, one at a time.
     Made(u32, Half, u32),
     /// The id of the device of the Monitor.
@@ -209,10 +209,12 @@ struct Seen {
     output: Option<i32>,
     /// How much the session manager likes it as the default output.
     priority: i32,
-    /// What tells `SoftVolume` and `Output`, for an output of a sound card. The listener ends
+    /// What tells `CardVolume` and `Output`, for an output of a sound card. The listener ends
     /// before what it listens to.
     _heard: Option<(NodeListener, Node)>,
     soft_volume: f32,
+    /// How a sound card is set in the settings of the system, once that is known.
+    level: Option<Level>,
 }
 
 struct Port {
@@ -734,9 +736,10 @@ impl Graph {
                 // Only here, so that both go through the same levels in the same order.
                 send_level(&pair.fader, *level);
             }
-            Event::SoftVolume(id, volume) => {
+            Event::CardVolume(id, soft_volume, level) => {
                 if let Some(node) = self.nodes.get_mut(&id) {
-                    node.soft_volume = volume;
+                    node.soft_volume = soft_volume.unwrap_or(node.soft_volume);
+                    node.level = level.or(node.level);
                 }
             }
             Event::Ended(why) => return Err(format!("PipeWire is gone: {why}")),
@@ -848,16 +851,25 @@ impl Graph {
         cards
     }
 
+    /// The chosen sound card of the Monitor, while that is on.
+    fn monitor_card(&self) -> Option<(u32, &Seen)> {
+        let name = self.monitor.as_ref()?.card.as_ref()?;
+        self.outputs().find(|(_, node)| node.name == *name)
+    }
+
+    /// How the sound card of the Monitor is set itself.
+    pub fn card_level(&self) -> Option<Level> {
+        self.monitor_card()?.1.level
+    }
+
     /// The ports the Monitor takes the stream mix from, and those it plays into.
     fn ends(&self) -> (Vec<u32>, Vec<u32>) {
-        let card = self.monitor.as_ref().and_then(|it| it.card.as_ref());
-        let card = self.outputs().find(|(_, node)| Some(&node.name) == card);
         let ports = |node: Option<u32>, is_source| {
             node.map_or_else(Vec::new, |node| self.ports(node, is_source))
         };
         (
             ports(self.stream_mix(), true),
-            ports(card.map(|(id, _)| id), false),
+            ports(self.monitor_card().map(|(id, _)| id), false),
         )
     }
 
@@ -1500,16 +1512,22 @@ fn find(
                         }
                     })
                     .param(move |_, _, _, _, pod| {
-                        let volume = pod.and_then(read).and_then(|properties| {
-                            if read_switch(&properties, spa::SPA_PROP_softMute) == Some(true) {
-                                return Some(0.0);
-                            }
+                        let Some(properties) = pod.and_then(read) else {
+                            return;
+                        };
+                        let is_on = |key| read_switch(&properties, key) == Some(true);
+                        let soft_volume = if is_on(spa::SPA_PROP_softMute) {
+                            Some(0.0)
+                        } else {
                             loudest_side(&properties, spa::SPA_PROP_softVolumes)
+                        };
+                        let volume = loudest_side(&properties, spa::SPA_PROP_channelVolumes);
+                        let level = volume.map(|volume| Level {
+                            position: f64::from(volume).cbrt(),
+                            is_muted: is_on(spa::SPA_PROP_mute),
                         });
-                        if let Some(volume) = volume {
-                            let event = Event::SoftVolume(id, volume);
-                            events.borrow_mut().push_back(event);
-                        }
+                        let event = Event::CardVolume(id, soft_volume, level);
+                        events.borrow_mut().push_back(event);
                     })
                     .register();
                 node.subscribe_params(&[ParamType::Props]);
@@ -1528,6 +1546,7 @@ fn find(
                     .unwrap_or(0),
                 _heard: heard.flatten(),
                 soft_volume: 1.0,
+                level: None,
             }))
         }
         ObjectType::Port => Some(Found::Port(Port {
