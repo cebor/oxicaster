@@ -1,5 +1,6 @@
 //! A session bus of the test's own with the Background portal of a desktop, as documented at
-//! <https://flatpak.github.io/xdg-desktop-portal/docs/doc-org.freedesktop.portal.Background.html>.
+//! <https://flatpak.github.io/xdg-desktop-portal/docs/doc-org.freedesktop.portal.Background.html>,
+//! and a media player.
 
 use std::collections::HashMap;
 use std::fs;

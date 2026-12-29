@@ -540,7 +540,7 @@ fn command(dir: &Path, program: &str) -> Command {
         .env("XDG_STATE_HOME", dir.join("state"))
         .env("HOME", dir)
         .env("DBUS_SESSION_BUS_ADDRESS", NO_BUS)
-        .env("DBUS_SYSTEM_BUS_ADDRESS", "unix:path=/nonexistent")
+        .env("DBUS_SYSTEM_BUS_ADDRESS", NO_BUS)
         .stdin(Stdio::null())
         .stderr(Stdio::null());
     command

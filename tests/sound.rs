@@ -1136,6 +1136,46 @@ fn media_players_play_on_when_a_virtual_source_goes() {
 }
 
 #[test]
+fn media_players_without_a_place_play_on_when_system_is_renamed() {
+    let bus = Bus::new();
+    let player = Player::new(&bus);
+    let studio = Studio::new_on(&bus.address);
+    let (app, pipewire) = (&studio.app, &studio.pipewire);
+    let _program = pipewire.play_tone_as("firefox", "Firefox", &[]);
+    studio.turn_on();
+    wait_until(|| is_in(app, "firefox", "system"));
+    a_moment();
+    rename(app, "system", "System", "Rest");
+    app.reads("system-name", "Rest");
+    a_moment();
+    a_moment();
+    assert!(!player.was_paused());
+    app.shows("-6 dB");
+}
+
+/// Its own wish outlives every choice of others that is only taken back.
+#[test]
+fn media_players_that_chose_a_virtual_source_themselves_play_on() {
+    let bus = Bus::new();
+    let player = Player::new(&bus);
+    let studio = Studio::new_on(&bus.address);
+    let (app, pipewire) = (&studio.app, &studio.pipewire);
+    studio.turn_on();
+    let _program = pipewire.play_tone_as("vlc", "VLC", &["--target", "oxicaster.chat"]);
+    wait_until(|| is_in(app, "vlc", "chat"));
+    a_moment();
+    let heard = pipewire.record("speakers-capture");
+    studio.turn_off();
+    a_moment();
+    assert!(!player.was_paused());
+    assert!(is_heard(&heard, 0.5));
+    // From now on it follows the default output, as after every device that went away.
+    studio.turn_on();
+    wait_until(|| is_in(app, "vlc", "system"));
+    app.reads("system-sound", "System: -6 dB");
+}
+
+#[test]
 fn another_output_is_noticed_while_others_connect() {
     let studio = Studio::new();
     studio.turn_on();
