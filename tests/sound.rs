@@ -1359,6 +1359,8 @@ fn what_the_desktop_turned_off_stays_off() {
 fn what_never_started_does_not_start_at_login() {
     let studio = Studio::new();
     studio.pipewire.kill();
+    // This moves the switch.
+    studio.app.shows_part("No live displays");
     studio.app.tap("#virtual-sources");
     studio.app.shows("Off: PipeWire does not answer.");
     a_moment();
