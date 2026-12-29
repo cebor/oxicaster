@@ -337,7 +337,7 @@ impl Oxicaster {
                             this.remove_source(key.clone(), window, cx);
                         }))
                         .child(icon("x", theme::text_muted()))
-                        .child("Remove"))
+                        .child(said("remove-source-text", "Remove")))
                 }
             });
         Some(floating(list))
@@ -380,7 +380,8 @@ impl Oxicaster {
                     .child(name.to_owned())
                     .child(div().w(px(1.0)).h(px(18.0)).bg(theme::text()))
                     .when(name.is_empty(), |s| {
-                        s.text_color(theme::text_muted()).child("Name")
+                        s.text_color(theme::text_muted())
+                            .child(said("source-name-hint", "Name"))
                     }),
             )
     }

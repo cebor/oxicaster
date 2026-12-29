@@ -123,10 +123,7 @@ impl Studio {
 
     fn kill_service(&self) {
         for id in self.services() {
-            let killed = std::process::Command::new("kill")
-                .args(["-KILL", &id])
-                .status();
-            assert!(killed.unwrap().success());
+            kill(&id);
         }
         wait_until(|| self.services().is_empty());
     }
@@ -368,6 +365,10 @@ fn the_app_warns_when_they_are_too_loud_together() {
     app.shows(TOO_LOUD);
     // Turning the Streamer X itself down is enough too.
     pipewire.set_card_volume("streamer-playback", 0.5);
+    app.loses(TOO_LOUD);
+    pipewire.set_card_volume("streamer-playback", 1.0);
+    app.shows(TOO_LOUD);
+    pipewire.mute_card("streamer-playback");
     app.loses(TOO_LOUD);
     app.reads("music-sound", "Music: -2 dB");
 }
@@ -801,6 +802,28 @@ fn the_programs_of_a_removed_virtual_source_go_to_system() {
     app.shows("-6 dB");
     assert!(is_in(app, "firefox", "system"));
     app.loses("On another sound card");
+}
+
+/// Also one that chose it by itself, which nobody has assigned.
+#[test]
+fn a_program_that_chose_a_removed_virtual_source_goes_to_system() {
+    let studio = Studio::new();
+    let (app, pipewire) = (&studio.app, &studio.pipewire);
+    studio.turn_on();
+    // System does not get it by itself then.
+    pipewire.choose_output("speakers-playback");
+    let _program = pipewire.play_tone_as("vlc", "VLC", &["--target", "oxicaster.chat"]);
+    wait_until(|| is_in(app, "vlc", "chat"));
+    app.shows("-6 dB");
+    app.tap("#chat-name");
+    app.tap_when_shown("#remove-source");
+    app.shows("Remove Chat? Its programs play on through System: VLC.");
+    app.tap("#confirm");
+    app.ctl(&["wait-gone", "#chat"]);
+    wait_until(|| is_in(app, "vlc", "system"));
+    wait_until(|| !pipewire.has("oxicaster.chat"));
+    a_moment();
+    app.reads("system-sound", "System: -6 dB");
 }
 
 #[test]

@@ -11,7 +11,7 @@ use std::time::Instant;
 
 use serde_json::Value;
 
-use super::{Scratch, WAIT, sine, tone, with_the_test};
+use super::{Scratch, WAIT, kill, sine, tone, with_the_test};
 
 /// No module finds hardware here. The driver keeps the time in place of a real
 /// sound card.
@@ -135,9 +135,7 @@ impl PipeWire {
 
     /// Ends it as a crash does.
     pub fn kill(&self) {
-        let id = self._daemon.0.id().to_string();
-        let killed = Command::new("kill").args(["-KILL", &id]).status();
-        assert!(killed.unwrap().success());
+        kill(&self._daemon.0.id().to_string());
     }
 
     pub fn socket(&self) -> PathBuf {
@@ -312,6 +310,10 @@ impl PipeWire {
         let sides = format!("[ {volume} {volume} ]");
         let properties = format!("{{ channelVolumes = {sides}, softVolumes = {sides} }}");
         self.set(name, &properties);
+    }
+
+    pub fn mute_card(&self, name: &str) {
+        self.set(name, "{ mute = true, softMute = true }");
     }
 
     fn set(&self, name: &str, properties: &str) {
