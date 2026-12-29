@@ -523,16 +523,12 @@ impl Oxicaster {
                     )
                     .child(
                         div()
-                            .h(Sizes::new(window).mixer)
+                            // The button below is higher than the label of a fader.
+                            .h(Sizes::new(window).mixer - px(12.0))
                             .w(px(40.0))
                             .child(graph::meter(peaks)),
                     )
-                    .child(
-                        div()
-                            .text_size(SMALL)
-                            .text_color(theme::text_muted())
-                            .child(text!("Peak")),
-                    ),
+                    .child(self.monitor_button(cx)),
             )
     }
 

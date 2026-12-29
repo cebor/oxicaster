@@ -1,5 +1,5 @@
-//! Measures how loud the Virtual sources are. A device that nobody is shown gets a
-//! copy of their sound behind the faders. Only its peaks are kept.
+//! Measures how loud the Virtual sources and the Monitor are. A device that nobody is
+//! shown gets a copy of their sound behind the faders. Only its peaks are kept.
 //!
 //! The device has a connection of its own. PipeWire lets a connection that sets up a
 //! device wait until that has answered, so nobody can do it for himself.
@@ -32,30 +32,38 @@ const PACE: Duration = Duration::from_nanos(1_000_000_000 / 30);
 /// How long too loud a moment is told, so that it can be read.
 const HOLD: Duration = Duration::from_secs(2);
 
-const CHANNELS: usize = MOST * SIDES;
+/// The slot of the Monitor, behind those of the Virtual sources.
+pub const MONITOR: usize = MOST;
+
+const SLOTS: usize = MOST + 1;
+
+const CHANNELS: usize = SLOTS * SIDES;
 
 /// The highest samples since they were taken last, from 0. The thread of the sound
 /// writes them and must never wait. For such numbers, the order of the bits is
 /// that of the numbers.
 #[derive(Default)]
 struct Peaks {
-    slots: [AtomicU32; MOST],
-    /// Of all of them together.
+    slots: [AtomicU32; SLOTS],
+    /// Of all Virtual sources together.
     sum: AtomicU32,
 }
 
 impl Peaks {
     fn add(&self, sound: &[u8]) {
-        let mut slots = [0.0_f32; MOST];
+        let mut slots = [0.0_f32; SLOTS];
         let mut highest = 0.0_f32;
         for frame in sound.as_chunks::<4>().0.as_chunks::<CHANNELS>().0 {
             let mut sum = [0.0; SIDES];
-            for (slot, sides) in slots.iter_mut().zip(frame.as_chunks::<SIDES>().0) {
+            let sounds = frame.as_chunks::<SIDES>().0;
+            for (i, (slot, sides)) in slots.iter_mut().zip(sounds).enumerate() {
                 for (sum, sample) in sum.iter_mut().zip(sides) {
                     let sample = f32::from_le_bytes(*sample);
                     // Leaves out what is not a number.
                     *slot = slot.max(sample.abs());
-                    *sum += sample;
+                    if i != MONITOR {
+                        *sum += sample;
+                    }
                 }
             }
             highest = sum
@@ -141,13 +149,13 @@ pub struct Levels {
     stream: StreamRc,
     peaks: Arc<Peaks>,
     /// In dBFS, by slot.
-    now: [f32; MOST],
+    now: [f32; SLOTS],
     too_loud_until: Option<Instant>,
     next: Instant,
 }
 
 impl Levels {
-    /// Makes the device. Each Virtual source is wired to the two ports of its slot.
+    /// Makes the device. Each fader is wired to the two ports of its slot.
     pub fn new(core: CoreRc) -> Result<Self, pipewire::Error> {
         let properties = properties! {
             *keys::NODE_NAME => NAME,
@@ -189,7 +197,7 @@ impl Levels {
             _listener: listener,
             stream,
             peaks,
-            now: [SILENCE; MOST],
+            now: [SILENCE; SLOTS],
             too_loud_until: None,
             next: Instant::now(),
         })
@@ -205,8 +213,8 @@ impl Levels {
         self.next
     }
 
-    /// Takes the new levels when it is time. `volume` is that of the device all of
-    /// them play into, which counts before the sound is cut off.
+    /// Takes the new levels when it is time. `volume` is that of the device all Virtual
+    /// sources play into, which counts before the sound is cut off.
     pub fn turn(&mut self, volume: f32) {
         let time = Instant::now();
         if time < self.next {

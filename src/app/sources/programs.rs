@@ -311,14 +311,14 @@ impl Oxicaster {
 
     /// Moves a program to a Virtual source.
     fn put(&mut self, key: &str, place: String, cx: &mut Context<Self>) {
-        if let super::Phase::On(state) = &mut self.mixing.phase
+        if let Some(state) = self.mixing.state_mut()
             && let Some(program) = state.programs.iter_mut().find(|found| found.key == key)
             && program.place.as_ref() != Some(&place)
         {
             // The service says the same in a moment.
             program.place = Some(place.clone());
             let program = key.into();
-            self.order(Order::Assign { program, place });
+            self.order(Order::Assign { program, place }, cx);
             cx.notify();
         }
     }

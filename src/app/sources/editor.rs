@@ -183,7 +183,7 @@ impl Oxicaster {
             return;
         };
         if takes_name && let (Some(key), Some(Ok(name))) = (editor.key, name) {
-            self.order(Order::Rename(key, name));
+            self.order(Order::Rename(key, name), cx);
         }
         cx.notify();
     }
@@ -214,7 +214,7 @@ impl Oxicaster {
             Some(Ok(name)) => {
                 if editor.key.is_none() {
                     let icon = editor.icon;
-                    self.order(Order::Add { name, icon });
+                    self.order(Order::Add { name, icon }, cx);
                 }
                 self.leave_editor(true, window, cx);
             }
@@ -253,7 +253,7 @@ impl Oxicaster {
         };
         editor.icon = icon;
         if let Some(key) = editor.key.clone() {
-            self.order(Order::Draw(key, icon));
+            self.order(Order::Draw(key, icon), cx);
         }
         cx.notify();
     }
@@ -269,7 +269,7 @@ impl Oxicaster {
             self.ask(Asked::Remove(key), window, cx);
         } else {
             window.focus(&self.focus, cx);
-            self.order(Order::Remove(key));
+            self.order(Order::Remove(key), cx);
         }
     }
 

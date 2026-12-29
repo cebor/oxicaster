@@ -1,7 +1,8 @@
-//! The Virtual sources, below the mixer in place of the effects. The service
-//! looks after them (`mix`); this shows what it says and tells it what to do.
+//! The Virtual sources and the Monitor, below the mixer in place of the effects. The
+//! service looks after them (`mix`); this shows what it says and tells it what to do.
 
 mod editor;
+mod monitor;
 mod programs;
 
 use std::cell::RefCell;
@@ -10,14 +11,19 @@ use std::rc::Rc;
 
 use gpui::{
     AnyElement, App, Context, Div, FocusHandle, FontWeight, KeyDownEvent, MouseButton,
-    MouseDownEvent, Pixels, Role, Stateful, Task, Window, accesskit, div, prelude::*, px, relative,
+    MouseDownEvent, Pixels, Rgba, Role, SharedString, Stateful, Task, Window, accesskit, div,
+    prelude::*, px, relative,
 };
 
 use super::controls::Asked;
 use super::mixer::{Look, Sizes, track};
-use super::parts::{BODY, LARGE, any, icon, knob, lit, panel, pressable, said, tab, toggled};
+use super::parts::{
+    BODY, LARGE, any, focusable, icon, knob, lit, panel, pressable, said, tab, toggled,
+};
 use super::{Oxicaster, Page, graph, theme};
-use crate::mix::{self, Icon, Level, News, Order, Place, Sound, State, VirtualSource};
+use crate::mix::{
+    self, Icon, Level, MONITOR, Monitor, News, Order, Place, Saved, Sound, State, VirtualSource,
+};
 use crate::settings::Source;
 use crate::sound::SILENCE;
 
@@ -26,20 +32,36 @@ use crate::sound::SILENCE;
 pub enum Lower {
     Effects,
     VirtualSources,
+    Monitor,
 }
 
-#[derive(PartialEq)]
+/// What can be turned on and off by itself.
+#[derive(Clone, Copy, PartialEq)]
+enum Switched {
+    VirtualSources,
+    Monitor,
+}
+
+#[derive(Clone, Copy, PartialEq)]
 enum Phase {
     Off,
-    /// The service has not said yet how it is.
+    /// The service has not said yet that it is on.
     Starting,
-    On(State),
+    On,
     Stopping,
+}
+
+#[derive(Default)]
+struct Switch {
+    /// What the service was asked for and has not said yet.
+    wants: Option<bool>,
+    /// Why it is off although it should not be.
+    trouble: Option<String>,
 }
 
 /// The fader in the hand.
 struct Pull {
-    /// The key of its Virtual source.
+    /// The key of its Virtual source, or `MONITOR`.
     key: String,
     from: Pixels,
     travel: Pixels,
@@ -52,12 +74,19 @@ struct Pull {
 pub struct Mixing {
     /// `None` where there is no PipeWire to mix in.
     place: Option<Place>,
-    phase: Phase,
     /// The way to the service, while there is one.
     joined: Option<(mix::Service, Task<()>)>,
-    /// Why the Virtual sources are off although they should not be.
-    trouble: Option<String>,
-    /// What they sound like now. `None` while that is not shown.
+    /// What the service said last.
+    told: Option<State>,
+    /// Whether it has not said yet what was on before the app was opened.
+    is_resuming: bool,
+    sources: Switch,
+    monitor_switch: Switch,
+    /// The settings of the Monitor, also while there is no service. Whether it is on
+    /// is said by `phase`.
+    monitor: Monitor,
+    cards: Option<monitor::Cards>,
+    /// How loud everything is now. `None` while that is not shown.
     sound: Option<Sound>,
     pull: Option<Pull>,
     /// The places a program can go to, while they are open.
@@ -80,9 +109,13 @@ impl Mixing {
     pub fn new(place: Option<Place>, cx: &mut App) -> Self {
         Self {
             place,
-            phase: Phase::Off,
             joined: None,
-            trouble: None,
+            told: None,
+            is_resuming: false,
+            sources: Switch::default(),
+            monitor_switch: Switch::default(),
+            monitor: Monitor::default(),
+            cards: None,
             sound: None,
             pull: None,
             menu: None,
@@ -110,11 +143,42 @@ impl Mixing {
         self.editor = None;
     }
 
-    fn state(&self) -> Option<&State> {
-        match &self.phase {
-            Phase::On(state) => Some(state),
-            _ => None,
+    fn switch(&self, which: Switched) -> &Switch {
+        match which {
+            Switched::VirtualSources => &self.sources,
+            Switched::Monitor => &self.monitor_switch,
         }
+    }
+
+    fn switch_mut(&mut self, which: Switched) -> &mut Switch {
+        match which {
+            Switched::VirtualSources => &mut self.sources,
+            Switched::Monitor => &mut self.monitor_switch,
+        }
+    }
+
+    fn phase(&self, which: Switched) -> Phase {
+        let is_on = self.told.as_ref().is_some_and(|state| match which {
+            Switched::VirtualSources => state.is_on,
+            Switched::Monitor => state.monitor.is_on,
+        });
+        match self.switch(which).wants {
+            Some(true) => Phase::Starting,
+            Some(false) => Phase::Stopping,
+            None if is_on => Phase::On,
+            None => Phase::Off,
+        }
+    }
+
+    /// What the service said, while the Virtual sources are on.
+    fn state(&self) -> Option<&State> {
+        let is_on = self.phase(Switched::VirtualSources) == Phase::On;
+        self.told.as_ref().filter(|_| is_on)
+    }
+
+    fn state_mut(&mut self) -> Option<&mut State> {
+        let is_on = self.phase(Switched::VirtualSources) == Phase::On;
+        self.told.as_mut().filter(|_| is_on)
     }
 
     /// Whether all of them together are cut off at the Streamer X now.
@@ -123,13 +187,56 @@ impl Mixing {
             && self.sound.as_ref().is_some_and(|sound| sound.is_too_loud)
     }
 
+    /// The level of a Virtual source or of the Monitor, while that is on.
     fn level(&self, key: &str) -> Option<Level> {
+        if key == MONITOR {
+            let is_on = self.phase(Switched::Monitor) == Phase::On;
+            return is_on.then_some(self.monitor.level);
+        }
         let sources = &self.state()?.sources;
         let source = sources.iter().find(|source| source.key == key)?;
         Some(source.level)
     }
 
-    fn turn_on(&mut self, state: State, cx: &mut App) {
+    fn level_mut(&mut self, key: &str) -> Option<&mut Level> {
+        if key == MONITOR {
+            let is_on = self.phase(Switched::Monitor) == Phase::On;
+            return is_on.then_some(&mut self.monitor.level);
+        }
+        let mut sources = self.state_mut()?.sources.iter_mut();
+        let source = sources.find(|source| source.key == key)?;
+        Some(&mut source.level)
+    }
+
+    fn take(&mut self, state: State, cx: &mut App) {
+        let is_first = std::mem::take(&mut self.is_resuming);
+        for (switch, is_on) in [
+            (&mut self.sources, state.is_on),
+            (&mut self.monitor_switch, state.monitor.is_on),
+        ] {
+            // Another answer is of before it heard what is wanted.
+            switch.wants.take_if(|wants| is_first || *wants == is_on);
+        }
+        self.monitor = state.monitor.clone();
+        self.told = Some(state);
+        self.tidy(cx);
+    }
+
+    /// Lets go of what belongs to something that is gone, and gives the new ones
+    /// what they need.
+    fn tidy(&mut self, cx: &mut App) {
+        if self.level(MONITOR).is_none() {
+            self.pull.take_if(|pull| pull.key == MONITOR);
+        }
+        let is_on = self.phase(Switched::VirtualSources) == Phase::On;
+        let Some(state) = self.told.as_ref().filter(|_| is_on) else {
+            self.pull.take_if(|pull| pull.key != MONITOR);
+            self.close_all();
+            self.pointed = None;
+            self.chips.clear();
+            self.names.clear();
+            return;
+        };
         let is_there = |key: &String| state.programs.iter().any(|program| program.key == *key);
         self.chips.retain(|key, _| is_there(key));
         self.pointed.take_if(|key| !is_there(key));
@@ -143,7 +250,8 @@ impl Mixing {
         let sources = &state.sources;
         let is_there = |key: &String| sources.iter().any(|source| source.key == *key);
         self.names.retain(|key, _| is_there(key));
-        self.pull.take_if(|pull| !is_there(&pull.key));
+        self.pull
+            .take_if(|pull| pull.key != MONITOR && !is_there(&pull.key));
         self.editor.take_if(|editor| match &editor.key {
             Some(key) => !is_there(key),
             None => sources.len() >= mix::MOST,
@@ -154,23 +262,27 @@ impl Mixing {
                 self.names.insert(source.key.clone(), focus);
             }
         }
-        self.phase = Phase::On(state);
     }
 
-    fn turn_off(&mut self) {
-        self.phase = Phase::Off;
+    /// Goes on without a service.
+    fn leave(&mut self, cx: &mut App) {
         self.joined = None;
+        self.told = None;
+        self.is_resuming = false;
+        self.sources.wants = None;
+        self.monitor_switch.wants = None;
         self.sound = None;
-        self.pull = None;
-        self.close_all();
-        self.pointed = None;
-        self.chips.clear();
-        self.names.clear();
+        self.tidy(cx);
     }
 
-    fn fail(&mut self, why: String) {
-        self.turn_off();
-        self.trouble = Some(why);
+    /// The same, and what was on says why it no longer is.
+    fn fail(&mut self, why: &str, cx: &mut App) {
+        for which in [Switched::VirtualSources, Switched::Monitor] {
+            if self.phase(which) != Phase::Off {
+                self.switch_mut(which).trouble = Some(why.to_owned());
+            }
+        }
+        self.leave(cx);
     }
 }
 
@@ -216,14 +328,24 @@ impl Oxicaster {
         let Some(place) = &self.mixing.place else {
             return;
         };
+        // The service says it if they cannot be read.
+        let saved = Saved::read(place).unwrap_or_default();
+        let was_on = saved.is_on || saved.monitor.is_on;
         let joined = match mix::join(place) {
-            Ok(None) if mix::was_on(place) => mix::start(place).map(Some),
+            Ok(None) if was_on => mix::start(place).map(Some),
             joined => joined,
         };
+        let mixing = &mut self.mixing;
+        mixing.sources.wants = saved.is_on.then_some(true);
+        mixing.monitor_switch.wants = saved.monitor.is_on.then_some(true);
+        mixing.monitor = saved.monitor;
         match joined {
-            Ok(Some(joined)) => self.follow_mixing(joined, cx),
+            Ok(Some(joined)) => {
+                mixing.is_resuming = true;
+                self.follow_mixing(joined, cx);
+            }
             Ok(None) => {}
-            Err(e) => self.mixing.fail(e.to_string()),
+            Err(e) => mixing.fail(&e.to_string(), cx),
         }
     }
 
@@ -232,8 +354,6 @@ impl Oxicaster {
         (service, news): (mix::Service, async_channel::Receiver<News>),
         cx: &mut Context<Self>,
     ) {
-        self.mixing.phase = Phase::Starting;
-        self.mixing.trouble = None;
         let taking = cx.spawn(async move |this, cx| {
             loop {
                 let news = news.recv().await.ok();
@@ -257,9 +377,7 @@ impl Oxicaster {
     fn take_mixing(&mut self, news: Option<News>, cx: &mut Context<Self>) {
         let mixing = &mut self.mixing;
         match news {
-            // Of before it heard that it shall stop.
-            Some(News::State(_)) if mixing.phase == Phase::Stopping => {}
-            Some(News::State(state)) => mixing.turn_on(state, cx),
+            Some(News::State(state)) => mixing.take(state, cx),
             // It may have been on its way when the display was closed.
             Some(News::Sound(sound)) => {
                 if let Some(known) = &mut mixing.sound {
@@ -268,11 +386,18 @@ impl Oxicaster {
             }
             Some(News::Hello { .. }) => {}
             Some(News::Stopped) => {
-                mixing.turn_off();
-                mixing.trouble = None;
+                let both = [Switched::VirtualSources, Switched::Monitor];
+                let wanted = both.map(|which| (which, mixing.switch(which).wants));
+                mixing.leave(cx);
+                for (which, wants) in wanted {
+                    // It had ended before it could hear of it.
+                    if wants == Some(true) {
+                        self.turn(which, true, cx);
+                    }
+                }
             }
-            Some(News::Failed(why)) => mixing.fail(why),
-            None => mixing.fail("their service ended".into()),
+            Some(News::Failed(why)) => mixing.fail(&why, cx),
+            None => mixing.fail("the service ended", cx),
         }
         if let Some(Asked::Remove(key)) = &self.asking
             && self.mixing.remove_question(key).is_none()
@@ -281,67 +406,90 @@ impl Oxicaster {
         }
     }
 
-    /// Has the levels measured as long as they are shown.
-    pub(super) fn watch_mixing(&mut self) {
-        let is_on = self.mixing.state().is_some();
-        let is_shown = is_on && self.page == Page::Mixer && self.mirror.tree().is_some();
+    /// Has the levels measured and the sound cards looked for as long as they are shown.
+    pub(super) fn watch_mixing(&mut self, cx: &mut Context<Self>) {
+        let is_mixer = self.page == Page::Mixer && self.mirror.tree().is_some();
+        self.watch_cards(is_mixer && self.lower == Lower::Monitor, cx);
+        let both = [Switched::VirtualSources, Switched::Monitor];
+        let is_on = both.map(|which| self.mixing.phase(which) == Phase::On);
+        let is_shown = is_mixer && is_on.contains(&true);
         if self.mixing.sound.is_some() != is_shown {
             self.mixing.sound = is_shown.then(Sound::default);
-            // A service that ends needs no order.
-            if is_on {
-                self.order(Order::Watch(is_shown));
-            }
+            self.order(Order::Watch(is_shown), cx);
         }
     }
 
-    fn flip_mixing(&mut self, cx: &mut Context<Self>) {
-        match self.mixing.phase {
-            Phase::Off => {
-                let Some(place) = &self.mixing.place else {
-                    return;
-                };
-                match mix::start(place) {
-                    Ok(joined) => self.follow_mixing(joined, cx),
-                    Err(e) => self.mixing.fail(e.to_string()),
-                }
+    fn flip_mixing(&mut self, which: Switched, window: &mut Window, cx: &mut Context<Self>) {
+        match self.mixing.phase(which) {
+            Phase::Off if which == Switched::Monitor && !self.mixing.monitor.is_warned => {
+                self.ask(Asked::TurnMonitorOn, window, cx);
             }
-            Phase::On(_) => {
+            Phase::Off => self.turn(which, true, cx),
+            Phase::On => {
                 self.close_editor(true, cx);
-                self.mixing.pull = None;
-                self.mixing.close_all();
-                self.order(Order::Stop);
-                if self.mixing.joined.is_some() {
-                    self.mixing.phase = Phase::Stopping;
-                }
+                self.turn(which, false, cx);
             }
             Phase::Starting | Phase::Stopping => {}
         }
+    }
+
+    pub(super) fn turn_monitor_on(&mut self, cx: &mut Context<Self>) {
+        self.turn(Switched::Monitor, true, cx);
+    }
+
+    /// Turns something on or off, with the service that it needs.
+    fn turn(&mut self, which: Switched, on: bool, cx: &mut Context<Self>) {
+        let Some(place) = &self.mixing.place else {
+            return;
+        };
+        let service = if self.mixing.joined.is_none() {
+            Some(mix::start(place))
+        } else {
+            None
+        };
+        let switch = self.mixing.switch_mut(which);
+        switch.wants = Some(on);
+        switch.trouble = None;
+        match service {
+            Some(Ok(joined)) => self.follow_mixing(joined, cx),
+            Some(Err(e)) => self.mixing.fail(&e.to_string(), cx),
+            None => {}
+        }
+        match which {
+            Switched::VirtualSources => self.order(Order::Turn(on), cx),
+            Switched::Monitor => {
+                // It may have been chosen while there was no service.
+                if let Some(card) = self.mixing.monitor.card.clone().filter(|_| on) {
+                    self.order(Order::Choose(card), cx);
+                }
+                self.order(Order::TurnMonitor(on), cx);
+            }
+        }
+        self.mixing.tidy(cx);
         cx.notify();
     }
 
-    pub(super) fn order(&mut self, order: Order) {
+    pub(super) fn order(&mut self, order: Order, cx: &mut Context<Self>) {
         if let Some((service, _)) = &self.mixing.joined
             && let Err(e) = service.order(order)
         {
-            self.mixing
-                .fail(format!("their service does not answer: {e}"));
+            let why = format!("the service does not answer: {e}");
+            self.mixing.fail(&why, cx);
         }
     }
 
     fn slide(&mut self, key: String, position: f64, cx: &mut Context<Self>) {
-        if let Phase::On(state) = &mut self.mixing.phase
-            && let Some(source) = state.sources.iter_mut().find(|source| source.key == key)
-        {
+        if let Some(level) = self.mixing.level_mut(&key) {
             // The service says the same in a moment.
-            source.level.position = position;
-            self.order(Order::Slide(key, position));
+            level.position = position;
+            self.order(Order::Slide(key, position), cx);
             cx.notify();
         }
     }
 
     fn flip_mute(&mut self, key: &str, cx: &mut Context<Self>) {
         if let Some(level) = self.mixing.level(key) {
-            self.order(Order::Mute(key.into(), !level.is_muted));
+            self.order(Order::Mute(key.into(), !level.is_muted), cx);
             cx.notify();
         }
     }
@@ -430,7 +578,6 @@ impl Oxicaster {
         // As high as the effects.
         let height = sizes.tiles + sizes.effects + px(58.0);
         let mixing = &self.mixing;
-        let is_on = matches!(mixing.phase, Phase::Starting | Phase::On(_));
         panel()
             .flex_none()
             .gap(sizes.gap)
@@ -444,7 +591,7 @@ impl Oxicaster {
                         said("virtual-title", "Virtual sources").font_weight(FontWeight::SEMIBOLD),
                     )
                     .when(mixing.place.is_some(), |row| {
-                        row.child(self.mixing_switch(is_on, cx))
+                        row.child(self.mixing_switch(Switched::VirtualSources, cx))
                     })
                     .child(div().flex_1().min_w_0().child(self.mixing_hint(window)))
                     .children(self.elsewhere(cx))
@@ -454,26 +601,34 @@ impl Oxicaster {
                             .map(|state| self.add_source(state.sources.len(), cx)),
                     ),
             )
-            .child(match &mixing.phase {
-                Phase::On(state) => div().flex().gap_2().h(height).children(
+            .child(match mixing.state() {
+                Some(state) => div().flex().gap_2().h(height).children(
                     state
                         .sources
                         .iter()
                         .map(|source| self.virtual_source(source, height, window, cx)),
                 ),
-                _ => explanation(height),
+                None => explanation(height),
             })
     }
 
-    fn mixing_switch(&self, is_on: bool, cx: &mut Context<Self>) -> Stateful<Div> {
-        let words = match self.mixing.phase {
-            Phase::Off => "Off",
-            Phase::Starting => "Starting",
-            Phase::On(_) => "On",
-            Phase::Stopping => "Stopping",
+    fn mixing_switch(&self, which: Switched, cx: &mut Context<Self>) -> Stateful<Div> {
+        let (words, is_on) = match self.mixing.phase(which) {
+            Phase::Off => ("Off", false),
+            Phase::Starting => ("Starting", true),
+            Phase::On => ("On", true),
+            Phase::Stopping => ("Stopping", false),
         };
-        pressable("virtual-sources", Role::Switch)
-            .aria_label("Virtual sources")
+        let (id, label, color) = match which {
+            Switched::VirtualSources => (
+                "virtual-sources",
+                "Virtual sources",
+                theme::source(Source::Usb1),
+            ),
+            Switched::Monitor => ("monitor", "Monitor", theme::text()),
+        };
+        pressable(id, Role::Switch)
+            .aria_label(label)
             .aria_toggled(toggled(is_on))
             .flex()
             .items_center()
@@ -484,24 +639,16 @@ impl Oxicaster {
             .border_1()
             .border_color(gpui::transparent_black())
             .hover(|s| s.bg(theme::raised_hover()))
-            .on_click(cx.listener(|this, _, _, cx| this.flip_mixing(cx)))
-            .child(knob(is_on, theme::source(Source::Usb1)))
-            .child(said("virtual-sources-text", words))
+            .on_click(cx.listener(move |this, _, window, cx| this.flip_mixing(which, window, cx)))
+            .child(knob(is_on, color))
+            .child(said(format!("{id}-text"), words))
     }
 
     /// The most important thing to know now.
     fn mixing_hint(&self, window: &Window) -> AnyElement {
-        let quiet = |words: String| {
-            any(said("hint", words)
-                .text_size(px(13.0))
-                .text_color(theme::text_muted())
-                .truncate())
-        };
-        let warning = if self.mixing.place.is_none() {
-            return quiet(
-                "Unavailable: a simulated device has no PipeWire. --pipewire names one.".into(),
-            );
-        } else if let Some(why) = &self.mixing.trouble {
+        warning(if self.mixing.place.is_none() {
+            return quiet(UNAVAILABLE);
+        } else if let Some(why) = &self.mixing.sources.trouble {
             format!("Off: {why}.")
         } else {
             match self.mixing.state() {
@@ -531,11 +678,9 @@ impl Oxicaster {
                         .collect();
                     return match muted[..] {
                         [] if state.programs.is_empty() => {
-                            quiet("Programs appear here when they play sound.".into())
+                            quiet("Programs appear here when they play sound.")
                         }
-                        [] => {
-                            quiet("Drag a program to its place, or click it and choose one.".into())
-                        }
+                        [] => quiet("Drag a program to its place, or click it and choose one."),
                         [name] => quiet(format!(
                             "{name} is muted here. A recording of it still has its sound."
                         )),
@@ -547,10 +692,7 @@ impl Oxicaster {
                 }
                 None => return any(div()),
             }
-        };
-        any(said("hint", warning)
-            .text_color(theme::warning())
-            .truncate())
+        })
     }
 
     fn virtual_source(
@@ -569,8 +711,17 @@ impl Oxicaster {
         } else {
             color
         };
+        let strip = Strip {
+            key,
+            name,
+            level: *level,
+            color,
+            is_usable: true,
+        };
+        let sound = self.mixing.sound.as_ref();
+        let sound = sound.and_then(|sound| sound.levels.get(key).copied());
         div()
-            .id(gpui::SharedString::from(key.clone()))
+            .id(SharedString::from(key.clone()))
             .accessibility_id(key.clone())
             .role(Role::Group)
             .aria_label(name.clone())
@@ -593,7 +744,7 @@ impl Oxicaster {
                     .items_center()
                     .h(px(26.0))
                     .child(self.source_name(source, ink, cx))
-                    .child(mute(source, cx)),
+                    .child(mute(&strip, cx)),
             )
             .child(
                 div()
@@ -601,17 +752,15 @@ impl Oxicaster {
                     .min_h_0()
                     .flex()
                     .gap_2()
-                    .child(self.level_fader(source, height - px(50.0), window, cx))
-                    .child(self.level_now(source, height - px(50.0)))
+                    .child(self.level_fader(&strip, height - px(50.0), window, cx))
+                    .child(self.level_now(&strip, sound, height - px(50.0)))
                     .child(self.programs_in(key, height > ROOMY, cx)),
             )
     }
 
     /// How loud it is now, beside its fader.
-    fn level_now(&self, source: &VirtualSource, height: Pixels) -> Stateful<Div> {
-        let VirtualSource { key, name, .. } = source;
-        let sound = self.mixing.sound.as_ref();
-        let level = sound.and_then(|sound| sound.levels.get(key).copied());
+    fn level_now(&self, strip: &Strip, level: Option<f32>, height: Pixels) -> Stateful<Div> {
+        let Strip { key, name, .. } = strip;
         let words = match level {
             Some(level) if level > SILENCE => format!("{name}: {level:.0} dB"),
             Some(_) => format!("{name}: silent"),
@@ -619,7 +768,7 @@ impl Oxicaster {
         };
         let id = format!("{key}-sound-text");
         div()
-            .id(gpui::SharedString::from(id.clone()))
+            .id(SharedString::from(id.clone()))
             .accessibility_id(id)
             .role(Role::Label)
             .aria_label(words)
@@ -628,22 +777,25 @@ impl Oxicaster {
             .mt(px(25.0))
             .h(height - px(24.0))
             .w(px(if height > ROOMY { 14.0 } else { 6.0 }))
-            .child(graph::level_bar(level, theme::source(Source::Usb1)))
+            .child(graph::level_bar(level, strip.color))
     }
 
     fn level_fader(
         &self,
-        source: &VirtualSource,
+        strip: &Strip,
         height: Pixels,
         window: &Window,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
-        let VirtualSource {
-            key, name, level, ..
-        } = source;
+        let &Strip {
+            key,
+            name,
+            level,
+            color,
+            is_usable,
+        } = strip;
         // A large window gives the room to larger faders, not to emptiness.
         let is_big = height > ROOMY;
-        let color = theme::source(Source::Usb1);
         let look = Look {
             color: if level.is_muted {
                 theme::unlit()
@@ -657,27 +809,51 @@ impl Oxicaster {
         };
         let cap = px(if is_big { 22.0 } else { 14.0 });
         let travel = look.track - cap;
-        let pull = self.mixing.pull.as_ref().filter(|pull| pull.key == *key);
+        let pull = self.mixing.pull.as_ref().filter(|pull| pull.key == key);
         let held = pull.and_then(|pull| pull.position);
         let position = held.unwrap_or(level.position);
         let drawn = self
             .motors
             .drive(format!("{key}-level"), position, held.is_some(), window);
+        let role = if is_usable { Role::Slider } else { Role::Meter };
+        let body = focusable(format!("{key}-level"), role)
+            .aria_label(format!("Level of {name}"))
+            .aria_min_numeric_value(0.0)
+            .aria_max_numeric_value(100.0)
+            .aria_numeric_value((position * 100.0).round())
+            .w(look.width)
+            .flex()
+            .flex_col()
+            .items_center()
+            .gap_1()
+            .rounded_md()
+            .border_1()
+            .border_color(gpui::transparent_black())
+            .child(
+                said(format!("{key}-level-text"), percent(position))
+                    .h(px(20.0))
+                    .text_size(if is_big { LARGE } else { BODY })
+                    .font_weight(if is_big {
+                        FontWeight::SEMIBOLD
+                    } else {
+                        FontWeight::MEDIUM
+                    })
+                    .when(!is_usable, |s| s.text_color(theme::text_muted())),
+            )
+            .child(track(Some(drawn as f32), 0.0, cap, is_usable, &look));
+        if !is_usable {
+            return body.tab_stop(false);
+        }
         let nudge = |up| {
             let this = cx.weak_entity();
-            let key = key.clone();
+            let key = key.to_owned();
             move |_: Option<&accesskit::ActionData>, _: &mut Window, cx: &mut gpui::App| {
                 // The app may be closing.
                 let _ = this.update(cx, |this, cx| this.nudge_level(&key, up, cx));
             }
         };
-        let (pressed, pulled) = (key.clone(), key.clone());
-        pressable(format!("{key}-level"), Role::Slider)
-            .aria_label(format!("Level of {name}"))
-            .aria_min_numeric_value(0.0)
-            .aria_max_numeric_value(100.0)
-            .aria_numeric_value((position * 100.0).round())
-            .aria_numeric_value_step(1.0)
+        let (pressed, pulled) = (key.to_owned(), key.to_owned());
+        body.aria_numeric_value_step(1.0)
             .aria_orientation(accesskit::Orientation::Vertical)
             .on_a11y_action(accesskit::Action::Increment, nudge(true))
             .on_a11y_action(accesskit::Action::Decrement, nudge(false))
@@ -692,14 +868,6 @@ impl Oxicaster {
                     this.nudge_level(&pressed, up, cx);
                 }
             }))
-            .w(look.width)
-            .flex()
-            .flex_col()
-            .items_center()
-            .gap_1()
-            .rounded_md()
-            .border_1()
-            .border_color(gpui::transparent_black())
             .cursor_ns_resize()
             .hover(|s| s.bg(theme::raised_hover()))
             .on_mouse_down(
@@ -716,29 +884,46 @@ impl Oxicaster {
                     }
                 }),
             )
-            .child(
-                said(format!("{key}-level-text"), percent(position))
-                    .h(px(20.0))
-                    .text_size(if is_big { LARGE } else { BODY })
-                    .font_weight(if is_big {
-                        FontWeight::SEMIBOLD
-                    } else {
-                        FontWeight::MEDIUM
-                    }),
-            )
-            .child(track(Some(drawn as f32), 0.0, cap, true, &look))
     }
 }
 
-fn mute(source: &VirtualSource, cx: &mut Context<Oxicaster>) -> Stateful<Div> {
-    let VirtualSource {
-        key, name, level, ..
-    } = source;
-    let is_muted = level.is_muted;
-    let pressed = key.clone();
-    pressable(format!("{key}-mute"), Role::Switch)
-        .aria_label(format!("Mute {name}"))
-        .aria_toggled(toggled(is_muted))
+/// What a fader, its mute and its level bar belong to.
+struct Strip<'a> {
+    key: &'a str,
+    name: &'a str,
+    level: Level,
+    color: Rgba,
+    is_usable: bool,
+}
+
+const UNAVAILABLE: &str = "Unavailable: a simulated device has no PipeWire. --pipewire names one.";
+
+fn quiet(words: impl Into<SharedString>) -> AnyElement {
+    any(said("hint", words)
+        .text_size(px(13.0))
+        .text_color(theme::text_muted())
+        .truncate())
+}
+
+fn warning(words: impl Into<SharedString>) -> AnyElement {
+    any(said("hint", words).text_color(theme::warning()).truncate())
+}
+
+fn mute(strip: &Strip, cx: &mut Context<Oxicaster>) -> Stateful<Div> {
+    let &Strip { key, name, .. } = strip;
+    let is_muted = strip.level.is_muted;
+    let id = format!("{key}-mute");
+    let shape = if strip.is_usable {
+        let pressed = key.to_owned();
+        pressable(id, Role::Switch)
+            .aria_label(format!("Mute {name}"))
+            .aria_toggled(toggled(is_muted))
+            .hover(|s| s.bg(theme::raised_pressed()))
+            .on_click(cx.listener(move |this, _, _, cx| this.flip_mute(&pressed, cx)))
+    } else {
+        div().id(SharedString::from(id))
+    };
+    shape
         .size(px(26.0))
         .flex()
         .items_center()
@@ -746,8 +931,6 @@ fn mute(source: &VirtualSource, cx: &mut Context<Oxicaster>) -> Stateful<Div> {
         .rounded_md()
         .border_1()
         .border_color(gpui::transparent_black())
-        .hover(|s| s.bg(theme::raised_pressed()))
-        .on_click(cx.listener(move |this, _, _, cx| this.flip_mute(&pressed, cx)))
         .child(
             div()
                 .id("face")

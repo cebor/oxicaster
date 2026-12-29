@@ -60,6 +60,7 @@ assets![
     "icons/piano.svg",
     "icons/radio.svg",
     "icons/rotate-ccw.svg",
+    "icons/speaker.svg",
     "icons/square.svg",
     "icons/triangle-alert.svg",
     "icons/unlink.svg",

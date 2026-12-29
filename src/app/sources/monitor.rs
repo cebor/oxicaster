@@ -1,0 +1,355 @@
+//! The Monitor: its button at the stream mix, and its panel below the mixer.
+
+use gpui::{
+    AnyElement, Context, Div, FontWeight, Pixels, Rgba, Role, Stateful, Task, Window, div,
+    prelude::*, px, relative,
+};
+
+use super::super::mixer::Sizes;
+use super::super::parts::{SMALL, icon, lit, panel, pressable, said, tab, toggled};
+use super::super::{Oxicaster, theme};
+use super::{Lower, Mixing, Phase, Strip, Switched, UNAVAILABLE, mute, quiet, warning};
+use crate::mix::{self, Card, MONITOR, Missing, Order};
+use crate::settings::Question;
+use crate::sound::SILENCE;
+
+/// The sound cards to choose from, as long as they are shown.
+pub struct Cards {
+    /// `None` until they are known. An error says why they never will be.
+    now: Option<Result<Vec<Card>, String>>,
+    _taking: Task<()>,
+}
+
+impl Mixing {
+    /// What keeps the Monitor silent while it is on.
+    fn missing(&self) -> Option<Missing> {
+        self.told.as_ref()?.missing
+    }
+
+    fn monitor_words(&self) -> (&'static str, Rgba) {
+        match self.phase(Switched::Monitor) {
+            Phase::Off | Phase::Stopping => ("Monitor off", theme::text_muted()),
+            Phase::Starting => ("Monitor starts", theme::text_muted()),
+            Phase::On if self.missing().is_some() => ("Monitor waits", theme::warning()),
+            Phase::On if self.monitor.level.is_muted => ("Monitor muted", theme::alarm()),
+            Phase::On => ("Monitor on", theme::text()),
+        }
+    }
+
+    /// The question before the Monitor is turned on for the first time.
+    pub fn monitor_question(&self) -> Option<Question> {
+        (self.phase(Switched::Monitor) == Phase::Off).then(|| Question {
+            text: "Turn the Monitor on? Speakers near your microphone can cause feedback, \
+                   because the stream mix has your voice in it. With headphones there is no \
+                   such risk."
+                .into(),
+            confirm: "Turn on",
+        })
+    }
+}
+
+impl Oxicaster {
+    /// The state of the Monitor, which shows its panel.
+    pub(in super::super) fn monitor_button(&self, cx: &mut Context<Self>) -> Stateful<Div> {
+        let (words, ink) = self.mixing.monitor_words();
+        let is_chosen = self.lower == Lower::Monitor;
+        tab("choose-monitor", words, is_chosen)
+            .w(px(88.0))
+            .h(px(26.0))
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded_md()
+            .text_size(SMALL)
+            .font_weight(FontWeight::MEDIUM)
+            .map(|button| {
+                if is_chosen {
+                    lit(button, theme::text())
+                } else {
+                    button
+                        .bg(theme::raised())
+                        .border_color(theme::edge())
+                        .text_color(ink)
+                        .hover(|s| s.bg(theme::raised_hover()))
+                        .active(|s| s.bg(theme::raised_pressed()))
+                }
+            })
+            .on_click(cx.listener(|this, _, _, cx| this.show_lower(Lower::Monitor, cx)))
+            .child(said("choose-monitor-text", words))
+    }
+
+    /// Looks for sound cards as long as they are shown.
+    pub(super) fn watch_cards(&mut self, is_shown: bool, cx: &mut Context<Self>) {
+        if !is_shown {
+            self.mixing.cards = None;
+            return;
+        }
+        let (None, Some(place)) = (&self.mixing.cards, &self.mixing.place) else {
+            return;
+        };
+        let found = mix::watch_cards(place);
+        let taking = cx.spawn(async move |this, cx| {
+            while let Ok(cards) = found.recv().await {
+                let known = this.update(cx, |this, cx| {
+                    if let Some(known) = &mut this.mixing.cards {
+                        known.now = Some(cards);
+                        cx.notify();
+                    }
+                });
+                if known.is_err() {
+                    return;
+                }
+            }
+        });
+        self.mixing.cards = Some(Cards {
+            now: None,
+            _taking: taking,
+        });
+    }
+
+    fn choose_card(&mut self, card: Card, cx: &mut Context<Self>) {
+        // Without a service, it hears of it when it starts.
+        self.mixing.monitor.card = Some(card.clone());
+        self.order(Order::Choose(card), cx);
+        cx.notify();
+    }
+
+    pub(in super::super) fn monitor(&self, window: &Window, cx: &mut Context<Self>) -> Div {
+        let sizes = Sizes::new(window);
+        // As high as the effects.
+        let height = sizes.tiles + sizes.effects + px(58.0);
+        panel()
+            .flex_none()
+            .gap(sizes.gap)
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_3()
+                    .h(px(32.0))
+                    .child(said("monitor-title", "Monitor").font_weight(FontWeight::SEMIBOLD))
+                    .when(self.mixing.place.is_some(), |row| {
+                        row.child(self.mixing_switch(Switched::Monitor, cx))
+                    })
+                    .child(div().flex_1().min_w_0().child(self.monitor_hint())),
+            )
+            .child(
+                div()
+                    .flex()
+                    .gap_2()
+                    .h(height)
+                    .child(self.monitor_level(height, window, cx))
+                    .child(self.cards(cx))
+                    .child(
+                        div()
+                            .w(relative(0.32))
+                            .flex_none()
+                            .px_3()
+                            .py_2()
+                            .flex()
+                            .flex_col()
+                            .gap_2()
+                            .whitespace_normal()
+                            .text_color(theme::text_muted())
+                            .child(said(
+                                "monitor-what",
+                                "You hear what the computer receives: all sources of the stream \
+                                 mix together, with your voice.",
+                            ))
+                            .child(said(
+                                "monitor-late",
+                                "Your voice comes late here. The headphones at the Streamer X \
+                                 have no delay.",
+                            )),
+                    ),
+            )
+    }
+
+    /// The most important thing to know now.
+    fn monitor_hint(&self) -> AnyElement {
+        let mixing = &self.mixing;
+        if mixing.place.is_none() {
+            return quiet(UNAVAILABLE);
+        }
+        if let Some(why) = &mixing.switch(Switched::Monitor).trouble {
+            return warning(format!("Off: {why}."));
+        }
+        let missing = mixing.missing();
+        match (missing, &mixing.monitor.card) {
+            _ if mixing.phase(Switched::Monitor) != Phase::On => {}
+            (Some(Missing::Card), None) => {
+                return warning("Choose the sound card it shall play on.");
+            }
+            (Some(Missing::Card), Some(card)) => {
+                return warning(format!(
+                    "Silent until {} is back. It never takes another sound card.",
+                    card.name
+                ));
+            }
+            (Some(Missing::StreamerX), _) => {
+                return warning("Silent until the Streamer X is back.");
+            }
+            (None, _) => {}
+        }
+        quiet("Plays the stream mix on another sound card as well.")
+    }
+
+    fn monitor_level(&self, height: Pixels, window: &Window, cx: &mut Context<Self>) -> Div {
+        let mixing = &self.mixing;
+        let is_on = mixing.phase(Switched::Monitor) == Phase::On;
+        let strip = Strip {
+            key: MONITOR,
+            name: "Monitor",
+            level: mixing.monitor.level,
+            color: theme::text(),
+            is_usable: is_on,
+        };
+        let sound = if is_on && mixing.missing().is_none() {
+            let sound = mixing.sound.as_ref();
+            sound.and_then(|sound| sound.levels.get(MONITOR).copied())
+        } else {
+            Some(SILENCE)
+        };
+        let height = height - px(48.0);
+        div()
+            .w(px(112.0))
+            .flex_none()
+            .p_2()
+            .flex()
+            .flex_col()
+            .gap(px(6.0))
+            .rounded_lg()
+            .bg(theme::raised())
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .h(px(26.0))
+                    .child(said("volume", "Volume").font_weight(FontWeight::SEMIBOLD))
+                    .child(mute(&strip, cx)),
+            )
+            .child(
+                div()
+                    .flex()
+                    .justify_center()
+                    .gap_2()
+                    .child(self.level_fader(&strip, height, window, cx))
+                    .child(self.level_now(&strip, sound, height)),
+            )
+    }
+
+    fn cards(&self, cx: &mut Context<Self>) -> Stateful<Div> {
+        let found = self.mixing.cards.as_ref().and_then(|it| it.now.as_ref());
+        let chosen = self.mixing.monitor.card.as_ref();
+        let there = match found {
+            Some(Ok(cards)) => &cards[..],
+            _ => &[],
+        };
+        let is_there = |card: &&Card| there.iter().any(|it| it.key == card.key);
+        // One that is gone stays only while it is the chosen one.
+        let gone = chosen.filter(|card| !is_there(card));
+        let words = match found {
+            Some(Err(why)) => Some(format!("They cannot be found: {why}.")),
+            Some(Ok(_)) if there.is_empty() && gone.is_none() => {
+                Some("There is none besides the Streamer X.".into())
+            }
+            _ => None,
+        };
+        let rows = there
+            .iter()
+            .map(|card| (card, true))
+            // Nothing is said about it before all are known.
+            .chain(gone.map(|card| (card, !matches!(found, Some(Ok(_))))));
+        div()
+            .id("cards")
+            .accessibility_id("cards")
+            .role(Role::RadioGroup)
+            .aria_label("Sound card")
+            .flex_1()
+            .min_w_0()
+            .max_w(px(560.0))
+            .p_2()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .rounded_lg()
+            .bg(theme::raised())
+            .child(
+                said("cards-title", "Sound card")
+                    .flex_none()
+                    .h(px(26.0))
+                    .px_2()
+                    .font_weight(FontWeight::SEMIBOLD),
+            )
+            .children(words.map(|words| {
+                said("cards-trouble", words)
+                    .px_2()
+                    .whitespace_normal()
+                    .text_color(theme::text_muted())
+            }))
+            .child(
+                div()
+                    .id("card-list")
+                    .flex_1()
+                    .min_h_0()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .overflow_y_scroll()
+                    .children(rows.map(|(card, is_there)| {
+                        let is_chosen = chosen.is_some_and(|chosen| chosen.key == card.key);
+                        card_row(card, is_chosen, is_there, cx)
+                    })),
+            )
+    }
+}
+
+fn card_row(
+    card: &Card,
+    is_chosen: bool,
+    is_there: bool,
+    cx: &mut Context<Oxicaster>,
+) -> Stateful<Div> {
+    let pressed = card.clone();
+    pressable(format!("card-{}", card.key), Role::RadioButton)
+        .aria_label(card.name.clone())
+        .aria_toggled(toggled(is_chosen))
+        .h(px(32.0))
+        .px_2()
+        .flex()
+        .items_center()
+        .gap_2()
+        .rounded_md()
+        .border_1()
+        .border_color(if is_chosen {
+            theme::text().into()
+        } else {
+            gpui::transparent_black()
+        })
+        .when(is_chosen, |s| s.bg(theme::raised_pressed()))
+        .when(!is_chosen, |s| s.hover(|s| s.bg(theme::raised_hover())))
+        .on_click(cx.listener(move |this, _, _, cx| this.choose_card(pressed.clone(), cx)))
+        .child(icon(
+            "speaker",
+            if is_chosen {
+                theme::text()
+            } else {
+                theme::text_muted()
+            },
+        ))
+        .child(
+            said(format!("card-{}-text", card.key), card.name.clone())
+                .flex_1()
+                .min_w_0()
+                .truncate(),
+        )
+        .when(!is_there, |row| {
+            row.child(
+                said("card-gone", "Not plugged in")
+                    .flex_none()
+                    .text_size(px(13.0))
+                    .text_color(theme::warning()),
+            )
+        })
+}

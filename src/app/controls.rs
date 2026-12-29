@@ -28,6 +28,7 @@ pub enum Asked {
     Load(Slot, SoundFile),
     /// Removes the Virtual source with this key.
     Remove(String),
+    TurnMonitorOn,
 }
 
 /// The name of a pad or a number while it is typed.
@@ -311,6 +312,7 @@ impl Oxicaster {
                 slot.load_question(self.mirror.tree()?, &name, sounds)
             }
             Asked::Remove(key) => self.mixing.remove_question(key),
+            Asked::TurnMonitorOn => self.mixing.monitor_question(),
         }
     }
 
@@ -328,7 +330,8 @@ impl Oxicaster {
             }
             Some(Asked::Change(slot, kind)) => self.change_kind(slot, kind, cx),
             Some(Asked::Load(slot, file)) => self.load(slot, file, cx),
-            Some(Asked::Remove(key)) => self.order(Order::Remove(key)),
+            Some(Asked::Remove(key)) => self.order(Order::Remove(key), cx),
+            Some(Asked::TurnMonitorOn) => self.turn_monitor_on(cx),
             None => {}
         }
     }

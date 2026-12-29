@@ -326,7 +326,10 @@ const TOO_LOUD: &str = "Too loud together: it distorts. Turn one down.";
 /// The highest sample of the last moment of a recording.
 fn highest(recording: &support::pipewire::Recording) -> f32 {
     let peaks = recording.peaks();
-    peaks[peaks.len() - 5..].iter().copied().fold(0.0, f32::max)
+    peaks[peaks.len().saturating_sub(5)..]
+        .iter()
+        .copied()
+        .fold(0.0, f32::max)
 }
 
 #[test]
@@ -941,7 +944,7 @@ fn the_earlier_output_survives_a_crash_of_the_service() {
     let studio = Studio::new();
     studio.turn_on();
     studio.kill_service();
-    studio.app.shows("Off: their service ended.");
+    studio.app.shows("Off: the service ended.");
     studio.app.reads("virtual-sources", "Off");
     assert!(!studio.pipewire.has(SYSTEM));
     studio.turn_on();
@@ -980,6 +983,282 @@ fn without_the_streamer_x_the_default_output_stays() {
     let _streamer = pipewire.plug("streamer", "0x19f7", "0x0038");
     wait_until(|| chosen().as_deref() == Some(SYSTEM));
     app.loses("Silent: PipeWire has no playback device of the Streamer X.");
+}
+
+/// What the made-up speakers play, and what the Monitor makes of a tone of -6 dB at
+/// the volume it has at first: 50 % is -18 dB.
+const AT_FIRST: std::ops::Range<f32> = 0.06..0.065;
+
+/// Turns the Monitor on for the first time and lets it play on the speakers.
+fn turn_monitor_on(app: &App) {
+    app.tap("#choose-monitor");
+    app.tap_when_shown("#monitor");
+    app.tap_when_shown("#confirm");
+    app.reads("monitor", "On");
+    app.tap_when_shown("#card-speakers-playback");
+    app.reads("choose-monitor", "Monitor on");
+}
+
+#[test]
+fn the_monitor_plays_the_stream_mix_on_the_chosen_sound_card_only() {
+    let studio = Studio::new();
+    let (app, pipewire) = (&studio.app, &studio.pipewire);
+    let _headset = pipewire.plug("headset", "0x1111", "0x2222");
+    let _voice = pipewire.play_tone("streamer-playback");
+    let speakers = pipewire.record("speakers-capture");
+    let headset = pipewire.record("headset-capture");
+    app.shows("-6 dB");
+    app.reads("choose-monitor", "Monitor off");
+    app.tap("#choose-monitor");
+    app.ctl(&["wait-for", "#card-speakers-playback"]);
+    app.ctl(&["wait-for", "#card-headset-playback"]);
+    app.hides("id=card-streamer-playback");
+    app.reads("monitor", "Off");
+    assert!(studio.services().is_empty());
+
+    // Speakers can feed back into the microphone.
+    let warning = "Speakers near your microphone can cause feedback";
+    app.tap("#monitor");
+    app.shows_part(warning);
+    app.tap("#cancel");
+    app.ctl(&["wait-gone", "#confirm"]);
+    app.reads("monitor", "Off");
+    app.tap("#monitor");
+    app.tap_when_shown("#confirm");
+    app.reads("monitor", "On");
+    // It takes none by itself.
+    app.shows("Choose the sound card it shall play on.");
+    app.reads("choose-monitor", "Monitor waits");
+    a_moment();
+    assert_eq!(highest(&speakers), 0.0);
+    assert_eq!(highest(&headset), 0.0);
+
+    app.tap("#card-speakers-playback");
+    app.reads("choose-monitor", "Monitor on");
+    wait_until(|| AT_FIRST.contains(&highest(&speakers)));
+    a_moment();
+    assert!(headset.peaks().iter().all(|peak| *peak == 0.0));
+    app.reads("monitor-sound", "Monitor: -24 dB");
+    // The Virtual sources stay off.
+    assert!(!pipewire.has(SYSTEM));
+    assert_eq!(
+        pipewire.chosen_output().as_deref(),
+        Some("speakers-playback")
+    );
+
+    app.tap("#card-headset-playback");
+    wait_until(|| AT_FIRST.contains(&highest(&headset)));
+    wait_until(|| highest(&speakers) == 0.0);
+
+    // Only the first time.
+    app.tap("#monitor");
+    app.reads("monitor", "Off");
+    wait_until(|| studio.services().is_empty());
+    app.tap("#monitor");
+    app.reads("choose-monitor", "Monitor on");
+    wait_until(|| AT_FIRST.contains(&highest(&headset)));
+}
+
+#[test]
+fn volume_and_mute_change_only_the_monitor() {
+    let studio = Studio::new();
+    let (app, pipewire) = (&studio.app, &studio.pipewire);
+    let _voice = pipewire.play_tone("streamer-playback");
+    let heard = pipewire.record("speakers-capture");
+    app.tap("#choose-monitor");
+    // Nothing to change while it is off.
+    app.tap("#monitor-level");
+    app.ctl(&["key", "up"]);
+    app.reads("monitor-level", "50 %");
+    app.tap("#choose-monitor");
+    turn_monitor_on(app);
+    wait_until(|| AT_FIRST.contains(&highest(&heard)));
+    for _ in 0..40 {
+        press(app, "#monitor-level", "up");
+    }
+    app.reads("monitor-level", "90 %");
+    // 0.5 * 0.9^3
+    wait_until(|| (0.36..0.37).contains(&highest(&heard)));
+    app.reads("monitor-sound", "Monitor: -9 dB");
+    drag(app, "#monitor-level", -60.0, "4", "100");
+    wait_until(|| highest(&heard) < 0.3);
+    app.tap("#monitor-mute");
+    app.reads("monitor-mute", "Muted");
+    app.reads("choose-monitor", "Monitor muted");
+    app.reads("monitor-sound", "Monitor: silent");
+    wait_until(|| highest(&heard) == 0.0);
+    app.shows("-6 dB");
+    app.tap("#monitor-mute");
+    wait_until(|| highest(&heard) > 0.0);
+    app.shows("-6 dB");
+}
+
+#[test]
+fn the_monitor_goes_on_without_the_window() {
+    let studio = Studio::new();
+    let _voice = studio.pipewire.play_tone("streamer-playback");
+    turn_monitor_on(&studio.app);
+    press(&studio.app, "#monitor-level", "up");
+    studio.app.reads("monitor-level", "51 %");
+    let heard = studio.pipewire.record("speakers-capture");
+    a_moment();
+    let Studio {
+        mut app,
+        link,
+        device,
+        scratch,
+        pipewire,
+        _cards,
+    } = studio;
+    app.press_close().wait().unwrap();
+    app.host.wait().unwrap();
+    drop((app, link));
+    a_moment();
+    let peaks = heard.peaks();
+    assert!(peaks.len() > 15, "{peaks:?}");
+    assert!(peaks[2..].iter().all(|peak| *peak > 0.05), "{peaks:?}");
+
+    let (app, link) = Studio::open(&scratch, &device, &pipewire);
+    app.reads("choose-monitor", "Monitor on");
+    app.reads("virtual-sources", "Off");
+    app.tap("#choose-monitor");
+    app.reads("monitor-level", "51 %");
+    let studio = Studio {
+        app,
+        link,
+        _cards,
+        pipewire,
+        device,
+        scratch,
+    };
+    // As after a restart of the computer.
+    studio.kill_service();
+    let app = &studio.app;
+    app.shows("Off: the service ended.");
+    app.tap("#choose-usb-1");
+    // They were off anyway.
+    app.loses("Off: the service ended.");
+    app.reads("virtual-sources", "Off");
+    app.tap("#choose-monitor");
+    app.tap("#monitor");
+    app.reads("choose-monitor", "Monitor on");
+    app.reads("monitor-level", "51 %");
+    wait_until(|| highest(&heard) > 0.05);
+    // The device gets nothing for all this.
+    let Studio { app, link, .. } = studio;
+    drop(app);
+    assert!(link.received_after_handshake().is_empty());
+}
+
+#[test]
+fn the_service_runs_while_either_switch_is_on() {
+    let studio = Studio::new();
+    let (app, pipewire) = (&studio.app, &studio.pipewire);
+    let _program = pipewire.play_tone_as("firefox", "Firefox", &[]);
+    studio.turn_on();
+    wait_until(|| is_in(app, "firefox", "system"));
+    drag_program(app, "firefox", "chat");
+    wait_until(|| is_in(app, "firefox", "chat"));
+    let service = studio.services();
+    turn_monitor_on(app);
+    let heard = pipewire.record("speakers-capture");
+    wait_until(|| AT_FIRST.contains(&highest(&heard)));
+    assert_eq!(studio.services(), service);
+    // They would play into the stream mix.
+    app.hides("id=card-oxicaster");
+
+    // Without the Virtual sources, the program plays into the speakers itself.
+    app.tap("#choose-usb-1");
+    app.tap("#virtual-sources");
+    app.reads("virtual-sources", "Off");
+    wait_until(|| !pipewire.has(SYSTEM));
+    assert_eq!(
+        pipewire.chosen_output().as_deref(),
+        Some("speakers-playback")
+    );
+    app.reads("choose-monitor", "Monitor on");
+    a_moment();
+    assert_eq!(studio.services(), service);
+
+    // Everything is where it was.
+    studio.turn_on();
+    assert_eq!(studio.services(), service);
+    wait_until(|| is_in(app, "firefox", "chat"));
+    app.shows("-6 dB");
+    wait_until(|| AT_FIRST.contains(&highest(&heard)));
+
+    app.tap("#choose-monitor");
+    app.tap("#monitor");
+    app.reads("monitor", "Off");
+    wait_until(|| highest(&heard) == 0.0);
+    app.tap("#choose-usb-1");
+    app.reads("virtual-sources", "On");
+    assert_eq!(studio.services(), service);
+    studio.turn_off();
+}
+
+#[test]
+fn the_monitor_waits_for_its_sound_card() {
+    let studio = Studio::new();
+    let (app, pipewire) = (&studio.app, &studio.pipewire);
+    let _voice = pipewire.play_tone("streamer-playback");
+    let speakers = pipewire.record("speakers-capture");
+    turn_monitor_on(app);
+    let headset = pipewire.plug("headset", "0x1111", "0x2222");
+    app.tap_when_shown("#card-headset-playback");
+    let heard = pipewire.record("headset-capture");
+    wait_until(|| AT_FIRST.contains(&highest(&heard)));
+    wait_until(|| highest(&speakers) == 0.0);
+    let before = speakers.peaks().len();
+
+    drop((heard, headset));
+    let words = "Silent until headset is back. It never takes another sound card.";
+    app.shows(words);
+    app.shows("Not plugged in");
+    app.reads("choose-monitor", "Monitor waits");
+    a_moment();
+    a_moment();
+    assert!(speakers.peaks()[before..].iter().all(|peak| *peak == 0.0));
+    // Also when the service starts without it.
+    studio.kill_service();
+    app.shows("Off: the service ended.");
+    app.tap("#monitor");
+    app.shows(words);
+
+    let _headset = pipewire.plug("headset", "0x1111", "0x2222");
+    app.reads("choose-monitor", "Monitor on");
+    app.loses("Not plugged in");
+    let heard = pipewire.record("headset-capture");
+    wait_until(|| AT_FIRST.contains(&highest(&heard)));
+    assert!(speakers.peaks()[before..].iter().all(|peak| *peak == 0.0));
+}
+
+#[test]
+fn the_monitor_never_takes_another_microphone() {
+    let scratch = Scratch::new();
+    let pipewire = PipeWire::start(&scratch);
+    let _speakers = pipewire.plug("speakers", "0x1234", "0x5678");
+    let _webcam = pipewire.plug("webcam", "0x1111", "0x2222");
+    let streamer = pipewire.plug("streamer", "0x19f7", "0x0038");
+    pipewire.choose_output("speakers-playback");
+    let _room = pipewire.play_tone("webcam-playback");
+    let heard = pipewire.record("speakers-capture");
+    let device = SimulatedDevice::new(&scratch);
+    let (app, _link) = Studio::open(&scratch, &device, &pipewire);
+    turn_monitor_on(&app);
+    a_moment();
+    drop(streamer);
+    app.shows("Silent until the Streamer X is back.");
+    app.reads("choose-monitor", "Monitor waits");
+    a_moment();
+    a_moment();
+    let peaks = heard.peaks();
+    assert!(peaks.iter().all(|peak| *peak == 0.0), "{peaks:?}");
+
+    let _streamer = pipewire.plug("streamer", "0x19f7", "0x0038");
+    app.reads("choose-monitor", "Monitor on");
+    let _voice = pipewire.play_tone("streamer-playback");
+    wait_until(|| AT_FIRST.contains(&highest(&heard)));
 }
 
 #[test]
