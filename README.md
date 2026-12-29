@@ -227,6 +227,14 @@ process while the device is plugged in.
 </details>
 
 <details>
+<summary><b>"The Streamer X has not started completely"</b></summary>
+
+When it loses the power from USB for a moment, it sometimes starts only in part: it
+has no sound then and cannot be connected. Pull out all of its cables, also the power
+supply, and plug them in again. That can take a few tries.
+</details>
+
+<details>
 <summary><b>"No access to /dev/hidraw…"</b></summary>
 
 The udev rule is missing or not active yet. Add [the rule](#the-udev-rule), and do
