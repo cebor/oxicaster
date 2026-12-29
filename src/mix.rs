@@ -141,6 +141,12 @@ pub enum Outlet {
     Card(String),
 }
 
+impl Outlet {
+    pub fn is_heard(&self) -> bool {
+        *self != Self::Nowhere
+    }
+}
+
 /// The picture of a Virtual source.
 #[derive(Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
 pub enum Icon {

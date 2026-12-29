@@ -214,11 +214,13 @@ Everything here happens on the computer, in PipeWire: nothing new is written to 
 - Other programs can record each one by itself, before its fader and mute. The app
   says that mute does not silence that recording.
 - Without the Streamer X, their sound goes to another sound card at the same levels; when
-  it is back, so is the sound. System stays the default output meanwhile. The default
-  output from before System comes first, then the sound card with the highest priority in
-  PipeWire, as the session manager chooses. One into which nothing is plugged is left out,
-  such as HDMI without a screen (not tried on real sound cards). Without any sound card,
-  the programs play on unheard. The app says where the sound goes.
+  it is back, so is the sound. System stays the default output meanwhile. A sound card
+  that the user chose as the default output meanwhile comes first, then the default output
+  from before System, then the one with the highest priority in PipeWire. Which others the
+  user chose earlier is known only to the session manager, so its choice may be another.
+  An output into which nothing is plugged is left out, such as HDMI without a screen, if
+  PipeWire says so (tested with made-up sound cards only). Without any sound card, the
+  programs play on unheard. The app says on every page where the sound goes.
 - Turning the switch off lets the programs play on through the default output from
   before. Names, levels and assignments stay saved.
 

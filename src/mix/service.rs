@@ -17,8 +17,8 @@ use super::graph::Graph;
 use super::programs::{self, Programs};
 use super::saved::Saved;
 use super::{
-    MONITOR, MOST, News, Order, Outlet, PATIENCE, Place, SYSTEM, Sound, State, VERSION,
-    VirtualSource, check_name, hear, say,
+    MONITOR, MOST, News, Order, PATIENCE, Place, SYSTEM, Sound, State, VERSION, VirtualSource,
+    check_name, hear, say,
 };
 
 /// How long PipeWire may take after something was turned on until the apps are told what
@@ -240,8 +240,11 @@ impl Service {
             }
 
             // Only once its sound is heard: silence would be no good default.
-            let is_heard = *graph.outlet() != Outlet::Nowhere;
-            if saved.is_on && !saved.is_claimed && is_heard && graph.knows_default() {
+            if saved.is_on
+                && !saved.is_claimed
+                && graph.outlet().is_heard()
+                && graph.knows_default()
+            {
                 // System itself is no choice of the user.
                 if !graph.is_chosen() {
                     saved.before = graph.chosen().map(str::to_owned);
@@ -273,7 +276,7 @@ impl Service {
 
             let state = state(&saved, &graph);
             let is_whole = graph.knows_default()
-                && (state.outlet != Outlet::Nowhere || !state.is_on)
+                && (state.outlet.is_heard() || !state.is_on)
                 // Nothing comes by itself while no card is chosen.
                 && (state.missing.is_none() || state.monitor.card.is_none());
             if self.told.as_ref() != Some(&state) && (is_whole || settles.is_none()) {
