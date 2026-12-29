@@ -111,17 +111,19 @@ impl Service {
         let mut unsaved: Option<Instant> = None;
         let mut programs = Programs::default();
         let mut wants_turn: Option<Instant> = None;
-        // Whether an app has turned something on or off.
-        let mut was_turned = false;
+        // Whether an app has wanted something that is to be saved.
+        let mut was_asked = false;
         loop {
             if !saved.is_on
                 && !saved.monitor.is_on
-                && (was_turned || self.apps.is_empty())
+                && (was_asked || self.apps.is_empty())
                 && waiting.borrow().is_empty()
             {
                 // Nobody shall join a service that ends. Who did so in this moment is
                 // welcomed first.
                 if door.take().is_none() {
+                    // The apps rely on hearing what became of their orders.
+                    self.tell(&News::State(state(&saved, &graph)));
                     return saved.write(&self.place);
                 }
                 graph.turn(Some(Duration::ZERO))?;
@@ -148,7 +150,7 @@ impl Service {
                     Call::Left(number) => self.apps.retain(|app| app.number != number),
                     Call::Order(number, Order::Watch(watches)) => self.watch(number, watches),
                     Call::Order(_, Order::Turn(true)) => {
-                        was_turned = true;
+                        was_asked = true;
                         if !saved.is_on {
                             saved.is_on = true;
                             saved.write(&self.place)?;
@@ -157,7 +159,7 @@ impl Service {
                         }
                     }
                     Call::Order(_, Order::Turn(false)) => {
-                        was_turned = true;
+                        was_asked = true;
                         if saved.is_on {
                             saved.is_on = false;
                             saved.is_claimed = false;
@@ -174,7 +176,7 @@ impl Service {
                         }
                     }
                     Call::Order(_, Order::TurnMonitor(is_on)) => {
-                        was_turned = true;
+                        was_asked = true;
                         monitor.is_on = is_on;
                         // The app warns before that.
                         monitor.is_warned |= is_on;
@@ -182,7 +184,10 @@ impl Service {
                             settles = Some(Instant::now() + START);
                         }
                     }
-                    Call::Order(_, Order::Choose(card)) => monitor.card = Some(card),
+                    Call::Order(_, Order::Choose(card)) => {
+                        was_asked = true;
+                        monitor.card = Some(card);
+                    }
                     Call::Order(_, Order::Slide(key, position)) => {
                         let position = position.clamp(0.0, 1.0);
                         if key == MONITOR {
@@ -264,19 +269,7 @@ impl Service {
                 let _ = saved.write(&self.place);
             }
 
-            let state = State {
-                is_on: saved.is_on,
-                sources: saved.sources.clone(),
-                programs: if saved.is_on {
-                    programs::list(&graph, &saved.programs)
-                } else {
-                    Vec::new()
-                },
-                arrives: graph.arrives(),
-                is_replaced: saved.is_claimed && graph.knows_default() && !graph.is_chosen(),
-                monitor: saved.monitor.clone(),
-                missing: graph.missing(),
-            };
+            let state = state(&saved, &graph);
             let is_whole = graph.knows_default()
                 && (state.arrives || !state.is_on)
                 // Nothing comes by itself while no card is chosen.
@@ -343,6 +336,23 @@ impl Service {
 
     fn tell(&mut self, news: &News) {
         self.apps.retain(|app| say(&app.stream, news).is_ok());
+    }
+}
+
+/// What the apps are told.
+fn state(saved: &Saved, graph: &Graph) -> State {
+    State {
+        is_on: saved.is_on,
+        sources: saved.sources.clone(),
+        programs: if saved.is_on {
+            programs::list(graph, &saved.programs)
+        } else {
+            Vec::new()
+        },
+        arrives: graph.arrives(),
+        is_replaced: saved.is_claimed && graph.knows_default() && !graph.is_chosen(),
+        monitor: saved.monitor.clone(),
+        missing: graph.missing(),
     }
 }
 

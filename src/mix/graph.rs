@@ -109,7 +109,9 @@ const ASKED: [&str; 2] = [MOVED, "node.target"];
 #[derive(Clone, Copy, PartialEq)]
 enum Hardware {
     StreamerX,
-    /// Another USB device of it, such as in multitrack mode.
+    /// Something else that belongs to it. Its video capture has the product id 0051
+    /// (`SPEC.md`, 3.1). In multitrack mode the device is said to have 0055 (CasterManager
+    /// c01b150, `device_monitor.py`; unconfirmed).
     PartOfIt,
     Other,
 }
@@ -205,7 +207,7 @@ struct Pair {
 
 /// The device the stream mix passes through on its way to another sound card. Like
 /// the fader of a Virtual source, it is shown to nobody.
-struct Speaker {
+struct MonitorFader {
     // Ends before what it listens to.
     _listener: NodeListener,
     node: Node,
@@ -245,7 +247,7 @@ pub struct Graph {
     pairs: Vec<Pair>,
     retired: Vec<Retired>,
     /// `None` while the Monitor is off.
-    monitor: Option<Speaker>,
+    monitor: Option<MonitorFader>,
     /// How many pairs were made.
     made: u32,
     /// Whether the wires of System are there.
@@ -665,17 +667,17 @@ impl Graph {
 
     /// The playback device of the Streamer X.
     fn streamer(&self) -> Option<u32> {
-        let is_it =
-            |node: &Seen| node.is_output && self.hardware(node) == Some(Hardware::StreamerX);
-        let found = self.nodes.iter().find(|(_, node)| is_it(node));
-        found.map(|(id, _)| *id)
+        self.of_streamer_x(|node| node.is_output)
     }
 
     /// The microphone that is the stream mix.
     fn stream_mix(&self) -> Option<u32> {
-        let is_it =
-            |node: &Seen| node.is_microphone && self.hardware(node) == Some(Hardware::StreamerX);
-        let found = self.nodes.iter().find(|(_, node)| is_it(node));
+        self.of_streamer_x(|node| node.is_microphone)
+    }
+
+    fn of_streamer_x(&self, is_it: impl Fn(&Seen) -> bool) -> Option<u32> {
+        let is_there = |node| self.hardware(node) == Some(Hardware::StreamerX) && is_it(node);
+        let found = self.nodes.iter().find(|(_, node)| is_there(node));
         found.map(|(id, _)| *id)
     }
 
@@ -748,7 +750,7 @@ impl Graph {
                         Event::MonitorMade(id)
                     })
                     .map_err(|e| format!("PipeWire: {e}"))?;
-                self.monitor = Some(Speaker {
+                self.monitor = Some(MonitorFader {
                     _listener: listener,
                     node,
                     id: None,

@@ -61,6 +61,11 @@ impl Sizes {
             is_low,
         }
     }
+
+    /// What the lower panel has below its first line: as much as the effects need.
+    pub fn lower(&self) -> Pixels {
+        self.tiles + self.effects + px(58.0)
+    }
 }
 
 /// How a fader looks where it stands.

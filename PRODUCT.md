@@ -51,5 +51,5 @@ The window stands next to a game, a call or a streaming program, often in a dim 
 
 - Show the truth: a value is what the device reported, and an estimate says that it is one.
 - The hand comes first: a held fader stays with the hand.
-- Ask before anything that loses the user's own values, and nothing else.
+- Ask before anything that loses the user's own values, and before the Monitor is turned on for the first time, because it can feed back. Nothing else asks.
 - Every control is reachable by keyboard and named for assistive technology.
