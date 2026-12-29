@@ -9,7 +9,8 @@ use super::super::mixer::Sizes;
 use super::super::parts::{SMALL, icon, lit, panel, pressable, said, tab, toggled};
 use super::super::{Oxicaster, theme};
 use super::{
-    Lower, Mixing, Phase, RESTARTING, Strip, UNAVAILABLE, mute, quiet, trouble, two_lines, warning,
+    Lower, Mixing, Phase, RESTARTING, Strip, UNAVAILABLE, mute, percent, quiet, trouble, two_lines,
+    warning,
 };
 use crate::mix::{self, Card, MONITOR, Missing, Order, Switched};
 use crate::settings::Question;
@@ -28,22 +29,24 @@ impl Mixing {
         self.told.as_ref()?.missing
     }
 
-    /// What to know about the sound card when it is turned down itself, and whether
-    /// nothing is heard because of that.
-    fn card_hint(&self) -> Option<(String, bool)> {
+    /// What to know about the sound card when it is turned down itself.
+    fn card_hint(&self) -> Option<AnyElement> {
         if self.phase(Switched::Monitor) != Phase::On {
             return None;
         }
         let level = self.told.as_ref()?.card_level?;
         let card = &self.monitor.card.as_ref()?.name;
-        let percent = (level.position * 100.0).round();
-        let (how, is_silent) = match percent {
-            _ if level.is_muted => ("Muted".into(), true),
-            100.0.. => return None,
-            _ => (format!("At {percent} %"), percent == 0.0),
-        };
-        let words = format!("{how} in the settings of the system: {card}.");
-        Some((words, is_silent))
+        let place = format!("in the settings of the system: {card}.");
+        if level.is_muted {
+            return Some(warning(format!("Muted {place}")));
+        }
+        let how = percent(level.position);
+        let words = format!("At {how} {place}");
+        match (level.position * 100.0).round() {
+            0.0 => Some(warning(words)),
+            100.0.. => None,
+            _ => Some(quiet(words)),
+        }
     }
 
     fn monitor_words(&self) -> (&'static str, Rgba) {
@@ -226,17 +229,13 @@ impl Oxicaster {
             }
             (None, _) => {}
         }
-        let card_hint = mixing.card_hint();
-        if let Some((words, true)) = card_hint {
-            return warning(words);
+        if let Some(hint) = mixing.card_hint() {
+            return hint;
         }
         if let Some(words) = mixing.login_trouble(Switched::Monitor) {
             return two_lines(words);
         }
-        quiet(card_hint.map_or_else(
-            || "Plays the stream mix on another sound card as well.".into(),
-            |(words, _)| words,
-        ))
+        quiet("Plays the stream mix on another sound card as well.")
     }
 
     fn monitor_level(&self, height: Pixels, window: &Window, cx: &mut Context<Self>) -> Div {
