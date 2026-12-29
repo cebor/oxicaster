@@ -48,6 +48,9 @@ const USED: &str = "default.audio.sink";
 /// Where a stream was moved to: the serial number or the name of a device.
 const MOVED: &str = "target.object";
 
+/// Stands there for the default output, whatever the stream itself asks for.
+const NO_CHOICE: &str = "-1";
+
 const CORE: u32 = 0;
 
 /// Left and right.
@@ -269,6 +272,14 @@ struct Retired {
     until: Option<Instant>,
 }
 
+/// A stream that is kept in the new device until the old one with the same name is gone.
+struct Held {
+    /// The number of the new device.
+    device: String,
+    /// What `Known::moved` said before.
+    before: Option<String>,
+}
+
 pub struct Graph {
     // The listeners end before what they listen to, and all of it before the loop.
     _heard: (RegistryListener, CoreListener),
@@ -290,6 +301,8 @@ pub struct Graph {
     streams: BTreeMap<u32, Stream>,
     pairs: Vec<Pair>,
     retired: Vec<Retired>,
+    /// Streams that nobody chose a device for by its number.
+    held: HashMap<u32, Held>,
     /// `None` while the Monitor is off.
     monitor: Option<MonitorFader>,
     /// How many pairs were made.
@@ -397,6 +410,7 @@ impl Graph {
             made: 0,
             pairs: Vec::new(),
             retired: Vec::new(),
+            held: HashMap::new(),
             monitor: None,
             outlet: Outlet::default(),
             earlier: None,
@@ -556,19 +570,28 @@ impl Graph {
             // It may have been removed meanwhile.
             if new.is_none_or(is_wired) {
                 old.until = Some(Instant::now() + OVERLAP);
-                moves.extend(new.map(|new| (old.pair.shown_id, new.shown_id)));
+                moves.extend(new.map(|new| (key.clone(), old.pair.shown_id, new.shown_id)));
             }
         }
-        for (from, to) in moves {
-            self.redirect(from, to);
+        for (key, from, to) in moves {
+            self.redirect(&key, from, to);
         }
         let now = Instant::now();
         self.retired
             .retain(|old| old.until.is_none_or(|until| now < until));
+        if self.retired.is_empty() {
+            for (id, held) in std::mem::take(&mut self.held) {
+                // The user may have moved it meanwhile.
+                if self.known.moved.get(&id) == Some(&held.device) {
+                    self.send_target(id, held.before);
+                }
+            }
+        }
     }
 
-    /// Moves everything that shall play into or record from one device to another.
-    fn redirect(&mut self, from: Option<u32>, to: Option<u32>) {
+    /// Moves everything that shall play into or record from the old device of a Virtual
+    /// source to the new one.
+    fn redirect(&mut self, key: &str, from: Option<u32>, to: Option<u32>) {
         let serial = |id: Option<u32>| self.nodes.get(&id?)?.serial.clone();
         let (Some(from), Some(to)) = (serial(from), serial(to)) else {
             return;
@@ -578,7 +601,9 @@ impl Graph {
             properties.is_some_and(|own| ASKED.iter().any(|key| own.get(key) == Some(&from)))
         };
         let all_moved = &self.known.moved;
-        let moved = all_moved.iter().filter(|(_, target)| **target == from);
+        let moved = all_moved
+            .iter()
+            .filter(|(id, target)| **target == from && !self.held.contains_key(id));
         let asking = self
             .streams
             .iter()
@@ -587,6 +612,28 @@ impl Graph {
             .map(|(id, _)| *id)
             .chain(asking.map(|(id, _)| *id))
             .collect();
+        // The others are there because of its name, which both devices have.
+        let is_default = key == SYSTEM && self.is_used();
+        let named: Vec<_> = self
+            .streams
+            .keys()
+            .copied()
+            .filter(|id| !ids.contains(id))
+            .filter(|id| match self.target(*id) {
+                Target::Source(place) => place == key,
+                Target::Default => is_default,
+                Target::Elsewhere(_) => false,
+            })
+            .collect();
+        for id in named {
+            let before = match self.held.remove(&id) {
+                Some(held) => held.before,
+                None => self.known.moved.get(&id).cloned(),
+            };
+            let device = to.clone();
+            self.held.insert(id, Held { device, before });
+            self.send_target(id, Some(to.clone()));
+        }
         for id in ids {
             self.send_target(id, Some(to.clone()));
         }
@@ -692,6 +739,7 @@ impl Graph {
             Event::Gone(id) => {
                 self.clients.remove(&id);
                 self.streams.remove(&id);
+                self.held.remove(&id);
                 self.learn(|known| known.set_target(id, None));
                 self.devices.remove(&id);
                 self.nodes.remove(&id);
@@ -1030,7 +1078,14 @@ impl Graph {
             let properties = self.streams.get(&stream)?.properties.as_ref()?;
             ASKED.iter().find_map(|key| properties.get(key))
         };
-        let Some(target) = self.known.moved.get(&stream).or_else(asked) else {
+        let mut moved = self.known.moved.get(&stream);
+        if let Some(held) = self.held.get(&stream)
+            && moved == Some(&held.device)
+        {
+            // Only for the moment, and no choice.
+            moved = held.before.as_ref();
+        }
+        let Some(target) = moved.or_else(asked) else {
             return Target::Default;
         };
         let found = self.nodes.values().find(|node| {
@@ -1116,17 +1171,14 @@ impl Graph {
     /// Takes away the devices of all Virtual sources. The programs move to the default
     /// output first: the session manager pauses a media player whose device goes away.
     pub fn turn_off(&mut self) -> Result<(), String> {
-        let inside: Vec<_> = self
-            .streams
-            .keys()
-            .copied()
-            .filter(|id| matches!(self.target(*id), Target::Source(_)))
-            .collect();
-        for id in inside {
-            self.send_target(id, None);
-        }
+        self.held.clear();
         let end = Instant::now() + OVERLAP;
         while Instant::now() < end {
+            let ids = self.streams.keys().copied();
+            let inside = ids.filter(|id| matches!(self.target(*id), Target::Source(_)));
+            for id in inside.collect::<Vec<_>>() {
+                self.send_target(id, Some(NO_CHOICE.into()));
+            }
             self.turn(Some(end.saturating_duration_since(Instant::now())))?;
         }
         self.pairs.clear();
@@ -1575,8 +1627,7 @@ fn read_defaults(
             if subject != CORE {
                 // Without a key, all of them are taken back.
                 if key.is_none_or(|key| key == MOVED) {
-                    // "-1" stands for no choice.
-                    let target = value.filter(|value| *value != "-1").map(str::to_owned);
+                    let target = value.map(str::to_owned);
                     events.borrow_mut().push_back(Event::Moved(subject, target));
                 }
             } else if let Some(key) = key {
