@@ -121,6 +121,15 @@ impl App {
         self.tap(id);
     }
 
+    /// Ends it as a crash does.
+    pub fn kill(&self) {
+        let id = self.host.id().to_string();
+        let killed = std::process::Command::new("kill")
+            .args(["-KILL", &id])
+            .status();
+        assert!(killed.unwrap().success());
+    }
+
     /// Presses the close button of the window. `quit` ends the app by force when
     /// it does not close within 5 seconds.
     pub fn press_close(&self) -> Child {

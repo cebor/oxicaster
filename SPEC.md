@@ -182,8 +182,8 @@ and labeled as an estimate. No sound is saved or sent anywhere.
 
 Built so far: the switch, Game, Chat, Music and System with their faders and mute, the
 recording of each one, the programs in them, their names and icons, adding and removing
-them, and the service. The rest is planned. Everything here happens on the computer, in
-PipeWire: nothing new is written to the device.
+them, their levels and the warning, and the service. The rest is planned. Everything here
+happens on the computer, in PipeWire: nothing new is written to the device.
 
 **Virtual sources**
 
@@ -197,7 +197,10 @@ PipeWire: nothing new is written to the device.
   has one level for the stream mix and the headphone mix together.
 - Each has a fader, mute and a level display, and no effects. The top of the fader is
   the original loudness; nothing is amplified. When all of them together are too loud,
-  oxicaster warns and limits nothing.
+  oxicaster warns and limits nothing. Too loud means that a sample of their sum is beyond
+  full scale after the volume that PipeWire itself applies for the Streamer X.
+- The service measures the levels from a copy of the sound, and only while an app shows
+  the mixer. It keeps the highest sample of each moment and no sound.
 - Programs are assigned in oxicaster, which remembers them by program, not by window or
   tab. Assigned programs that play nothing stay in sight. A program for which the user
   chose another sound card is left alone until the user assigns it. Moving a program in

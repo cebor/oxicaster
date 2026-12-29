@@ -4,8 +4,9 @@ use std::cell::Cell;
 use std::rc::Rc;
 
 use gpui::{
-    Background, Bounds, ContentMask, Corners, Hsla, PathBuilder, Pixels, Point, Rgba, Size, Window,
-    canvas, fill, linear_color_stop, linear_gradient, point, prelude::*, px, quad, relative, size,
+    Background, BorderStyle, Bounds, ContentMask, Corners, Hsla, PathBuilder, Pixels, Point, Rgba,
+    Size, Window, canvas, fill, linear_color_stop, linear_gradient, outline, point, prelude::*, px,
+    quad, relative, size,
 };
 
 use super::controls::Way;
@@ -1208,41 +1209,54 @@ fn level_share(level: f32) -> f32 {
     1.0 - level / SILENCE
 }
 
-/// Two bars for left and right, made of cells like the lights of a console.
+/// Two bars for left and right.
 pub fn meter(peaks: Option<[f32; 2]>) -> impl IntoElement {
-    /// The lowest level of the bars.
-    const LOW: f32 = -60.0;
     canvas(
         |_, _, _| {},
-        move |bounds, (), window, _| {
+        move |mut bounds, (), window, _| {
             let gap = px(3.0);
-            let width = (bounds.size.width - gap) / 2.0;
-            let cell = px(6.0);
-            let count = (bounds.size.height / cell) as usize;
-            for side in 0..2 {
-                let level = peaks.map_or(SILENCE, |peaks| peaks[side]);
-                for i in 0..count {
-                    let at = LOW * (1.0 - (i + 1) as f32 / count as f32);
-                    let lit = if at > -3.0 {
-                        theme::alarm()
-                    } else if at > -12.0 {
-                        theme::warning()
-                    } else {
-                        theme::text()
-                    };
-                    let origin = point(
-                        bounds.left() + (width + gap) * side as f32,
-                        bounds.bottom() - cell * (i + 1) as f32,
-                    );
-                    let color = if level >= at { lit } else { theme::groove() };
-                    window.paint_quad(
-                        fill(Bounds::new(origin, size(width, cell - px(2.0))), color)
-                            .corner_radii(px(1.0)),
-                    );
-                }
+            bounds.size.width = (bounds.size.width - gap) / 2.0;
+            for level in peaks.unwrap_or([SILENCE; 2]) {
+                cells(level, theme::text(), bounds, window);
+                bounds.origin.x += bounds.size.width + gap;
             }
         },
     )
     .w_full()
     .h(relative(1.0))
+}
+
+/// One bar in the color of a source. Without a level it is only an outline.
+pub fn level_bar(level: Option<f32>, color: Rgba) -> impl IntoElement {
+    canvas(
+        |_, _, _| {},
+        move |bounds, (), window, _| match level {
+            Some(level) => cells(level, color, bounds, window),
+            None => window.paint_quad(outline(bounds, theme::edge(), BorderStyle::Solid)),
+        },
+    )
+    .size_full()
+}
+
+/// A bar made of cells like the lights of a console.
+fn cells(level: f32, color: Rgba, bounds: Bounds<Pixels>, window: &mut Window) {
+    /// The lowest level of the bar.
+    const LOW: f32 = -60.0;
+    let cell = px(6.0);
+    let count = (bounds.size.height / cell) as usize;
+    for i in 0..count {
+        let at = LOW * (1.0 - (i + 1) as f32 / count as f32);
+        let color = if level < at {
+            theme::groove()
+        } else if at > -3.0 {
+            theme::alarm()
+        } else if at > -12.0 {
+            theme::warning()
+        } else {
+            color
+        };
+        let origin = point(bounds.left(), bounds.bottom() - cell * (i + 1) as f32);
+        let size = size(bounds.size.width, cell - px(2.0));
+        window.paint_quad(fill(Bounds::new(origin, size), color).corner_radii(px(1.0)));
+    }
 }

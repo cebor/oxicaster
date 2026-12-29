@@ -324,6 +324,8 @@ impl Oxicaster {
             }
         })
         .detach();
+        // Whatever decides about it makes the view draw again.
+        cx.observe_self(|this, _| this.watch_mixing()).detach();
         app.resume_mixing(cx);
         app
     }

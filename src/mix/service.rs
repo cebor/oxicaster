@@ -17,8 +17,8 @@ use super::graph::Graph;
 use super::programs::{self, Programs};
 use super::saved::Saved;
 use super::{
-    MOST, News, Order, PATIENCE, Place, SYSTEM, State, VERSION, VirtualSource, check_name, hear,
-    say,
+    MOST, News, Order, PATIENCE, Place, SYSTEM, Sound, State, VERSION, VirtualSource, check_name,
+    hear, say,
 };
 
 /// How long PipeWire may take until something is said about it.
@@ -34,7 +34,9 @@ const REST: Duration = Duration::from_millis(300);
 /// What comes from the apps.
 enum Call {
     Joined(UnixStream),
-    Order(Order),
+    /// From the app with this number.
+    Order(u32, Order),
+    Left(u32),
 }
 
 /// Runs until the Virtual sources are turned off. The argument is the socket of
@@ -49,8 +51,10 @@ pub fn run(socket: Option<PathBuf>) -> Result<(), ()> {
         .filter(|stream| stream.peer_addr().is_ok());
     let mut service = Service {
         apps: Vec::new(),
+        joined: 0,
         place,
         told: None,
+        sound: Sound::default(),
     };
     let (calls, called) = channel::channel();
     if let Some(app) = first {
@@ -62,11 +66,23 @@ pub fn run(socket: Option<PathBuf>) -> Result<(), ()> {
     if is_fine { Ok(()) } else { Err(()) }
 }
 
+struct App {
+    /// Tells it from the others.
+    number: u32,
+    stream: UnixStream,
+    /// Whether it shows what the Virtual sources sound like.
+    watches: bool,
+}
+
 struct Service {
-    apps: Vec<UnixStream>,
+    apps: Vec<App>,
+    /// How many apps have joined.
+    joined: u32,
     place: Place,
     /// What the apps know.
     told: Option<State>,
+    /// What those that watch know.
+    sound: Sound,
 }
 
 impl Service {
@@ -108,20 +124,22 @@ impl Service {
             for call in waiting.take() {
                 match call {
                     Call::Joined(app) => self.welcome(app, calls),
-                    Call::Order(Order::Slide(key, position)) => {
+                    Call::Left(number) => self.apps.retain(|app| app.number != number),
+                    Call::Order(number, Order::Watch(watches)) => self.watch(number, watches),
+                    Call::Order(_, Order::Slide(key, position)) => {
                         graph.change_level(&key, |level| level.position = position.clamp(0.0, 1.0));
                     }
-                    Call::Order(Order::Mute(key, is_muted)) => {
+                    Call::Order(_, Order::Mute(key, is_muted)) => {
                         graph.change_level(&key, |level| level.is_muted = is_muted);
                     }
-                    Call::Order(Order::Rename(key, name)) => {
+                    Call::Order(_, Order::Rename(key, name)) => {
                         let sources: Vec<_> = graph.sources().cloned().collect();
                         if let Ok(name) = check_name(&sources, Some(&key), &name) {
                             graph.rename(&key, name)?;
                         }
                     }
-                    Call::Order(Order::Draw(key, icon)) => graph.change_icon(&key, icon),
-                    Call::Order(Order::Add { name, icon }) => {
+                    Call::Order(_, Order::Draw(key, icon)) => graph.change_icon(&key, icon),
+                    Call::Order(_, Order::Add { name, icon }) => {
                         let sources: Vec<_> = graph.sources().cloned().collect();
                         if sources.len() < MOST
                             && let Ok(name) = check_name(&sources, None, &name)
@@ -131,16 +149,16 @@ impl Service {
                             graph.add(VirtualSource::new(key, name, icon))?;
                         }
                     }
-                    Call::Order(Order::Remove(key)) => {
+                    Call::Order(_, Order::Remove(key)) => {
                         if key != SYSTEM {
                             programs.clear(&mut graph, &mut assigned, &key);
                             graph.remove(&key);
                         }
                     }
-                    Call::Order(Order::Assign { program, place }) => {
+                    Call::Order(_, Order::Assign { program, place }) => {
                         programs.assign(&mut graph, &mut assigned, &program, &place);
                     }
-                    Call::Order(Order::Stop) => {
+                    Call::Order(_, Order::Stop) => {
                         // Nobody shall join a service that ends.
                         drop(door);
                         saved.is_on = false;
@@ -191,6 +209,15 @@ impl Service {
                 self.told = Some(state.clone());
                 self.tell(&News::State(state));
             }
+
+            graph.watch(self.apps.iter().any(|app| app.watches));
+            let sound = graph.sound();
+            if self.sound != sound {
+                self.sound = sound.clone();
+                let news = News::Sound(sound);
+                self.apps
+                    .retain(|app| !app.watches || say(&app.stream, &news).is_ok());
+            }
         }
     }
 
@@ -206,19 +233,40 @@ impl Service {
         };
         // It is gone already if this fails.
         let Ok(orders) = begins() else { return };
-        self.apps.push(app);
+        self.joined += 1;
+        let number = self.joined;
+        self.apps.push(App {
+            number,
+            stream: app,
+            watches: false,
+        });
         let calls = calls.clone();
         thread::spawn(move || {
             for order in hear(orders).map_while(io::Result::ok) {
-                if calls.send(Call::Order(order)).is_err() {
+                if calls.send(Call::Order(number, order)).is_err() {
                     return;
                 }
             }
+            // The service may be gone too.
+            let _ = calls.send(Call::Left(number));
+        });
+    }
+
+    /// Begins or ends to tell an app what the Virtual sources sound like.
+    fn watch(&mut self, number: u32, watches: bool) {
+        let news = News::Sound(self.sound.clone());
+        self.apps.retain_mut(|app| {
+            if app.number != number {
+                return true;
+            }
+            app.watches = watches;
+            // The others are told only what is new.
+            !watches || say(&app.stream, &news).is_ok()
         });
     }
 
     fn tell(&mut self, news: &News) {
-        self.apps.retain(|app| say(app, news).is_ok());
+        self.apps.retain(|app| say(&app.stream, news).is_ok());
     }
 }
 
