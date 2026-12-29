@@ -230,7 +230,9 @@ fn hand_over(graph: &mut Graph, before: Option<String>) -> Result<(), String> {
     }
     graph.choose(before);
     let end = Instant::now() + HANDOVER;
-    while graph.is_used() && Instant::now() < end {
+    // The default in use may still be the one from before System: that alone does
+    // not say that PipeWire has heard of the choice.
+    while (graph.is_choosing() || graph.is_used()) && Instant::now() < end {
         graph.turn(Some(end.saturating_duration_since(Instant::now())))?;
     }
     Ok(())

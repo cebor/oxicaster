@@ -167,6 +167,8 @@ pub struct Graph {
     defaults: Option<(u32, MetadataListener, Metadata)>,
     /// What says that the values of `defaults` are known. `None` once it came.
     asked: Option<AsyncSeq>,
+    /// The same for a default output that was chosen here.
+    choosing: Option<AsyncSeq>,
     devices: HashMap<u32, (DeviceListener, Device)>,
     /// The clients, and what is known about them.
     clients: HashMap<u32, (ClientListener, Client, Option<Properties>)>,
@@ -248,6 +250,7 @@ impl Graph {
             links: HashMap::new(),
             defaults: None,
             asked: None,
+            choosing: None,
             devices: HashMap::new(),
             clients: HashMap::new(),
             streams: BTreeMap::new(),
@@ -412,6 +415,7 @@ impl Graph {
             }
             Event::Done(seq) => {
                 self.asked.take_if(|asked| *asked == seq);
+                self.choosing.take_if(|choosing| *choosing == seq);
             }
             Event::StreamerX(id) => {
                 self.streamers.insert(id);
@@ -692,7 +696,14 @@ impl Graph {
             let kind = value.as_ref().map(|_| "Spa:String:JSON");
             defaults.set_property(CORE, CHOSEN, kind, value.as_deref());
             self.chosen = name;
+            // Fails only when the connection is gone.
+            self.choosing = self.core.sync(0).ok();
         }
+    }
+
+    /// Whether PipeWire has not got the last choice yet.
+    pub fn is_choosing(&self) -> bool {
+        self.choosing.is_some()
     }
 }
 
