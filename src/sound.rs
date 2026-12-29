@@ -210,7 +210,9 @@ fn record(node: &str, pipewire: Option<&Path>) -> Result<Child, Error> {
         // only the second, which counts once the recording runs.
         .args([
             "--properties",
-            "{ node.name = oxicaster node.dont-fallback = true node.dont-reconnect = true }",
+            // Some programs list recordings as well, by their description.
+            "{ node.name = oxicaster node.description = oxicaster node.dont-fallback = true \
+             node.dont-reconnect = true }",
         ])
         .arg("-")
         .stdin(Stdio::null())
