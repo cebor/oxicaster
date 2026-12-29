@@ -49,14 +49,18 @@ fn the_live_displays_find_the_streamer_x_in_pipewire() {
     app.shows("-6 dB");
 }
 
-/// Otherwise PipeWire computes in smaller steps while the window is open. At such a change,
-/// some programs fall silent for good before PipeWire 1.2.7.
+/// Otherwise PipeWire computes the sound of all in other steps while oxicaster runs. When
+/// they get smaller, some programs fall silent for good before PipeWire 1.2.7.
 #[test]
-fn listening_leaves_the_pace_of_the_sound_alone() {
+fn the_steps_of_pipewire_stay_as_the_programs_want_them() {
     let studio = Studio::new();
     studio.app.shows("silent");
-    let (usual, asked) = studio.pipewire.samples_at_once("oxicaster");
-    assert!(asked >= usual, "{asked} instead of {usual}");
+    studio.turn_on();
+    studio.app.reads("game-sound", "Game: silent");
+    let (asking, own) = studio.pipewire.nodes_asking_for_steps();
+    assert!(own.iter().any(|name| name == "oxicaster"), "{own:?}");
+    assert!(own.iter().any(|name| name == SYSTEM), "{own:?}");
+    assert!(asking.is_empty(), "{asking:?}");
 }
 
 /// Also when the user has one: this is another PipeWire.

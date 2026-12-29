@@ -383,21 +383,20 @@ impl PipeWire {
         assert!(done.success());
     }
 
-    /// How many samples PipeWire computes at once when no program asks for less, and
-    /// how many the one with this name asks for.
-    pub fn samples_at_once(&self, name: &str) -> (u32, u32) {
+    /// The nodes of oxicaster that ask PipeWire to compute in steps of some length, and
+    /// all of its nodes.
+    pub fn nodes_asking_for_steps(&self) -> (Vec<String>, Vec<String>) {
         let objects = self.objects();
-        let usual = objects
+        let own = objects
             .iter()
-            .filter_map(|object| object["metadata"].as_array())
-            .flatten()
-            .find(|entry| entry["key"] == "clock.quantum")
-            .unwrap();
-        let usual = usual["value"].to_string().replace('"', "").parse().unwrap();
-        let node = self.device(name).unwrap();
-        let asked = node["info"]["props"]["node.latency"].as_str().unwrap();
-        let (samples, _) = asked.split_once('/').unwrap();
-        (usual, samples.parse().unwrap())
+            .map(|object| &object["info"]["props"])
+            .filter_map(|properties| Some((properties["node.name"].as_str()?, properties)))
+            .filter(|(name, _)| name.starts_with("oxicaster"));
+        let names = |(name, _): (&str, _)| name.to_owned();
+        let asking = own
+            .clone()
+            .filter(|(_, properties)| !properties["node.latency"].is_null());
+        (asking.map(names).collect(), own.map(names).collect())
     }
 
     /// The devices in the menus of desktops and programs, by the name shown there.

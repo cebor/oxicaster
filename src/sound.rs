@@ -202,10 +202,10 @@ fn record(node: &str, pipewire: Option<&Path>) -> Result<Child, Error> {
         .args(raw.then_some("--raw"))
         .args(["--rate", &RATE.to_string()])
         .args(["--channels", &CHANNELS.to_string()])
-        // PipeWire rounds it down to 1024 samples, which it takes anyway. With less, it
-        // computes the sound of others in smaller steps too while this runs. Before 1.2.7,
-        // such a change can leave a program silent for good.
-        .args(["--latency", "30ms", "--target", node])
+        // Without --latency: with it, PipeWire computes the sound of others in other steps
+        // too while this runs. Before 1.2.7, such a change can leave a program silent for
+        // good.
+        .args(["--target", node])
         // Never another microphone when this one is gone. WirePlumber 0.4 knows
         // only the second, which counts once the recording runs.
         .args([
