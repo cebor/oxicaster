@@ -10,7 +10,13 @@ flatpak install --user -y --noninteractive target/packages/*.flatpak
 flatpak run $id --help
 flatpak run --command=sh $id -c 'command -v pw-cat pw-dump'
 
-trap 'kill $(jobs -p) 2> /dev/null; pkill pw-cat; flatpak kill $id 2> /dev/null; true' EXIT
+clean_up() {
+    # All of these may be gone already.
+    flatpak kill $id 2> /dev/null || true
+    pkill pw-cat || true
+    kill $(jobs -p) 2> /dev/null || true
+}
+trap clean_up EXIT
 if [[ ! -S $XDG_RUNTIME_DIR/pipewire-0 ]]; then
     pipewire 2> /dev/null &
     timeout 10 sh -c "until [ -S '$XDG_RUNTIME_DIR/pipewire-0' ]; do sleep 0.1; done"
