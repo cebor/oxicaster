@@ -2,12 +2,14 @@
 //! pointer, or with a menu of all places.
 
 use gpui::{
-    AnyElement, Context, Div, FocusHandle, FontWeight, KeyDownEvent, MouseButton, Pixels, Point,
-    Render, Role, Stateful, Window, anchored, canvas, deferred, div, prelude::*, px,
+    Anchor, AnyElement, Context, Div, FocusHandle, FontWeight, KeyDownEvent, MouseButton, Pixels,
+    Render, Role, Stateful, Window, anchored, canvas, deferred, div, point, prelude::*, px,
+    relative,
 };
 
-use super::super::parts::{BODY, FONT, SMALL, any, icon, pressable, said};
-use super::super::{Cancel, FocusNext, FocusPrevious, Oxicaster, theme};
+use super::super::mixer::Sizes;
+use super::super::parts::{BODY, SMALL, any, icon, pressable, said, scroll, slip};
+use super::super::{Cancel, FocusNext, FocusPrevious, Oxicaster, frame, theme};
 use super::picture;
 use crate::mix::{self, Order, Program, State};
 use crate::settings::Source;
@@ -25,19 +27,53 @@ struct Carried(Program);
 
 impl Render for Carried {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        div()
-            .h(px(26.0))
-            .px_2()
-            .flex()
-            .items_center()
-            .rounded_md()
-            .border_1()
+        slip()
             .border_color(theme::text())
-            .bg(theme::raised_pressed())
-            .text_color(theme::text())
-            .text_size(px(13.0))
-            .font_family(FONT)
             .child(self.0.name.clone())
+    }
+}
+
+/// The height of a program.
+fn chip_height(is_big: bool) -> Pixels {
+    px(if is_big { 36.0 } else { 26.0 })
+}
+
+/// The room for the programs below the fader, the same in all Virtual sources.
+pub struct Shelf {
+    is_big: bool,
+    /// As many as there is room for, not as many as there are: the faders above do not
+    /// move when a program comes or goes.
+    rows: usize,
+    columns: usize,
+}
+
+impl Shelf {
+    /// With `count` Virtual sources side by side.
+    pub fn new(sizes: &Sizes, count: usize, window: &Window) -> Self {
+        let is_big = sizes.lower() >= px(420.0);
+        let rows = if sizes.is_low {
+            1
+        } else if is_big {
+            3
+        } else {
+            2
+        };
+        let count = count.max(1) as f32;
+        // Without the edges of the window and of the panel, and the gaps between them.
+        let all = frame::content_size(window).width
+            - sizes.edge * 2.0
+            - px(24.0)
+            - px(8.0) * (count - 1.0);
+        let inside = all / count - px(18.0);
+        Self {
+            is_big,
+            rows,
+            columns: if inside >= px(200.0) { 2 } else { 1 },
+        }
+    }
+
+    pub fn height(&self) -> Pixels {
+        chip_height(self.is_big) * self.rows as f32 + px(4.0) * (self.rows - 1) as f32
     }
 }
 
@@ -64,12 +100,19 @@ pub fn popup(id: &'static str, label: String, role: Role, focus: &FocusHandle) -
         .shadow_lg()
 }
 
-/// Puts it above everything else, and inside the window.
-pub fn floating(popup: Stateful<Div>) -> AnyElement {
+/// Puts it in front of everything else, and inside the window: below what was pressed, or
+/// above it if that is at the bottom and has this height.
+pub fn floating(popup: Stateful<Div>, above: Option<Pixels>) -> AnyElement {
+    let gap = px(2.0);
+    let (anchor, down) = match above {
+        None => (Anchor::TopLeft, gap),
+        Some(height) => (Anchor::BottomLeft, -(height + gap)),
+    };
     any(deferred(
         anchored()
             .snap_to_window_with_margin(px(20.0))
-            .offset(Point::new(px(0.0), px(2.0)) as Point<Pixels>)
+            .anchor(anchor)
+            .offset(point(px(0.0), down))
             .child(popup),
     )
     .with_priority(1))
@@ -94,40 +137,42 @@ impl Oxicaster {
     }
 
     /// The programs in a Virtual source.
-    pub(super) fn programs_in(
-        &self,
-        place: &str,
-        is_big: bool,
-        cx: &mut Context<Self>,
-    ) -> Stateful<Div> {
+    pub(super) fn programs_in(&self, place: &str, shelf: &Shelf, cx: &mut Context<Self>) -> Div {
         let programs = self.mixing.state().map_or(&[][..], |state| &state.programs);
-        let chips: Vec<_> = programs
+        let programs: Vec<_> = programs
             .iter()
             .filter(|program| program.place.as_deref() == Some(place))
-            .map(|program| self.chip(program, is_big, cx).w_full())
             .collect();
+        let rows = programs.chunks(shelf.columns);
+        let fits = rows.len() <= shelf.rows;
+        let handle = self.mixing.shelves.get(place).cloned().unwrap_or_default();
         div()
-            .id(gpui::SharedString::from(format!("{place}-programs")))
-            .flex_1()
-            .min_w_0()
             .flex()
             .flex_col()
-            .gap_1()
-            .overflow_y_scroll()
-            .when(chips.is_empty(), |list| {
-                let words = if place == mix::SYSTEM {
-                    "Gets every program without a place of its own."
-                } else {
-                    "No program yet"
-                };
-                list.child(
-                    said(format!("{place}-empty"), words)
-                        .whitespace_normal()
-                        .text_size(SMALL)
-                        .text_color(theme::text_muted()),
-                )
-            })
-            .children(chips)
+            .flex_none()
+            .h(shelf.height())
+            .child(scroll(format!("{place}-programs"), &handle, |list| {
+                list.flex()
+                    .flex_col()
+                    .gap_1()
+                    // Otherwise the first one could not be scrolled to.
+                    .when(fits, |list| list.justify_center())
+                    .when(programs.is_empty(), |list| {
+                        list.child(empty_place(place, shelf))
+                    })
+                    .children(rows.map(|row| {
+                        div()
+                            .flex()
+                            .flex_none()
+                            .gap_1()
+                            .children(row.iter().map(|program| {
+                                self.chip(program, shelf.is_big, cx)
+                                    .flex_1()
+                                    .flex_basis(relative(0.0))
+                                    .min_w_0()
+                            }))
+                    }))
+            }))
     }
 
     /// The programs on another sound card.
@@ -198,7 +243,7 @@ impl Oxicaster {
                 chip.track_focus(focus)
             })
             .w_full()
-            .h(px(if is_big { 36.0 } else { 26.0 }))
+            .h(chip_height(is_big))
             .px(px(if is_big { 12.0 } else { 6.0 }))
             .flex()
             .items_center()
@@ -244,13 +289,14 @@ impl Oxicaster {
                     .relative()
                     .flex_1()
                     .min_w_0()
+                    .text_center()
                     .child(said(format!("{id}-text"), name.clone()).truncate())
                     .child(self.measure(program)),
             );
         div()
             .flex_none()
             .child(chip)
-            .children(self.places(program, cx))
+            .children(self.places(program, chip_height(is_big), cx))
     }
 
     /// Finds out whether the name fits.
@@ -323,8 +369,13 @@ impl Oxicaster {
         }
     }
 
-    /// The menu of this program, if it is open.
-    fn places(&self, program: &Program, cx: &mut Context<Self>) -> Option<AnyElement> {
+    /// The menu of this program, which is as high as `height`, if it is open.
+    fn places(
+        &self,
+        program: &Program,
+        height: Pixels,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
         let menu = self.mixing.menu.as_ref()?;
         if menu.program != program.key {
             return None;
@@ -387,7 +438,9 @@ impl Oxicaster {
                 cx.notify();
             }))
             .children(rows);
-        Some(floating(list))
+        // Those on another sound card stand in the line above the Virtual sources.
+        let above = program.place.is_some().then_some(height);
+        Some(floating(list, above))
     }
 
     /// Takes a row of the open menu.
@@ -402,4 +455,31 @@ impl Oxicaster {
             self.put(&program, place, cx);
         }
     }
+}
+
+/// Where a program could be.
+fn empty_place(place: &str, shelf: &Shelf) -> Div {
+    let words = if place == mix::SYSTEM {
+        "All other programs"
+    } else {
+        "No program yet"
+    };
+    div()
+        .flex()
+        .flex_none()
+        .items_center()
+        .justify_center()
+        .h(chip_height(shelf.is_big))
+        .px_1()
+        .rounded_md()
+        .border_1()
+        .border_dashed()
+        .border_color(theme::edge())
+        .child(
+            said(format!("{place}-empty"), words)
+                .min_w_0()
+                .truncate()
+                .text_size(SMALL)
+                .text_color(theme::text_muted()),
+        )
 }

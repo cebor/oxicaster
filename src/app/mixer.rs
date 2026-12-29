@@ -383,9 +383,7 @@ impl Oxicaster {
                     .flex_col()
                     .items_center()
                     .justify_between()
-                    .child(if source == Source::Usb1 {
-                        self.usb_1_button(cx).into_any_element()
-                    } else {
+                    .child(
                         div()
                             .flex()
                             .items_center()
@@ -395,10 +393,22 @@ impl Oxicaster {
                             .child(text!(
                                 id = gpui::SharedString::from(place("name")),
                                 source.name()
-                            ))
-                            .into_any_element()
-                    })
-                    .child(self.link(channel, color, cx)),
+                            )),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .gap_1()
+                            // Not wider than the faders, whatever the words are.
+                            .w(sizes.strip * 2.0 + px(4.0))
+                            .whitespace_nowrap()
+                            .child(self.link(channel, color, cx))
+                            .when(source == Source::Usb1, |row| {
+                                row.child(self.virtual_sources_button(cx))
+                            }),
+                    ),
             )
             .child(
                 div()
@@ -472,6 +482,8 @@ impl Oxicaster {
             None if is_on => "waiting".into(),
             None => "off".into(),
         };
+        let [left, right] = peaks.unwrap_or([SILENCE; 2]);
+        let bars = [("stream-mix-left", left), ("stream-mix-right", right)];
         panel()
             .flex_none()
             .w(px(100.0))
@@ -520,6 +532,8 @@ impl Oxicaster {
                     .flex_col()
                     .items_center()
                     .gap_2()
+                    // The edge that a fader has.
+                    .pt(px(1.0))
                     .child(
                         said("stream-mix-level", words)
                             .h(px(20.0))
@@ -528,10 +542,18 @@ impl Oxicaster {
                     )
                     .child(
                         div()
+                            .flex()
+                            .gap_1()
                             // The button below is higher than the label of a fader.
-                            .h(Sizes::new(window).mixer - px(12.0))
+                            .h(Sizes::new(window).mixer - px(25.0))
                             .w(px(40.0))
-                            .child(graph::meter(peaks)),
+                            .children(bars.map(|(place, level)| {
+                                let top = self.tops.hold(place, level);
+                                div()
+                                    .flex_1()
+                                    .h_full()
+                                    .child(graph::level_bar(Some((level, top)), theme::text()))
+                            })),
                     )
                     .child(self.monitor_button(cx)),
             )

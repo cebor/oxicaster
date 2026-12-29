@@ -340,7 +340,7 @@ impl Oxicaster {
                         .child(said("remove-source-text", "Remove")))
                 }
             });
-        Some(floating(list))
+        Some(floating(list, None))
     }
 
     fn source_name_field(&self, name: &str, cx: &mut Context<Self>) -> Stateful<Div> {

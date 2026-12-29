@@ -68,7 +68,7 @@ Punch set the effects for you.
 
 ### Virtual sources
 
-<img src="docs/images/virtual-sources.png" width="960" alt="The mixer with the Virtual sources below it: Game, Chat, Music and System, each with a fader, a level bar and the program that plays in it. USB 1 is lit, and the Monitor is on">
+<img src="docs/images/virtual-sources.png" width="960" alt="The mixer with the Virtual sources below it: Game, Chat, Music and System, each with a fader and a level bar in the middle and the program that plays in it below. The button beside the link of USB 1 is lit, and the Monitor is on">
 
 ### What works
 
@@ -182,8 +182,9 @@ sets it to the default of the device.
 
 ### A fader for each program
 
-Press **USB 1** in the mixer and turn on **Virtual sources**. Programs then play into
-Game, Chat, Music or System, and all of them reach the Streamer X together as USB 1.
+Press the button with the three faders beside the link of **USB 1** and turn on **Virtual
+sources**. Programs then play into Game, Chat, Music or System, and all of them reach the
+Streamer X together as USB 1.
 
 - Drag a program to its place, or click it and choose one. oxicaster remembers it, also
   after a restart. In the settings of the program itself, leave the output at "Default".
@@ -201,7 +202,7 @@ chat, leave it at 0: otherwise the others hear themselves.
 
 ### The stream mix on another sound card
 
-Press **Monitor off** below the meter of the stream mix, turn the Monitor on and choose a
+Press **Monitor** below the meter of the stream mix, turn the Monitor on and choose a
 sound card. You hear what the computer receives from the Streamer X, with your voice,
 a little late. Speakers near your microphone can feed back; with headphones that cannot
 happen. A program is only in it when the **Stream** fader of USB 1 is up.

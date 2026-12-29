@@ -11,6 +11,9 @@ use crate::settings::Source;
 
 const TRAVEL: Duration = Duration::from_millis(320);
 
+/// How long the highest level stays marked.
+pub const HOLD: Duration = Duration::from_secs(1);
+
 /// Shorter ways than this are not worth a journey: the steps of a hand.
 const STEP: f64 = 0.03;
 
@@ -64,6 +67,30 @@ impl Motors {
             window.request_animation_frame();
         }
         motor.now()
+    }
+}
+
+/// The highest levels of the last moment, by the places that show them.
+#[derive(Default)]
+pub struct Tops {
+    tops: RefCell<HashMap<String, (f32, Instant)>>,
+}
+
+impl Tops {
+    /// The mark above `level`, which stays for `HOLD` and is then at the level again.
+    pub fn hold(&self, place: &str, level: f32) -> f32 {
+        let mut tops = self.tops.borrow_mut();
+        match tops.get_mut(place) {
+            Some((top, since)) if level < *top && since.elapsed() < HOLD => *top,
+            Some(known) => {
+                *known = (level, Instant::now());
+                level
+            }
+            None => {
+                tops.insert(place.to_owned(), (level, Instant::now()));
+                level
+            }
+        }
     }
 }
 

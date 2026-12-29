@@ -1,12 +1,12 @@
 //! The Monitor: its button at the stream mix, and its panel below the mixer.
 
 use gpui::{
-    AnyElement, Context, Div, FontWeight, Pixels, Rgba, Role, Stateful, Task, Window, div,
-    prelude::*, px, relative,
+    AnyElement, Context, Div, FontWeight, Rgba, Role, Stateful, Task, Window, div, prelude::*, px,
+    relative,
 };
 
 use super::super::mixer::Sizes;
-use super::super::parts::{SMALL, icon, lit, panel, pressable, said, tab, toggled};
+use super::super::parts::{BODY, SMALL, icon, lit, panel, pressable, said, tab, toggled};
 use super::super::{Oxicaster, theme};
 use super::{
     Lower, Mixing, Phase, RESTARTING, Strip, UNAVAILABLE, mute, percent, quiet, trouble, two_lines,
@@ -49,14 +49,15 @@ impl Mixing {
         }
     }
 
-    fn monitor_words(&self) -> (&'static str, Rgba) {
+    /// Its state in a sentence and in a word, and the color of that word.
+    fn monitor_words(&self) -> (&'static str, &'static str, Rgba) {
         match self.phase(Switched::Monitor) {
-            Phase::Off => ("Monitor off", theme::text_muted()),
-            Phase::Starting => ("Monitor starts", theme::text_muted()),
-            Phase::Stopping => ("Monitor stops", theme::text_muted()),
-            Phase::On if self.missing().is_some() => ("Monitor waits", theme::warning()),
-            Phase::On if self.monitor.level.is_muted => ("Monitor muted", theme::alarm()),
-            Phase::On => ("Monitor on", theme::text()),
+            Phase::Off => ("Monitor off", "Off", theme::text_muted()),
+            Phase::Starting => ("Monitor starts", "Starts", theme::text_muted()),
+            Phase::Stopping => ("Monitor stops", "Stops", theme::text_muted()),
+            Phase::On if self.missing().is_some() => ("Monitor waits", "Waits", theme::warning()),
+            Phase::On if self.monitor.level.is_muted => ("Monitor muted", "Muted", theme::alarm()),
+            Phase::On => ("Monitor on", "On", theme::text()),
         }
     }
 
@@ -75,17 +76,15 @@ impl Mixing {
 impl Oxicaster {
     /// The state of the Monitor, which shows its panel.
     pub(in super::super) fn monitor_button(&self, cx: &mut Context<Self>) -> Stateful<Div> {
-        let (words, ink) = self.mixing.monitor_words();
+        let (words, state, ink) = self.mixing.monitor_words();
         let is_chosen = self.lower == Lower::Monitor;
         tab("choose-monitor", words, is_chosen)
-            .w(px(88.0))
-            .h(px(26.0))
+            .w_full()
+            .h(px(40.0))
             .flex()
             .items_center()
             .justify_center()
-            .rounded_md()
-            .text_size(SMALL)
-            .font_weight(FontWeight::MEDIUM)
+            .rounded_lg()
             .map(|button| {
                 if is_chosen {
                     lit(button, theme::text())
@@ -93,13 +92,32 @@ impl Oxicaster {
                     button
                         .bg(theme::raised())
                         .border_color(theme::edge())
-                        .text_color(ink)
                         .hover(|s| s.bg(theme::raised_hover()))
                         .active(|s| s.bg(theme::raised_pressed()))
                 }
             })
             .on_click(cx.listener(|this, _, _, cx| this.show_lower(Lower::Monitor, cx)))
-            .child(said("choose-monitor-text", words))
+            .child(
+                div()
+                    .id("choose-monitor-text")
+                    .accessibility_id("choose-monitor-text")
+                    .role(Role::Label)
+                    .aria_label(words)
+                    .text_center()
+                    .line_height(relative(1.25))
+                    .child(
+                        div()
+                            .text_size(BODY)
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child("Monitor"),
+                    )
+                    .child(
+                        div()
+                            .text_size(SMALL)
+                            .when(!is_chosen, |s| s.text_color(ink))
+                            .child(state),
+                    ),
+            )
     }
 
     /// Looks for sound cards as long as they are shown.
@@ -151,7 +169,6 @@ impl Oxicaster {
 
     pub(in super::super) fn monitor(&self, window: &Window, cx: &mut Context<Self>) -> Div {
         let sizes = Sizes::new(window);
-        let height = sizes.lower();
         panel()
             .flex_none()
             .gap(sizes.gap)
@@ -172,8 +189,8 @@ impl Oxicaster {
                 div()
                     .flex()
                     .gap_2()
-                    .h(height)
-                    .child(self.monitor_level(height, window, cx))
+                    .h(sizes.lower())
+                    .child(self.monitor_level(&sizes, window, cx))
                     .child(self.cards(cx))
                     .child(
                         div()
@@ -238,7 +255,7 @@ impl Oxicaster {
         quiet("Plays the stream mix on another sound card as well.")
     }
 
-    fn monitor_level(&self, height: Pixels, window: &Window, cx: &mut Context<Self>) -> Div {
+    fn monitor_level(&self, sizes: &Sizes, window: &Window, cx: &mut Context<Self>) -> Div {
         let mixing = &self.mixing;
         let phase = mixing.phase(Switched::Monitor);
         let strip = Strip {
@@ -247,6 +264,9 @@ impl Oxicaster {
             level: mixing.monitor.level,
             color: theme::text(),
             is_usable: phase == Phase::On,
+            // Without the space around it, the line above, and the gap.
+            height: sizes.lower() - px(48.0),
+            is_big: !sizes.is_low,
         };
         let sound = match phase {
             Phase::Off => Some(SILENCE),
@@ -257,9 +277,8 @@ impl Oxicaster {
             }
             Phase::Starting | Phase::Stopping => None,
         };
-        let height = height - px(48.0);
         div()
-            .w(px(112.0))
+            .w(px(if strip.is_big { 140.0 } else { 112.0 }))
             .flex_none()
             .p_2()
             .flex()
@@ -276,14 +295,7 @@ impl Oxicaster {
                     .child(said("volume", "Volume").font_weight(FontWeight::SEMIBOLD))
                     .child(mute(&strip, cx)),
             )
-            .child(
-                div()
-                    .flex()
-                    .justify_center()
-                    .gap_2()
-                    .child(self.level_fader(&strip, height, window, cx))
-                    .child(self.level_now(&strip, sound, height)),
-            )
+            .child(self.fader_and_level(&strip, sound, window, cx))
     }
 
     fn cards(&self, cx: &mut Context<Self>) -> Stateful<Div> {

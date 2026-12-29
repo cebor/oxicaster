@@ -5,6 +5,8 @@ mod editor;
 mod monitor;
 mod programs;
 
+use programs::Shelf;
+
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::io::{self, ErrorKind};
@@ -14,16 +16,16 @@ use std::time::{Duration, Instant};
 use async_channel::Sender;
 use gpui::{
     AnyElement, App, Context, Div, FocusHandle, FontWeight, KeyDownEvent, MouseButton,
-    MouseDownEvent, Pixels, Rgba, Role, SharedString, Stateful, Task, Window, accesskit, div,
-    prelude::*, px, relative,
+    MouseDownEvent, Pixels, Rgba, Role, ScrollHandle, SharedString, Stateful, Task, Window,
+    accesskit, div, prelude::*, px, relative,
 };
 
 use super::controls::Asked;
 use super::mixer::{Look, Sizes, track};
 use super::parts::{
-    BODY, LARGE, any, button, focusable, icon, knob, lit, panel, pressable, said, tab, toggled,
+    BODY, LARGE, Tip, any, button, focusable, icon, knob, panel, pressable, said, tab, toggled,
 };
-use super::{Oxicaster, Page, graph, theme};
+use super::{Oxicaster, Page, graph, motion, theme};
 use crate::mix::{
     self, Card, Icon, Level, MONITOR, Monitor, News, Next, Order, Outlet, Place, Saved, Sound,
     State, Switched, VirtualSource, login,
@@ -113,6 +115,8 @@ pub struct Mixing {
     cards: Option<monitor::Cards>,
     /// How loud everything is now. `None` while that is not shown.
     sound: Option<Sound>,
+    /// Draws again when the last marks are over.
+    settles: Option<Task<()>>,
     pull: Option<Pull>,
     /// The places a program can go to, while they are open.
     menu: Option<programs::Menu>,
@@ -122,6 +126,8 @@ pub struct Mixing {
     pub focuses: editor::Focuses,
     /// Those of the names of the Virtual sources, by their keys.
     names: HashMap<String, FocusHandle>,
+    /// How far the programs of the Virtual sources are scrolled, by their keys.
+    shelves: HashMap<String, ScrollHandle>,
     /// Those of the shown programs, by their keys.
     chips: HashMap<String, FocusHandle>,
     /// The key of the program under the pointer.
@@ -151,12 +157,14 @@ impl Mixing {
             wants_card: None,
             cards: None,
             sound: None,
+            settles: None,
             pull: None,
             menu: None,
             menu_focus: cx.focus_handle(),
             editor: None,
             focuses: editor::Focuses::new(cx),
             names: HashMap::new(),
+            shelves: HashMap::new(),
             chips: HashMap::new(),
             pointed: None,
             cut: Rc::default(),
@@ -292,6 +300,7 @@ impl Mixing {
             self.pointed = None;
             self.chips.clear();
             self.names.clear();
+            self.shelves.clear();
             return;
         };
         let is_there = |key: &String| state.programs.iter().any(|program| program.key == *key);
@@ -307,6 +316,7 @@ impl Mixing {
         let sources = &state.sources;
         let is_there = |key: &String| sources.iter().any(|source| source.key == *key);
         self.names.retain(|key, _| is_there(key));
+        self.shelves.retain(|key, _| is_there(key));
         self.pull
             .take_if(|pull| pull.key != MONITOR && !is_there(&pull.key));
         self.editor.take_if(|editor| match &editor.key {
@@ -317,6 +327,9 @@ impl Mixing {
             if !self.names.contains_key(&source.key) {
                 let focus = cx.focus_handle().tab_stop(true);
                 self.names.insert(source.key.clone(), focus);
+            }
+            if !self.shelves.contains_key(&source.key) {
+                self.shelves.insert(source.key.clone(), ScrollHandle::new());
             }
         }
     }
@@ -332,6 +345,7 @@ impl Mixing {
         self.sources_switch.wants = None;
         self.monitor_switch.wants = None;
         self.sound = None;
+        self.settles = None;
         self.tidy(cx);
     }
 
@@ -374,9 +388,6 @@ fn picture(icon: Icon) -> &'static str {
         Icon::Computer => "laptop",
     }
 }
-
-/// Above this height, the fader is drawn larger.
-const ROOMY: Pixels = px(340.0);
 
 impl Oxicaster {
     pub(super) fn show_lower(&mut self, lower: Lower, cx: &mut Context<Self>) {
@@ -508,6 +519,12 @@ impl Oxicaster {
             Some(News::Sound(sound)) => {
                 if let Some(known) = &mut mixing.sound {
                     *known = sound;
+                    // Nothing is said while the levels stay the same.
+                    mixing.settles = Some(cx.spawn(async move |this, cx| {
+                        cx.background_executor().timer(motion::HOLD).await;
+                        // The app may be closing.
+                        let _ = this.update(cx, |_, cx| cx.notify());
+                    }));
                 }
             }
             Some(News::Hello { .. }) => {}
@@ -838,31 +855,49 @@ impl Oxicaster {
         }
     }
 
-    /// The name of USB 1 in the mixer, which shows the Virtual sources.
-    pub(super) fn usb_1_button(&self, cx: &mut Context<Self>) -> Stateful<Div> {
+    /// Shows the Virtual sources. It stands beside the link of USB 1.
+    pub(super) fn virtual_sources_button(&self, cx: &mut Context<Self>) -> Stateful<Div> {
         let color = theme::source(Source::Usb1);
         let is_chosen = self.lower == Lower::VirtualSources;
-        let ink = if is_chosen { theme::on_light() } else { color };
+        let is_on = matches!(
+            self.mixing.phase(Switched::VirtualSources),
+            Phase::Starting | Phase::On
+        );
+        let ink = if is_chosen {
+            theme::on_light()
+        } else if is_on {
+            color
+        } else {
+            theme::text_muted()
+        };
         tab("choose-usb-1", "USB 1: Virtual sources", is_chosen)
-            .w_full()
-            .h(px(28.0))
+            .w(px(40.0))
+            .h(px(26.0))
             .flex()
             .items_center()
             .justify_center()
-            .gap_1()
             .rounded_md()
-            .font_weight(FontWeight::SEMIBOLD)
             .map(|button| {
                 if is_chosen {
-                    lit(button, color)
+                    button
+                        .bg(color)
+                        .border_color(color)
+                        .hover(|s| s.opacity(0.9))
+                        .active(|s| s.opacity(0.8))
+                        // White alone is hard to see around the color.
+                        .focus_visible(|s| s.border_2().border_color(theme::text()))
                 } else {
                     button
-                        .bg(theme::raised())
-                        .border_color(theme::faint(color, 0.45))
+                        .border_color(if is_on {
+                            theme::faint(color, 0.6)
+                        } else {
+                            theme::edge().into()
+                        })
                         .hover(|s| s.bg(theme::raised_hover()))
                         .active(|s| s.bg(theme::raised_pressed()))
                 }
             })
+            .tooltip(|_, cx| cx.new(|_| Tip("Virtual sources".into())).into())
             .on_click(cx.listener(|this, _, _, cx| this.show_lower(Lower::VirtualSources, cx)))
             .child(if self.mixing.is_too_loud() && !is_chosen {
                 div()
@@ -873,9 +908,8 @@ impl Oxicaster {
                     .child(icon("triangle-alert", theme::warning()))
                     .into_any_element()
             } else {
-                icon("usb", ink).into_any_element()
+                icon("sliders-vertical", ink).into_any_element()
             })
-            .child(said("usb1-name", Source::Usb1.name()))
     }
 
     pub(super) fn virtual_sources(&self, window: &Window, cx: &mut Context<Self>) -> Div {
@@ -907,12 +941,14 @@ impl Oxicaster {
                     ),
             )
             .child(match mixing.state() {
-                Some(state) => div().flex().gap_2().h(height).children(
-                    state
-                        .sources
-                        .iter()
-                        .map(|source| self.virtual_source(source, height, window, cx)),
-                ),
+                Some(state) => {
+                    let shelf = Shelf::new(&sizes, state.sources.len(), window);
+                    let sources = state.sources.iter();
+                    div().flex().gap_2().h(height).children(
+                        sources
+                            .map(|source| self.virtual_source(source, &sizes, &shelf, window, cx)),
+                    )
+                }
                 None => explanation(height),
             })
     }
@@ -1069,7 +1105,8 @@ impl Oxicaster {
     fn virtual_source(
         &self,
         source: &VirtualSource,
-        height: Pixels,
+        sizes: &Sizes,
+        shelf: &Shelf,
         window: &Window,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
@@ -1088,6 +1125,9 @@ impl Oxicaster {
             level: *level,
             color,
             is_usable: true,
+            // Without the edge and the space around it, the line above, and the gaps.
+            height: sizes.lower() - px(56.0) - shelf.height(),
+            is_big: !sizes.is_low,
         };
         let sound = self.mixing.sound.as_ref();
         let sound = sound.and_then(|sound| sound.levels.get(key).copied());
@@ -1099,7 +1139,7 @@ impl Oxicaster {
             .flex_1()
             .flex_basis(relative(0.0))
             .min_w_0()
-            .h(height)
+            .h(sizes.lower())
             .p_2()
             .flex()
             .flex_col()
@@ -1117,21 +1157,34 @@ impl Oxicaster {
                     .child(self.source_name(source, ink, cx))
                     .child(mute(&strip, cx)),
             )
+            .child(self.fader_and_level(&strip, sound, window, cx))
+            .child(self.programs_in(key, shelf, cx))
+    }
+
+    /// A fader with its level bar, in the middle of what is around them.
+    fn fader_and_level(
+        &self,
+        strip: &Strip,
+        sound: Option<f32>,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        div()
+            .flex()
+            .flex_none()
+            .justify_center()
+            .gap_1()
+            .child(self.level_fader(strip, window, cx))
             .child(
-                div()
-                    .flex_1()
-                    .min_h_0()
-                    .flex()
-                    .gap_2()
-                    .child(self.level_fader(&strip, height - px(50.0), window, cx))
-                    .child(self.level_now(&strip, sound, height - px(50.0)))
-                    .child(self.programs_in(key, height > ROOMY, cx)),
+                self.level_now(strip, sound)
+                    // As much as the fader has on the other side of its cap.
+                    .mr(px(if strip.is_big { 18.0 } else { 9.0 })),
             )
     }
 
     /// How loud it is now, beside its fader.
-    fn level_now(&self, strip: &Strip, level: Option<f32>, height: Pixels) -> Stateful<Div> {
-        let Strip { key, name, .. } = strip;
+    fn level_now(&self, strip: &Strip, level: Option<f32>) -> Stateful<Div> {
+        let &Strip { key, name, .. } = strip;
         let words = match level {
             Some(level) if level > SILENCE => format!("{name}: {level:.0} dB"),
             Some(_) => format!("{name}: silent"),
@@ -1146,34 +1199,32 @@ impl Oxicaster {
             .flex_none()
             // Beside the track.
             .mt(px(25.0))
-            .h(height - px(24.0))
-            .w(px(if height > ROOMY { 14.0 } else { 6.0 }))
-            .child(graph::level_bar(level, strip.color))
+            .h(strip.height - px(26.0))
+            .w(px(if strip.is_big { 18.0 } else { 12.0 }))
+            .child(graph::level_bar(
+                level.map(|level| (level, self.tops.hold(key, level))),
+                strip.color,
+            ))
     }
 
-    fn level_fader(
-        &self,
-        strip: &Strip,
-        height: Pixels,
-        window: &Window,
-        cx: &mut Context<Self>,
-    ) -> Stateful<Div> {
+    fn level_fader(&self, strip: &Strip, window: &Window, cx: &mut Context<Self>) -> Stateful<Div> {
         let &Strip {
             key,
             name,
             level,
             color,
             is_usable,
+            height,
+            is_big,
         } = strip;
-        // A large window gives the room to larger faders, not to emptiness.
-        let is_big = height > ROOMY;
         let look = Look {
             color: if level.is_muted {
                 theme::unlit()
             } else {
                 color
             },
-            track: height - px(24.0),
+            // Without its edge, the value above it, and the gap.
+            track: height - px(26.0),
             width: px(if is_big { 84.0 } else { 48.0 }),
             is_big,
             mark: None,
@@ -1265,6 +1316,9 @@ struct Strip<'a> {
     level: Level,
     color: Rgba,
     is_usable: bool,
+    /// Of the fader with its value above.
+    height: Pixels,
+    is_big: bool,
 }
 
 /// What happens to the sound while the Streamer X is gone.

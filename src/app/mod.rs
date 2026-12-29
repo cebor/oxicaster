@@ -179,6 +179,7 @@ pub struct Oxicaster {
     position: usize,
     voice: Voice,
     motors: motion::Motors,
+    tops: motion::Tops,
     scrolls: Scrolls,
     /// Whether the title bar is pressed, so that a movement moves the window.
     moves_window: bool,
@@ -274,6 +275,7 @@ impl Oxicaster {
             position: 0,
             voice: Voice::Reverb,
             motors: motion::Motors::default(),
+            tops: motion::Tops::default(),
             scrolls: Scrolls {
                 mixer: ScrollHandle::new(),
                 pads: ScrollHandle::new(),

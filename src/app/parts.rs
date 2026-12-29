@@ -3,9 +3,9 @@
 use std::borrow::Cow;
 
 use gpui::{
-    AnyElement, AssetSource, Bounds, BoxShadow, Div, FontWeight, Rgba, Role, ScrollHandle,
-    SharedString, Stateful, Svg, Toggled, canvas, div, fill as fill_quad, linear_color_stop,
-    linear_gradient, point, prelude::*, px, size, svg, text,
+    AnyElement, AssetSource, Bounds, BoxShadow, Context, Div, FontWeight, Render, Rgba, Role,
+    ScrollHandle, SharedString, Stateful, Svg, Toggled, Window, canvas, div, fill as fill_quad,
+    linear_color_stop, linear_gradient, point, prelude::*, px, size, svg, text,
 };
 
 use super::theme;
@@ -60,6 +60,7 @@ assets![
     "icons/piano.svg",
     "icons/radio.svg",
     "icons/rotate-ccw.svg",
+    "icons/sliders-vertical.svg",
     "icons/speaker.svg",
     "icons/square.svg",
     "icons/triangle-alert.svg",
@@ -235,12 +236,13 @@ pub fn panel() -> Div {
 
 /// Scrolls what `fill` puts into it, with a bar while that is more than fits.
 pub fn scroll(
-    id: &'static str,
+    id: impl Into<SharedString>,
     handle: &ScrollHandle,
     fill: impl FnOnce(Stateful<Div>) -> Stateful<Div>,
 ) -> Div {
+    let id = id.into();
     let area = div()
-        .id(id)
+        .id(id.clone())
         .accessibility_id(id)
         .role(Role::ScrollView)
         .flex_1()
@@ -285,6 +287,31 @@ pub fn scrollable(area: impl IntoElement, handle: &ScrollHandle) -> Div {
             .right(px(-8.0))
             .w(px(4.0)),
         )
+}
+
+/// A few words that follow the pointer.
+pub fn slip() -> Div {
+    div()
+        .h(px(26.0))
+        .px_2()
+        .flex()
+        .items_center()
+        .rounded_md()
+        .border_1()
+        .border_color(theme::edge())
+        .bg(theme::raised_pressed())
+        .text_color(theme::text())
+        .text_size(px(13.0))
+        .font_family(FONT)
+}
+
+/// Says what something without a word is for, while the pointer rests on it.
+pub struct Tip(pub SharedString);
+
+impl Render for Tip {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        slip().child(said("tip", self.0.clone()))
+    }
 }
 
 /// Several elements that belong into one place, in a type of their own.
