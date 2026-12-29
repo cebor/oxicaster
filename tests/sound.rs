@@ -1292,6 +1292,8 @@ fn what_is_turned_off_stays_off_when_the_service_gives_up() {
     a_moment();
     studio.pipewire.kill();
     studio.unplug_all();
+    // This moves the button.
+    studio.app.shows_part("No live displays");
     studio.app.tap("#choose-usb-1");
     studio
         .app
