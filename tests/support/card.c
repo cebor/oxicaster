@@ -80,6 +80,8 @@ static int enum_params(void *object, int seq, uint32_t id, uint32_t start, uint3
 			SPA_PARAM_ROUTE_direction, SPA_POD_Id(SPA_DIRECTION_OUTPUT),
 			SPA_PARAM_ROUTE_device, SPA_POD_Int(0),
 			SPA_PARAM_ROUTE_name, SPA_POD_String("output"),
+			/* WirePlumber 0.5.13 fails without it. */
+			SPA_PARAM_ROUTE_priority, SPA_POD_Int(100),
 			SPA_PARAM_ROUTE_available, SPA_POD_Id(card->is_plugged
 				? SPA_PARAM_AVAILABILITY_yes : SPA_PARAM_AVAILABILITY_no));
 	if (spa_pod_filter(&builder, &result.param, route, filter) >= 0)
