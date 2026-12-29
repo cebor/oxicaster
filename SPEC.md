@@ -251,6 +251,8 @@ Everything here happens on the computer, in PipeWire: nothing new is written to 
 - It begins at 50 %, because loud speakers could feed back at once.
 - A screen or sound card whose sound reaches an input of the Streamer X makes a loop too.
   oxicaster cannot see that.
+- The volume of the sound card itself counts as well. The app says when that is muted or
+  below 100 % in the settings of the system, and does not change it.
 - When it is turned on for the first time, the app warns of feedback through speakers.
 - It adds one cycle of PipeWire to the way from the microphone of the computer to the
   sound card: 21.3 ms with the usual 1024 samples at 48 kHz. Measured were 10.7 ms with

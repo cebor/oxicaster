@@ -469,6 +469,7 @@ fn state(saved: &Saved, graph: &Graph, unsaved: Option<String>) -> State {
         is_replaced: saved.is_claimed && graph.knows_default() && !graph.is_chosen(),
         monitor: saved.monitor.clone(),
         missing: graph.missing(),
+        card_level: graph.card_level(),
         unsaved,
     }
 }

@@ -39,7 +39,7 @@ pub const WORK: &str = "mix-work";
 
 /// Changes whenever an app and a service with different ones would not
 /// understand each other.
-const VERSION: u32 = 8;
+const VERSION: u32 = 9;
 
 /// The key of the Virtual source that is the default output. It always exists.
 pub const SYSTEM: &str = "system";
@@ -326,6 +326,9 @@ pub struct State {
     pub monitor: Monitor,
     /// What keeps the Monitor silent while it is on.
     pub missing: Option<Missing>,
+    /// How the sound card of the Monitor is set itself, in the settings of the system.
+    /// `None` while the Monitor is off, or when it is not known.
+    pub card_level: Option<Level>,
     /// Why the last changes are not saved.
     pub unsaved: Option<String>,
 }
