@@ -125,7 +125,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y flatpak flatpak-builder jq pipewire pipewire-bin \
-            wireplumber dbus-daemon
+            wireplumber dbus-daemon libpipewire-0.3-dev
           # Ubuntu keeps programs in containers from making sandboxes.
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
           flatpak remote-add --user --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo

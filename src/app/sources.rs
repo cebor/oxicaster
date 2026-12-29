@@ -97,10 +97,10 @@ pub struct Mixing {
     unsent: Vec<Order>,
     /// Why the last changes are not saved.
     unsaved: Option<String>,
-    /// Has the service start at each login or not, and tells why it does not.
+    /// Has the service start at each login or not, and takes what there is to say about it.
     login: Option<(Sender<bool>, Task<()>)>,
-    /// Why it does not start at each login although it should.
-    refusal: login::Refusal,
+    /// Why it does not start at each login although it should, or the other way round.
+    login_trouble: Option<String>,
     /// Whether the settings could not be read when the app was opened.
     is_unreadable: bool,
     sources_switch: Switch,
@@ -143,7 +143,7 @@ impl Mixing {
             unsent: Vec::new(),
             unsaved: None,
             login: None,
-            refusal: None,
+            login_trouble: None,
             is_unreadable: false,
             sources_switch: Switch::default(),
             monitor_switch: Switch::default(),
@@ -204,11 +204,11 @@ impl Mixing {
         }
     }
 
-    /// Why the service does not start at login, or still does, if it matters here.
-    fn refusal(&self, which: Switched) -> Option<String> {
+    /// The same, if it matters to this.
+    fn login_trouble(&self, which: Switched) -> Option<String> {
         let is_off = |which| self.phase(which) == Phase::Off;
         let matters = !is_off(which) || is_off(which.other());
-        self.refusal.clone().filter(|_| matters)
+        self.login_trouble.clone().filter(|_| matters)
     }
 
     /// What the service said, while the Virtual sources are on.
@@ -433,11 +433,11 @@ impl Oxicaster {
         let mixing = &mut self.mixing;
         let Some(place) = &mixing.place else { return };
         let (wants, _) = mixing.login.get_or_insert_with(|| {
-            let (wants, refusals) = login::keep(place);
+            let (wants, troubles) = login::keep(place);
             let taking = cx.spawn(async move |this, cx| {
-                while let Ok(refusal) = refusals.recv().await {
+                while let Ok(trouble) = troubles.recv().await {
                     let known = this.update(cx, |this, cx| {
-                        this.mixing.refusal = refusal;
+                        this.mixing.login_trouble = trouble;
                         cx.notify();
                     });
                     if known.is_err() {
@@ -449,13 +449,6 @@ impl Oxicaster {
         });
         // It listens as long as there is a way to it.
         let _ = wants.try_send(starts);
-    }
-
-    /// The same, for what is on now.
-    fn settle_login(&mut self, cx: &mut Context<Self>) {
-        let is_on = |which| matches!(self.mixing.phase(which), Phase::Starting | Phase::On);
-        let starts = Switched::ALL.into_iter().any(is_on);
-        self.keep_login(starts, cx);
     }
 
     fn follow_mixing(
@@ -495,7 +488,18 @@ impl Oxicaster {
         match news {
             Some(News::State(state)) => {
                 let is_new = std::mem::take(&mut mixing.is_new);
+                let is_on = |state: &State| state.is_on || state.monitor.is_on;
+                let starts = is_on(&state);
+                let was_on = mixing.told.as_ref().is_some_and(is_on);
+                let is_first = mixing.is_resuming;
+                let wanted = Switched::ALL.map(|which| mixing.switch(which).wants);
                 mixing.take(state, cx);
+                let wants = Switched::ALL.map(|which| self.mixing.switch(which).wants);
+                // Other windows look after what is turned on there. Two that turn something
+                // off at the same time only see here that nothing is left.
+                if starts && !is_first && wanted != wants || was_on && !starts {
+                    self.keep_login(starts, cx);
+                }
                 if is_new {
                     self.say_again(cx);
                 }
@@ -523,7 +527,6 @@ impl Oxicaster {
             Some(News::Refused(why)) => {
                 mixing.sources_switch.wants = None;
                 mixing.sources_switch.trouble = Some(why);
-                self.settle_login(cx);
             }
             // Only a window that was just opened is surely the newest one.
             Some(News::Foreign) if mixing.is_resuming => {
@@ -605,7 +608,7 @@ impl Oxicaster {
                 continue;
             }
             match Saved::turn_off(place, which) {
-                Ok(()) => {
+                Ok(_) => {
                     if let Some(state) = &mut mixing.told {
                         match which {
                             Switched::VirtualSources => state.is_on = false,
@@ -696,12 +699,18 @@ impl Oxicaster {
         if let (None, None, Some(place)) = (&mixing.joined, &mixing.rejoining, &mixing.place)
             && mixing.phase(other) == Phase::Off
         {
-            if let Err(why) = Saved::turn_off(place, other) {
-                mixing.switch_mut(which).trouble = Some(why);
-                cx.notify();
-                return;
-            }
+            let stays = match Saved::turn_off(place, other) {
+                Ok(stays) => stays,
+                Err(why) => {
+                    mixing.switch_mut(which).trouble = Some(why);
+                    cx.notify();
+                    return;
+                }
+            };
             mixing.switch_mut(other).trouble = None;
+            if !stays {
+                self.keep_login(false, cx);
+            }
         }
         self.turn(which, true, cx);
     }
@@ -711,7 +720,12 @@ impl Oxicaster {
         let switch = self.mixing.switch_mut(which);
         switch.wants = Some(on);
         switch.trouble = None;
-        self.settle_login(cx);
+        let is_on = |which| matches!(self.mixing.phase(which), Phase::Starting | Phase::On);
+        if !Switched::ALL.into_iter().any(is_on) {
+            // The window may close before the service answers. That something is on counts
+            // only then, because it may fail.
+            self.keep_login(false, cx);
+        }
         self.need_service(cx);
         self.order(
             match which {
@@ -971,7 +985,7 @@ impl Oxicaster {
                         .map(|source| source.name.as_str())
                         .collect();
                     if muted.is_empty()
-                        && let Some(words) = self.mixing.refusal(Switched::VirtualSources)
+                        && let Some(words) = self.mixing.login_trouble(Switched::VirtualSources)
                     {
                         return two_lines(words);
                     }
@@ -990,8 +1004,8 @@ impl Oxicaster {
                     };
                 }
                 None => {
-                    let refusal = self.mixing.refusal(Switched::VirtualSources);
-                    return refusal.map_or_else(|| any(div()), two_lines);
+                    let trouble = self.mixing.login_trouble(Switched::VirtualSources);
+                    return trouble.map_or_else(|| any(div()), two_lines);
                 }
             }
         })

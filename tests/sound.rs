@@ -6,7 +6,7 @@ mod support;
 
 use support::app::*;
 use support::pipewire::PipeWire;
-use support::portal::{Desktop, Wish};
+use support::portal::{Bus, Desktop, Wish};
 use support::*;
 
 fn listening(scratch: &Scratch, device: &SimulatedDevice, pipewire: &PipeWire) -> App {
@@ -1345,6 +1345,24 @@ fn what_the_desktop_turned_off_stays_off() {
          Opening oxicaster starts it.",
     );
     assert_eq!(std::fs::read_to_string(&entry).unwrap(), off);
+    // Also when it is turned off and on here.
+    studio.turn_off();
+    studio.turn_on();
+    studio
+        .app
+        .shows_part("Not started at login: it is turned off");
+    assert_eq!(std::fs::read_to_string(&entry).unwrap(), off);
+}
+
+/// Such as on a computer with another sound server.
+#[test]
+fn what_never_started_does_not_start_at_login() {
+    let studio = Studio::new();
+    studio.pipewire.kill();
+    studio.app.tap("#virtual-sources");
+    studio.app.shows("Off: PipeWire does not answer.");
+    a_moment();
+    assert!(!studio.start_entry().exists());
 }
 
 #[test]
@@ -1371,11 +1389,11 @@ fn without_a_start_at_login_opening_the_app_starts_it() {
     studio.app.hides("Not started at login");
 }
 
-/// The app in a Flatpak, on a desktop of its own.
-fn in_a_flatpak(studio: Studio, desktop: &Desktop) -> Studio {
+/// The app in a Flatpak, on the desktop with this address.
+fn in_a_flatpak(studio: Studio, desktop: &str) -> Studio {
     let variables = [
         ("FLATPAK_ID", "io.github.cebor.oxicaster"),
-        ("DBUS_SESSION_BUS_ADDRESS", desktop.address.as_str()),
+        ("DBUS_SESSION_BUS_ADDRESS", desktop),
     ];
     studio.close().open_in(&variables)
 }
@@ -1383,7 +1401,7 @@ fn in_a_flatpak(studio: Studio, desktop: &Desktop) -> Studio {
 #[test]
 fn a_flatpak_asks_the_desktop_for_the_start_at_login() {
     let desktop = Desktop::new(true);
-    let studio = in_a_flatpak(Studio::new(), &desktop);
+    let studio = in_a_flatpak(Studio::new(), &desktop.bus.address);
     a_moment();
     // Who does not use it is not asked.
     assert!(desktop.has_no_wish());
@@ -1402,7 +1420,7 @@ fn a_flatpak_asks_the_desktop_for_the_start_at_login() {
     studio.app.hides("Not started at login");
 
     // The desktop may have changed its mind meanwhile.
-    let studio = in_a_flatpak(studio, &desktop);
+    let studio = in_a_flatpak(studio, &desktop.bus.address);
     assert_eq!(desktop.next_wish(), wish(true));
     studio.app.reads("virtual-sources", "On");
     studio.app.tap("#virtual-sources");
@@ -1417,29 +1435,55 @@ fn a_flatpak_asks_the_desktop_for_the_start_at_login() {
 #[test]
 fn a_flatpak_says_when_the_desktop_refuses() {
     let desktop = Desktop::new(false);
-    let studio = in_a_flatpak(Studio::new(), &desktop);
+    let studio = in_a_flatpak(Studio::new(), &desktop.bus.address);
     studio.turn_on();
     assert!(desktop.next_wish().starts_at_login);
     studio
         .app
-        .shows("Not started at login: the system does not allow it. Opening oxicaster starts it.");
+        .shows("The system does not let oxicaster run in the background: this may end with the window, and does not start at login.");
     studio.app.kill();
     studio.kill_service();
-    let studio = in_a_flatpak(studio, &desktop);
+    let studio = in_a_flatpak(studio, &desktop.bus.address);
     studio.app.reads("virtual-sources", "On");
     assert!(studio.pipewire.has(SYSTEM));
+}
 
-    // There may be no portal at all.
-    drop(desktop);
-    let gone = [
-        ("FLATPAK_ID", "io.github.cebor.oxicaster"),
-        ("DBUS_SESSION_BUS_ADDRESS", "unix:path=/nonexistent"),
-    ];
-    let studio = studio.close().open_in(&gone);
-    studio.app.reads("virtual-sources", "On");
+const NO_DESKTOP: &str = "unix:path=/nonexistent";
+
+#[test]
+fn a_flatpak_says_when_there_is_no_portal() {
+    let bus = Bus::new();
+    for desktop in [NO_DESKTOP, &bus.address] {
+        says_that_there_is_no_portal(desktop);
+    }
+}
+
+fn says_that_there_is_no_portal(desktop: &str) {
+    let studio = in_a_flatpak(Studio::new(), desktop);
+    studio.turn_on();
     studio.app.shows(
         "Not started at login: the system has no portal for it. Opening oxicaster starts it.",
     );
+}
+
+#[test]
+fn a_flatpak_takes_the_start_at_login_back_later_if_need_be() {
+    let desktop = Desktop::new(true);
+    let studio = in_a_flatpak(Studio::new(), &desktop.bus.address);
+    studio.turn_on();
+    assert!(desktop.next_wish().starts_at_login);
+    let studio = in_a_flatpak(studio, NO_DESKTOP);
+    studio.app.reads("virtual-sources", "On");
+    studio.turn_off();
+    studio
+        .app
+        .shows("The start at login cannot be removed: the system has no portal for it.");
+    let studio = in_a_flatpak(studio, &desktop.bus.address);
+    assert!(!desktop.next_wish().starts_at_login);
+    studio.app.hides("The start at login cannot be removed");
+    let _studio = in_a_flatpak(studio, &desktop.bus.address);
+    a_moment();
+    assert!(desktop.has_no_wish());
 }
 
 #[test]

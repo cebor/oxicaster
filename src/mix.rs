@@ -26,6 +26,7 @@ use std::time::Duration;
 use async_channel::Receiver;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
+use crate::backup;
 use graph::{Graph, Ground};
 pub use saved::Saved;
 
@@ -123,6 +124,12 @@ impl Place {
         };
         DirBuilder::new().recursive(true).mode(0o700).create(&dir)?;
         Ok(dir)
+    }
+
+    /// Where it is remembered what belongs to this PipeWire.
+    fn settings(&self) -> io::Result<PathBuf> {
+        backup::folder(matches!(self, Self::User))
+            .ok_or_else(|| io::Error::other("neither XDG_STATE_HOME nor HOME is set"))
     }
 
     fn socket(&self) -> io::Result<PathBuf> {

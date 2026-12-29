@@ -23,16 +23,19 @@ pub fn directory(source: &Source) -> Option<PathBuf> {
     folder(matches!(source, Source::Usb))
 }
 
-/// Where oxicaster keeps what belongs to the real device, or to simulated ones.
-pub fn folder(is_real: bool) -> Option<PathBuf> {
+/// A directory of the user, by the variable that names it or its place below HOME.
+pub fn base(name: &str, below_home: &str) -> Option<PathBuf> {
     let absolute = |name| {
         std::env::var_os(name)
             .map(PathBuf::from)
             .filter(|path| path.is_absolute())
     };
-    let state = absolute("XDG_STATE_HOME")
-        .or_else(|| absolute("HOME").map(|home| home.join(".local/state")))?;
-    let dir = state.join("oxicaster");
+    absolute(name).or_else(|| absolute("HOME").map(|home| home.join(below_home)))
+}
+
+/// Where oxicaster keeps what belongs to the real device, or to simulated ones.
+pub fn folder(is_real: bool) -> Option<PathBuf> {
+    let dir = base("XDG_STATE_HOME", ".local/state")?.join("oxicaster");
     Some(if is_real {
         dir
     } else {
