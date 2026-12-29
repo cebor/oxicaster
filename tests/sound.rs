@@ -1464,7 +1464,7 @@ fn what_the_desktop_turned_off_stays_off() {
     assert_eq!(std::fs::read_to_string(&entry).unwrap(), off);
 }
 
-/// Such as on a computer with another sound server.
+/// WirePlumber remembers volumes as well, but may have lost them, or never had any.
 #[test]
 fn the_levels_are_those_that_oxicaster_saved() {
     let closed = Studio::new().close();
@@ -1483,6 +1483,7 @@ fn the_levels_are_those_that_oxicaster_saved() {
     studio.app.reads("system-mute", "Muted");
 }
 
+/// Such as on a computer with another sound server.
 #[test]
 fn what_never_started_does_not_start_at_login() {
     let studio = Studio::new();
