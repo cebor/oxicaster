@@ -2,7 +2,7 @@
 Type=Application
 Name=oxicaster
 GenericName=Audio Mixer
-Comment=Set gain, mix levels and effects of the RØDE Streamer X
+Comment=Set gain, mix levels, effects and pads of the RØDE Streamer X
 Comment[de]=Gain, Mix-Pegel und Effekte des RØDE Streamer X einstellen
 Exec=oxicaster
 Icon=io.github.cebor.oxicaster

@@ -9,11 +9,13 @@
     <name>Felix Itzenplitz</name>
   </developer>
   <description>
-    <p>The Streamer X has no faders, and its maker offers an app only for Windows and macOS. oxicaster sets the same things on Linux, in one native window:</p>
+    <p>The Streamer X has no faders, and its maker offers an app only for Windows and macOS. oxicaster does the same things on Linux, in one native window:</p>
     <ul>
       <li>gain of Microphone, Headset and Wireless, phantom power and instrument input</li>
       <li>mix levels of all seven sources, for the stream and for the headphones</li>
       <li>high-pass filter, de-esser, noise gate, compressor, equalizer, exciter and panning, with the live sound in their pictures</li>
+      <li>a level for each program: games, chat and music have a fader of their own, and each can be recorded by itself</li>
+      <li>the stream mix on another sound card as well</li>
       <li>pads: their sounds, name, color and what they do</li>
     </ul>
     <p>oxicaster is not affiliated with, endorsed by or supported by RØDE. It never touches the firmware. The device needs a udev rule before your user may open it; the app shows it when it is missing.</p>
@@ -34,6 +36,10 @@
     <screenshot type="default">
       <caption>Gain, mix levels and effects in one window</caption>
       <image>https://raw.githubusercontent.com/cebor/oxicaster/main/docs/images/mixer.png</image>
+    </screenshot>
+    <screenshot>
+      <caption>A fader for each program</caption>
+      <image>https://raw.githubusercontent.com/cebor/oxicaster/main/docs/images/virtual-sources.png</image>
     </screenshot>
     <screenshot>
       <caption>The noise gate closes in the pauses of the voice</caption>

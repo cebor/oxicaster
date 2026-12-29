@@ -6,7 +6,7 @@
 
 **The RØDE Streamer X, at home on Linux.**
 
-Gain, mix levels and effects in one native window, with your voice live in it.
+Gain, mix levels, effects and a fader for each program, in one native window.
 
 [![License: MIT OR Apache-2.0](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-ff4fa3.svg)](#license)
 [![Platform: Linux](https://img.shields.io/badge/platform-Linux-27c93f.svg)](#install)
@@ -39,6 +39,10 @@ machine, no browser, no account.
   curve.
 - **See what you hear.** The sound runs live through the pictures of the effects:
   what the gate shuts out, what the compressor takes away.
+- **Give each program a fader.** Game, Chat, Music and System are sound devices on your
+  computer. Drag a program into one of them and it has a level and a mute of its own.
+- **Hear the stream mix elsewhere.** The Monitor plays it on another sound card as well,
+  such as your speakers or a second pair of headphones.
 - **Set your pads.** Drop a WAV or MP3 file on a pad and play it. Set name, color and
   every value of effect, mixer and MIDI pads: drag the repeats of an echo or the end of
   a fade in the picture of what the pad does.
@@ -62,6 +66,10 @@ Punch set the effects for you.
 
 <img src="docs/images/simple.png" alt="The effects of the wireless microphone in blue, set by three faders: Depth, Sparkle and Punch">
 
+### Virtual sources
+
+<img src="docs/images/virtual-sources.png" width="960" alt="The mixer with the Virtual sources below it: Game, Chat, Music and System, each with a fader, a level bar and the program that plays in it. USB 1 is lit, and the Monitor is on">
+
 ### What works
 
 | | Shown | Changed |
@@ -76,7 +84,10 @@ Punch set the effects for you.
 | Loading sounds on pads and exporting them | – | ✅ |
 | Making and clearing pads, and changing their type | – | ✅ |
 
-Out of scope: firmware updates and the multitrack mode.
+The Virtual sources and the Monitor work on your computer, in PipeWire. They change
+nothing on the device.
+
+Not supported: firmware updates and the multitrack mode.
 
 ## Install
 
@@ -95,7 +106,8 @@ brings its own glibc.
 oxicaster needs the library of PipeWire (`libpipewire-0.3.so.0`) and its modules (on
 Debian and Ubuntu `libpipewire-0.3-modules`), which nearly every desktop has. The deb and
 the Flatpak bring them. The live displays also need PipeWire to
-run, and outside the Flatpak its tools `pw-cat` and `pw-dump`.
+run, and outside the Flatpak its tools `pw-cat` and `pw-dump`. The Virtual sources and
+the Monitor need PipeWire as the sound system of your desktop, with WirePlumber.
 
 Loading sounds on pads needs UDisks2, which nearly every desktop has.
 
@@ -138,11 +150,12 @@ You need Rust 1.100 or newer and these libraries:
 
 ```sh
 # Arch
-sudo pacman -S --needed base-devel libxkbcommon-x11 wayland fontconfig libx11 libxcb
+sudo pacman -S --needed base-devel libxkbcommon-x11 wayland fontconfig libx11 libxcb \
+    libpipewire clang
 
 # Debian, Ubuntu
 sudo apt install build-essential libxkbcommon-x11-dev libwayland-dev \
-    libfontconfig-dev libx11-xcb-dev libxcb1-dev
+    libfontconfig-dev libx11-xcb-dev libxcb1-dev libpipewire-0.3-dev clang
 
 cargo install --git https://github.com/cebor/oxicaster --locked
 ```
@@ -166,6 +179,32 @@ at once, also on a voice others are hearing right now.
 Faders move only when you drag them or use the keyboard. A click or the mouse
 wheel never changes a value by accident. A double click on a value of an effect
 sets it to the default of the device.
+
+### A fader for each program
+
+Press **USB 1** in the mixer and turn on **Virtual sources**. Programs then play into
+Game, Chat, Music or System, and all of them reach the Streamer X together as USB 1.
+
+- Drag a program to its place, or click it and choose one. oxicaster remembers it, also
+  after a restart. In the settings of the program itself, leave the output at "Default".
+- **System** becomes the default output of your computer and gets every program without a
+  place of its own. Your volume keys move its fader.
+- Click a name to change it, its icon, or to remove it. There can be six.
+- Recording programs can take each one by itself. They get the sound before the fader and
+  the mute, so what you mute here is still in the recording.
+- The sound goes on when you close the window, and comes back after a restart of the
+  computer. Without the Streamer X it plays on another sound card until that is back.
+- Turning it off brings back the default output from before.
+
+Whether others hear your programs depends on the **Stream** fader of USB 1. In a voice
+chat, leave it at 0: otherwise the others hear themselves.
+
+### The stream mix on another sound card
+
+Press **Monitor off** below the meter of the stream mix, turn the Monitor on and choose a
+sound card. You hear what the computer receives from the Streamer X, with your voice,
+a little late. Speakers near your microphone can feed back; with headphones that cannot
+happen. A program is only in it when the **Stream** fader of USB 1 is up.
 
 ### Sounds on pads
 
@@ -260,6 +299,34 @@ oxicaster only supports the stereo mode. Switch the device back to it.
 Check that PipeWire runs and that `pw-cat` and `pw-dump` are installed. The
 displays show the stream mix: a microphone whose Stream fader is all the way down
 is not in it.
+</details>
+
+<details>
+<summary><b>My video stops when I unplug the Streamer X</b></summary>
+
+WirePlumber, a part of the sound system of your desktop, pauses media players when their
+sound card goes away. If you do not want that, turn it off (WirePlumber 0.5 with that
+setting):
+
+```sh
+wpctl settings --save linking.pause-playback false
+```
+</details>
+
+<details>
+<summary><b>The Monitor is on, but silent or very quiet</b></summary>
+
+Look at the line beside its switch: it says when the sound card itself is muted or turned
+down in the settings of your system. If you miss a program there, raise the **Stream**
+fader of USB 1.
+</details>
+
+<details>
+<summary><b>The Virtual sources are gone after a restart</b></summary>
+
+The app says why beside the switch, for example because your desktop does not allow
+oxicaster to start at login. Opening the app starts them. After you moved or updated an
+AppImage, open it once.
 </details>
 
 <details>

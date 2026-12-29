@@ -1,7 +1,7 @@
 # oxicaster specification
 
 What oxicaster does, the protocol it speaks, and the evidence for both. As of
-2026-12-28, version 0.2.2, Streamer X with firmware 1.2.1.
+2026-12-29, after version 0.2.2, Streamer X with firmware 1.2.1.
 
 |Related|Contents|
 |---|---|
@@ -12,7 +12,7 @@ What oxicaster does, the protocol it speaks, and the evidence for both. As of
 
 **Evidence.** Unless marked, a statement about the device is confirmed on Felix's
 Streamer X, by a dump, by the USB recording of the RØDECaster App or by a test
-with oxicaster, of 2026-12-23, 24, 27 and 28. Other statements carry a mark:
+with oxicaster, of 2026-12-23, 24, 27, 28 and 29. Other statements carry a mark:
 
 - **Reported**: from another project, mostly about a RØDECaster Pro II or Duo.
   The project is named; its commit is under [Sources](#sources).
@@ -36,13 +36,14 @@ physical faders, and RØDE makes the RØDECaster App only for Windows and macOS.
 |Clearing and making pads, and changing their type|–|yes|
 |Trim, fades and gain of sound pads, the own sound of censor|–|no|
 
-Planned, in this order. Each stage is complete and usable without the next:
+On the computer, with the device in stereo mode: levels for single programs, and the
+stream mix on another sound card ([2.5](#25-virtual-sources-and-the-monitor)).
 
-1. Virtual sources and the monitor, with the device in stereo mode
-   ([2.5](#25-virtual-sources-and-the-monitor-planned)).
-2. A USB recording of UNIFY: what it sends when it starts and ends.
-3. One test of the multitrack mode on the device, after Felix's approval.
-4. The multitrack mode, with single inputs and mixes of our own, only when 2 and 3
+Planned, in this order:
+
+1. A USB recording of UNIFY: what it sends when it starts and ends.
+2. One test of the multitrack mode on the device, after Felix's approval.
+3. The multitrack mode, with single inputs and mixes of our own, only when 1 and 2
    look good. What is known: [docs/research/multitrack.md](docs/research/multitrack.md).
 
 Out of scope: firmware updates (they can brick the device).
@@ -69,7 +70,7 @@ Fixed decisions:
 - Send the two messages of the handshake, then read at once and without pause for
   as long as the session is open. The start of the dump is lost when reading
   begins late.
-- Refuse a device in multitrack mode, with the reason, until stage 4 of the plan
+- Refuse a device in multitrack mode, with the reason, until stage 3 of the plan
   ([1](#1-scope)).
 - Keep the device open after oxicaster has ended, until it is unplugged, so that
   it does not freeze ([3.6](#36-freeze)). A process of its own does this; it sends
@@ -186,13 +187,17 @@ larger steps wake it. PipeWire `726234c82` fixes that. Seen on 0.3.65 and 1.0.5 
 `pw-cat`, and on 0.3.65 not with mpv or a program that plays through PulseAudio. When
 another program asks for smaller steps, it can still happen.
 
-### 2.5 Virtual sources and the monitor (planned)
+### 2.5 Virtual sources and the monitor
 
-Built so far: the switch, Game, Chat, Music and System with their faders and mute, the
-recording of each one, the programs in them, their names and icons, adding and removing
-them, their levels and the warning, the monitor, and the service with its restart after a
-crash and its start at login. Felix has not tried it on his own computer yet.
 Everything here happens on the computer, in PipeWire: nothing new is written to the device.
+
+Felix tried it on 2026-12-29 with the Streamer X at USB 1, PipeWire 1.6.12, WirePlumber
+0.5.21 and GNOME 51.2: programs in their places, also after a restart of the computer; the
+monitor on a screen, without feedback and with hardly any delay; unplugged and plugged in
+while something played; and turned off. In the dumps before and after, only what he had
+changed himself was different, and `padRecordClear` and `padRecordStateRequest`, which had
+counted on by one around the unplugging. Not tried: USB 2, a game, and a recording with OBS
+itself; all else that is not marked was tested with made-up sound cards.
 
 **Virtual sources**
 

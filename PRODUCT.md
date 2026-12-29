@@ -16,7 +16,7 @@ Felix, in daily use at his desk with a RØDE Streamer X on Linux: he talks, play
 
 ## Product Purpose
 
-oxicaster sets what the Streamer X has no controls for: gain, mix levels and effects. It is also to take over what UNIFY does on the computer: levels for single programs and a mix on another sound card. RØDE's own apps do that only on Windows and macOS. It succeeds when a setting is found, heard and changed in a few seconds, and the device never comes to harm.
+oxicaster sets what the Streamer X has no controls for: gain, mix levels and effects. It also does what UNIFY does on the computer: levels for single programs and a mix on another sound card. RØDE's own apps do that only on Windows and macOS. It succeeds when a setting is found, heard and changed in a few seconds, and the device never comes to harm.
 
 ## Positioning
 
@@ -32,8 +32,8 @@ The window stands next to a game, a call or a streaming program, often in a dim 
 - With Advanced off, Depth, Sparkle and Punch set the effects; with Advanced on, the single values do.
 - The device reports no levels over its control interface. Live displays come from the stream mix the computer receives as USB audio. They show all sources together, after the effects; what an effect takes away can only be estimated.
 - Mute can be shown, not changed.
-- Planned: virtual sources (Game, Chat, Music, System) that programs are assigned to, each with a level before it reaches the Streamer X as USB 1, and the monitor, which plays the stream mix on another sound card. Both are off until the user turns them on, and then run without the window.
-- Planned after that, only if a recording of UNIFY and a test on the device look good: the multitrack mode, with single inputs and mixes of our own.
+- Virtual sources (Game, Chat, Music, System) that programs are assigned to, each with a level before it reaches the Streamer X as USB 1, and the Monitor, which plays the stream mix on another sound card. Both are off until the user turns them on, and then run without the window.
+- Planned, only if a recording of UNIFY and a test on the device look good: the multitrack mode, with single inputs and mixes of our own.
 - The words are in `GLOSSARY.md`. Out of scope: firmware updates.
 
 ## Brand Commitments
