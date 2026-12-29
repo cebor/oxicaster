@@ -178,6 +178,13 @@ stream mix from USB audio: the PipeWire source of 19f7:0038, stereo, 48 kHz, aft
 effects and mix levels. What compressor, gate and de-esser take away is computed
 and labeled as an estimate. No sound is saved or sent anywhere.
 
+The displays must not make PipeWire compute in smaller steps than it does anyway (1024
+samples). Before PipeWire 1.2.7, a program can fall silent for good when the steps get
+smaller while it has filled a part of one: its converter then neither gives sound nor asks
+for more, and only larger steps wake it (fixed there in `726234c82`). Seen on 0.3.65 and
+1.0.5 with `pw-cat`, and on 0.3.65 not with mpv or a program that plays through PulseAudio.
+Another program that asks for smaller steps can still cause it.
+
 ### 2.5 Virtual sources and the monitor (planned)
 
 Built so far: the switch, Game, Chat, Music and System with their faders and mute, the

@@ -49,6 +49,16 @@ fn the_live_displays_find_the_streamer_x_in_pipewire() {
     app.shows("-6 dB");
 }
 
+/// Otherwise PipeWire computes in smaller steps while the window is open. At such a change,
+/// some programs fall silent for good before PipeWire 1.2.7.
+#[test]
+fn listening_leaves_the_pace_of_the_sound_alone() {
+    let studio = Studio::new();
+    studio.app.shows("silent");
+    let (usual, asked) = studio.pipewire.samples_at_once("oxicaster");
+    assert!(asked >= usual, "{asked} instead of {usual}");
+}
+
 /// Also when the user has one: this is another PipeWire.
 #[test]
 fn a_missing_streamer_x_is_not_replaced() {

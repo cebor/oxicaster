@@ -383,6 +383,23 @@ impl PipeWire {
         assert!(done.success());
     }
 
+    /// How many samples PipeWire computes at once when no program asks for less, and
+    /// how many the one with this name asks for.
+    pub fn samples_at_once(&self, name: &str) -> (u32, u32) {
+        let objects = self.objects();
+        let usual = objects
+            .iter()
+            .filter_map(|object| object["metadata"].as_array())
+            .flatten()
+            .find(|entry| entry["key"] == "clock.quantum")
+            .unwrap();
+        let usual = usual["value"].to_string().replace('"', "").parse().unwrap();
+        let node = self.device(name).unwrap();
+        let asked = node["info"]["props"]["node.latency"].as_str().unwrap();
+        let (samples, _) = asked.split_once('/').unwrap();
+        (usual, samples.parse().unwrap())
+    }
+
     /// The devices in the menus of desktops and programs, by the name shown there.
     pub fn shown_outputs(&self) -> Vec<String> {
         let objects = self.objects();
