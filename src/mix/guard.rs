@@ -12,7 +12,8 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use super::service::{FINAL, PUT_BACK};
-use super::{News, Place, REPLACING, STILL_RUNNING, WORK, replace, say};
+use super::{News, Place, REPLACING, STILL_RUNNING, WORK, say};
+use crate::backup::replace;
 
 /// How long to wait before each new start. After one failure more, it gives up.
 const PAUSES: [Duration; 4] = [

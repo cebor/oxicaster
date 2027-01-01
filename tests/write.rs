@@ -621,11 +621,13 @@ fn a_change_that_cannot_be_sent_locks_everything_until_reconnecting() {
     press(&app, "#usb-2-streammixmixLevel", "right");
     app.shows_part("A change could not be sent");
     app.shows("Read-only");
+    app.reads("preset", "Custom");
+    app.hides("id=preset-gaming");
     press(&app, "#usb-2-streammixmixLevel", "right");
     app.reads("usb-2-streammixmixLevel", "17 %");
 
     let mut again = app.connect(&device, &mix_tree());
-    app.shows("Changes go to the device at once");
+    app.loses("Read-only");
     // The real value is back, and nothing was sent again.
     app.reads("usb-2-streammixmixLevel", "16 %");
     assert_eq!(again.changes(), Vec::<Vec<u8>>::new());
@@ -648,7 +650,7 @@ fn a_message_that_does_not_fit_locks_everything_until_reconnecting() {
     assert_eq!(link.changes(), Vec::<Vec<u8>>::new());
 
     let mut again = app.connect(&device, &mix_tree());
-    app.shows("Changes go to the device at once");
+    app.loses("Read-only");
     press(&app, "#usb-2-streammixmixLevel", "right");
     assert_eq!(again.next_change(), stream(16, 0.17));
 }
@@ -901,4 +903,139 @@ fn a_double_click_and_delete_leave_gain_and_mix_levels_alone() {
         app.ctl(&["key", "delete"]);
     }
     assert_eq!(link.changes(), Vec::<Vec<u8>>::new());
+}
+
+fn link_of(index: i32, on: bool) -> Vec<u8> {
+    property_changed(&[index], "mixLink", V::Bool(on))
+}
+
+/// What Gaming sends to a device with `mix_tree`.
+fn gaming() -> [Vec<u8>; 10] {
+    [
+        link_of(144, true),
+        stream(13, 0.71),
+        headphones(144, "0.71|-1"),
+        stream(14, 0.0),
+        headphones(104, "0.71|-1"),
+        stream(15, 0.0),
+        headphones(114, "0.71|-1"),
+        link_of(124, true),
+        stream(16, 0.71),
+        headphones(124, "0.71|-1"),
+    ]
+}
+
+#[test]
+fn a_preset_sets_its_levels_and_custom_brings_back_the_own_ones() {
+    let (app, mut link, _device, _scratch) = connected(&mix_tree());
+    app.reads("preset", "Custom");
+    app.tap("#preset-gaming");
+    assert_eq!(link.changes(), gaming());
+    app.reads("preset", "Gaming");
+
+    app.tap("#preset-custom");
+    let back = [
+        link_of(144, false),
+        stream(13, 0.13),
+        headphones(144, "0.31|-1"),
+        stream(14, 0.14),
+        headphones(104, "0.27|-1"),
+        stream(15, 0.15),
+        headphones(114, "0.28|-1"),
+        link_of(124, false),
+        stream(16, 0.16),
+        headphones(124, "0.29|-1"),
+    ];
+    assert_eq!(link.changes(), back);
+    app.reads("preset", "Custom");
+}
+
+#[test]
+fn a_changed_preset_says_so_and_leaves_custom_alone() {
+    let (app, mut link, _device, _scratch) = connected(&mix_tree());
+    app.tap("#preset-gaming");
+    link.changes();
+    press(&app, "#hdmi-streammixmixLevel", "right");
+    assert_eq!(link.changes(), [stream(15, 0.01)]);
+    app.reads("preset", "Gaming, changed");
+    app.tap("#preset-gaming");
+    assert_eq!(link.changes(), [stream(15, 0.0)]);
+    app.reads("preset", "Gaming");
+
+    press(&app, "#hdmi-streammixmixLevel", "right");
+    app.reads("preset", "Gaming, changed");
+    // From one preset to another, Custom stays too.
+    app.tap("#preset-video-call");
+    app.reads("preset", "Video Call");
+    app.tap("#preset-custom");
+    app.reads("hdmi-streammixmixLevel", "15 %");
+    app.reads("preset", "Custom");
+}
+
+#[test]
+fn custom_outlives_the_session() {
+    let (app, mut link, device, _scratch) = connected(&mix_tree());
+    app.tap("#preset-gaming");
+    assert_eq!(link.changes(), gaming());
+    drop(link);
+    app.shows("Not connected");
+
+    let mut link = app.connect(&device, &mix_tree());
+    app.reads("preset", "Gaming, changed");
+    link.send(&stream(15, 0.5));
+    app.reads("hdmi-streammixmixLevel", "50 %");
+    app.tap("#preset-custom");
+    assert_eq!(link.changes(), [stream(15, 0.15)]);
+    app.reads("preset", "Custom");
+}
+
+#[test]
+fn no_preset_without_saving_custom() {
+    let (app, mut link, _device, scratch) = connected(&mix_tree());
+    let in_the_way = scratch.path("state/oxicaster/simulated/presets.json.new");
+    std::fs::create_dir(&in_the_way).unwrap();
+    app.tap("#preset-gaming");
+    app.shows_part("The preset was not chosen");
+    assert_eq!(link.changes(), Vec::<Vec<u8>>::new());
+    app.reads("preset", "Custom");
+
+    std::fs::remove_dir(&in_the_way).unwrap();
+    app.tap("#preset-gaming");
+    assert_eq!(link.changes(), gaming());
+    app.reads("preset", "Gaming");
+    app.hides("The preset was not chosen");
+}
+
+#[test]
+fn presets_that_cannot_be_read_are_kept() {
+    let scratch = Scratch::new();
+    let dir = scratch.path("state/oxicaster/simulated");
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("presets.json");
+    std::fs::write(&file, "{ broken").unwrap();
+    let device = SimulatedDevice::new(&scratch);
+    let app = App::simulated(&scratch, device.path());
+    app.enlarge();
+    let _link = app.connect(&device, &mix_tree());
+    app.shows_part("Presets cannot be used");
+    app.hides("id=preset-gaming");
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "{ broken");
+}
+
+#[test]
+fn the_title_bar_fits_the_smallest_window() {
+    let (app, _link, _device, _scratch) = connected(&mix_tree());
+    app.tap("#preset-gaming");
+    press(&app, "#hdmi-streammixmixLevel", "right");
+    app.reads("preset", "Gaming, changed");
+    // 960x600 with the shadow around it.
+    app.ctl(&["resize", "984", "624"]);
+    app.ctl(&["wait-idle"]);
+    let [custom, _, custom_width, _] = place(&app, "#preset-custom");
+    let [close, _, close_width, _] = place(&app, "#window-close");
+    assert!(
+        custom + custom_width < close,
+        "{custom} {custom_width} {close}"
+    );
+    assert!(close + close_width <= 972.0, "{close} {close_width}");
 }

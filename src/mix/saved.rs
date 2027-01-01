@@ -8,7 +8,8 @@ use std::path::PathBuf;
 use serde::{Deserialize, Serialize};
 
 use super::programs::Assignments;
-use super::{Monitor, Place, Switched, VirtualSource, first_sources, replace};
+use super::{Monitor, Place, Switched, VirtualSource, first_sources};
+use crate::backup::replace;
 
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]

@@ -103,7 +103,8 @@ pub fn mix_tree() -> N {
         children.push(n("CHANNEL", props, vec![]));
     }
     for position in 0..12 {
-        let level = V::Double(0.10 + 0.01 * f64::from(position));
+        // In single precision, like the device.
+        let level = V::Double(f64::from((10 + position as u8) as f32 / 100.0));
         let props = vec![("streammixmixLevel", level)];
         children.push(n("STREAMERXSTREAMMIX", props, vec![]));
     }

@@ -1,7 +1,7 @@
 # oxicaster specification
 
 What oxicaster does, the protocol it speaks, and the evidence for both. As of
-2026-12-29, version 0.3.0, Streamer X with firmware 1.2.1.
+2027-01-02, version 0.3.0, Streamer X with firmware 1.2.1.
 
 |Related|Contents|
 |---|---|
@@ -12,7 +12,7 @@ What oxicaster does, the protocol it speaks, and the evidence for both. As of
 
 **Evidence.** Unless marked, a statement about the device is confirmed on Felix's
 Streamer X, by a dump, by the USB recording of the RØDECaster App or by a test
-with oxicaster, of 2026-12-23, 24, 27, 28 and 29. Other statements carry a mark:
+with oxicaster, of 2026-12-23, 24, 27, 28 and 29 and 2027-01-02. Other statements carry a mark:
 
 - **Reported**: from another project, mostly about a RØDECaster Pro II or Duo.
   The project is named; its commit is under [Sources](#sources).
@@ -27,6 +27,7 @@ physical faders, and RØDE makes the RØDECaster App only for Windows and macOS.
 |---|---|---|
 |Gain of Microphone, Headset, Wireless|yes|yes|
 |Mix levels of all seven sources, and their link|yes|yes|
+|Presets of the RØDECaster App for the mix levels of Pads, USB 1, HDMI and USB 2, and a mix of the user's own|yes|yes|
 |Effects of Microphone, Headset, Wireless, with Advanced, Processing, Depth, Sparkle, Punch|yes|yes|
 |Selected microphone|yes|yes|
 |Mute|yes|no|
@@ -127,6 +128,17 @@ Fixed decisions:
 - Dragging the pitch shift goes in whole semitones.
 - Moving a linked mix level writes both levels to the same value. Linking writes
   only the link, and asks first when the levels differ.
+- A preset ([4.3](#43-mix-levels)) sets the mix levels and links of Pads, USB 1, HDMI and
+  USB 2 at once, without asking, and never those of a microphone. Beside the four
+  presets stands Custom, the user's own mix. While it is chosen, whatever the faders are
+  is Custom. It is saved when a preset is chosen, before anything is sent; when that
+  fails, nothing is sent and the app says so.
+- Moving a fader while a preset is chosen leaves Custom alone. The preset then shows as
+  changed (`Gaming*`); pressing it again restores it, and choosing another or Custom
+  discards the change.
+- Custom and the choice are in `presets.json` beside the backups. When that file cannot be
+  read, there are no presets and it is left alone. The levels at the first start are
+  Custom.
 - Single effect values and effect switches can be changed only while Advanced is
   on, Depth, Sparkle and Punch only while it is off. The RØDECaster App offers
   them the same way.
@@ -532,6 +544,26 @@ starts from them.
   input in the order of `inputId`. The first of a block is the headphone mix. The
   12 `STREAMERXSTREAMMIX` nodes are in the order of the `CHANNEL` nodes. Nothing in
   these nodes names the source.
+- **Presets** of the RØDECaster App, as stream mix / headphone mix:
+
+  |Preset|Pads|USB 1|HDMI|USB 2|
+  |---|---|---|---|---|
+  |Streaming|0.71 / 0.71, linked|0.71 / 0.71, linked|0.71 / 0.71, linked|0.71 / 0.71, linked|
+  |Presentation|0 / 0, linked|0.71 / 0.71, linked|0.71 / 0.71, linked|0.71 / 0.71, linked|
+  |Video Call|0.71 / 0.71, linked|0 / 0.71, not linked|0 / 0, linked|0 / 0, linked|
+  |Gaming|0.71 / 0.71, linked|0 / 0.71, not linked|0 / 0.71, not linked|0.71 / 0.71, linked|
+
+  From the USB recording of 2027-01-02, firmware 1.2.1:
+
+  - It writes `AUDIO.activeStreamerXMixPreset` 0 to 3 for the presets and -1 once a fader
+    is moved or a custom profile is chosen, and each level and link that differs by
+    itself. oxicaster writes only the levels and links.
+  - Saving a custom profile sends nothing, and `STREAMERXMIXPRESET` 5 to 10 stay
+    `streamerXPresetCreated` `false`: that app keeps custom profiles on the computer.
+  - Its presets also set all microphones to 0.71 / 0.71 and linked. oxicaster leaves them
+    out, because this is the same in all four and would make the user hear himself. For
+    Headset and Wireless this was not seen as a write, because they had these values
+    already.
 
 ### 4.4 Mute
 
@@ -834,6 +866,7 @@ Take this into account when comparing dumps around a session of that app.
 |USB recording of the RØDECaster App with sound pads on bank 3, with the traffic of the drive|the table of [4.7](#47-pads)|
 |All sounds read from Linux in transfer mode, the drive mounted read-only|six files, all of them play; 0 of 3296 entries differed afterwards|
 |Sounds loaded, replaced, exported and cleared with oxicaster on bank 3, from WAV and MP3 files, every play setting changed, and types changed from and to sound|all of it worked, says Felix; the dump after it differed from the one before only in the three new pads, two values of an effect block that were set to their defaults, and the color of a pad on bank 3 that Felix thinks he changed; `transferModeType` was 0|
+|USB recording of the RØDECaster App with its four mix presets and a custom profile|the table of [4.3](#43-mix-levels)|
 |Live displays|tested with Felix's voice|
 
 Raw dumps and the HID packets of the recording (`rode-app.pcap`) are only in the

@@ -564,21 +564,6 @@ pub fn watch_cards(place: &Place) -> Receiver<Result<Vec<Card>, String>> {
     cards
 }
 
-/// Writes a file that is either the old or the new one, whatever happens.
-fn replace(path: &std::path::Path, bytes: &[u8]) -> io::Result<()> {
-    use std::os::unix::fs::OpenOptionsExt;
-    let next = path.with_added_extension("new");
-    let mut file = fs::OpenOptions::new()
-        .write(true)
-        .create(true)
-        .truncate(true)
-        .mode(0o600)
-        .open(&next)?;
-    file.write_all(bytes)?;
-    file.sync_all()?;
-    fs::rename(next, path)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

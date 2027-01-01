@@ -76,6 +76,7 @@ Punch set the effects for you.
 |---|:---:|:---:|
 | Gain of Microphone, Headset and Wireless | ✅ | ✅ |
 | Mix levels of all seven sources, and their link | ✅ | ✅ |
+| Presets for the mix levels (Streaming, Presentation, Video Call, Gaming), and a mix of your own | ✅ | ✅ |
 | All effects, Depth, Sparkle and Punch | ✅ | ✅ |
 | Selected microphone | ✅ | ✅ |
 | Phantom power (P48) and instrument input of Microphone | ✅ | ✅ |

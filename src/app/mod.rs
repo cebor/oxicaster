@@ -32,6 +32,7 @@ use crate::device::Source;
 use crate::mirror::link::{Update, run_session};
 use crate::mirror::{self, Changed, Mirror, News, What};
 use crate::mix;
+use crate::presets::Presets;
 use crate::settings::{self, Effect, Setting, Voice};
 use crate::sound::{self, Feed, Frame};
 use crate::sounds;
@@ -193,6 +194,7 @@ pub struct Oxicaster {
     /// Why there is no sound for the live displays.
     sound_failed: Option<String>,
     mirror: Mirror,
+    presets: Presets,
     link: Option<Link>,
     /// Goes on with the next steps of a reset.
     waiting: Option<Task<()>>,
@@ -290,6 +292,7 @@ impl Oxicaster {
             listening: None,
             sound_failed: None,
             mirror: Mirror::default(),
+            presets: Presets::default(),
             link: None,
             waiting: None,
             turn: None,
@@ -350,6 +353,7 @@ impl Oxicaster {
         // Without a folder there is no backup either, and nothing can be changed.
         let folder = sounds::folder(&self.options.source).unwrap_or_default();
         self.mirror.connect(changes, jobs, folder);
+        self.presets = Presets::read(&self.options.source);
         self.waiting = None;
         self.refused = None;
         self.drag = None;

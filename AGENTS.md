@@ -89,7 +89,8 @@ device, and never while the app is open.
 |`src/mix/programs.rs`|which program a stream belongs to, and keeping programs in their places|
 |`src/mix/login.rs`|the start of the service at each login: an entry for the desktop, or a request to it from a Flatpak|
 |`src/mix/saved.rs`|what the Virtual sources and the Monitor remember; only the service writes it|
-|`src/backup.rs`|the dump saved before anything can be changed|
+|`src/presets.rs`|the presets of the mix levels, and Custom, which is kept on the computer while one is chosen|
+|`src/backup.rs`|the dump saved before anything can be changed, and where oxicaster keeps its files|
 | `src/cli.rs` | arguments, `dump` |
 | `src/sound.rs` | the stream mix from PipeWire, its levels and spectrum |
 | `src/curves.rs` | what the effects do to a sound, computed |

@@ -17,8 +17,8 @@ use zbus::export::futures_core::Stream;
 use zbus::message::Type;
 use zbus::{MatchRule, MessageStream, OwnedVariant, Variant, connection, fdo};
 
-use super::{MIX, Place, replace};
-use crate::backup;
+use super::{MIX, Place};
+use crate::backup::{self, replace};
 
 /// Not the name of the app itself: the Flatpak takes that one, and may be installed too.
 const NAME: &str = "io.github.cebor.oxicaster.mix.desktop";

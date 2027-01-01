@@ -1,5 +1,6 @@
 //! Backups of all settings, made before oxicaster may change any. They contain
-//! the serial number of the device, so only the user can read them.
+//! the serial number of the device, so only the user can read them. Also where
+//! oxicaster keeps its files, and how it replaces one.
 
 use std::fs::{self, DirBuilder, OpenOptions, Permissions};
 use std::io::{self, BufWriter, Write};
@@ -42,6 +43,20 @@ pub fn folder(is_real: bool) -> Option<PathBuf> {
         // Kept apart, so that they never push out a real one.
         dir.join("simulated")
     })
+}
+
+/// Writes a file that is either the old or the new one, whatever happens.
+pub fn replace(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    let next = path.with_added_extension("new");
+    let mut file = OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .mode(0o600)
+        .open(&next)?;
+    file.write_all(bytes)?;
+    file.sync_all()?;
+    fs::rename(next, path)
 }
 
 fn write(dump: &Dump, dir: &Path) -> io::Result<()> {

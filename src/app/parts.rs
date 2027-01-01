@@ -199,6 +199,29 @@ pub fn tab(
         .border_color(gpui::transparent_black())
 }
 
+/// The look of one of a few choices, all in sight.
+pub fn segment(radio: Stateful<Div>, is_chosen: bool) -> Stateful<Div> {
+    let radio = radio
+        .flex()
+        .items_center()
+        .h(px(32.0))
+        .px_3()
+        .rounded_md()
+        .border_1()
+        .border_color(gpui::transparent_black());
+    if is_chosen {
+        radio
+            .bg(theme::raised_pressed())
+            .font_weight(FontWeight::SEMIBOLD)
+    } else {
+        radio
+            .bg(theme::raised())
+            .text_color(theme::text_muted())
+            .hover(|s| s.bg(theme::raised_hover()))
+            .active(|s| s.bg(theme::raised_pressed()))
+    }
+}
+
 /// Shines like a lit pad of the Streamer X.
 pub fn lit(element: Stateful<Div>, color: Rgba) -> Stateful<Div> {
     element

@@ -9,8 +9,9 @@ use super::sources::Lower;
 use super::{Oxicaster, typed};
 use crate::mirror::{self, Mirror};
 use crate::mix::Order;
+use crate::presets::{Mix, Preset};
 use crate::settings::{
-    self, Control, Kind, NAME_LENGTH, Question, Reset, Setting, Slot, Source, Voice, Write,
+    self, Control, Group, Kind, NAME_LENGTH, Question, Reset, Setting, Slot, Source, Voice, Write,
     can_be_in_name,
 };
 use crate::sound;
@@ -137,6 +138,34 @@ impl Oxicaster {
         if self.is_free(setting) {
             self.act(cx, |mirror| mirror.slide(setting, position));
         }
+    }
+
+    /// Takes a preset, or Custom for `None`. Nothing of the user's own is lost: Custom is
+    /// on the disk before a preset is sent.
+    pub(super) fn choose_preset(&mut self, to: Option<Preset>, cx: &mut Context<Self>) {
+        if self.drag.is_some()
+            || self.mixing.is_held()
+            || !self.mirror.may(Group::MixLevels)
+            || !self.presets.is_usable()
+        {
+            return;
+        }
+        let Some(now) = self.mirror.tree().and_then(Mix::read) else {
+            return;
+        };
+        if let Some(preset) = to {
+            if self.presets.choose(preset, now) {
+                self.act(cx, |mirror| mirror.set_mix(preset.mix()));
+            }
+        } else if self.presets.active().is_some() {
+            if let Some(custom) = self.presets.custom()
+                && !self.act(cx, |mirror| mirror.set_mix(custom))
+            {
+                return;
+            }
+            self.presets.choose_custom();
+        }
+        cx.notify();
     }
 
     /// Sets sliders to the defaults of the device.

@@ -17,6 +17,7 @@ pub use self::transfer::{Task, Transfer};
 
 use self::link::Update;
 use crate::device::Access;
+use crate::presets::Mix;
 use crate::session::Event;
 use crate::settings::{self, Control, Group, Kind, Reset, Setting, Slot, Source, Step, Write};
 use crate::state::{Change, Message, Node, Path, Shift, Value};
@@ -235,7 +236,9 @@ impl Mirror {
         is_free && self.is_approved(group)
     }
 
-    fn is_approved(&self, group: Group) -> bool {
+    /// Whether settings of this group can be changed in this session, maybe not at
+    /// this moment.
+    pub fn is_approved(&self, group: Group) -> bool {
         self.is_open() && self.access.groups.contains(&group)
     }
 
@@ -405,6 +408,12 @@ impl Mirror {
                 .map(|setting| setting.slide(tree, position))
                 .collect()
         });
+    }
+
+    /// Sets the levels and links of the sources that are no microphones. Whether they
+    /// were sent.
+    pub fn set_mix(&mut self, mix: Mix) -> bool {
+        self.write(|tree| mix.writes(tree))
     }
 
     /// Sets sliders to the defaults of the device.

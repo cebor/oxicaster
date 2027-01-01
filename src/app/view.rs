@@ -2,20 +2,29 @@
 //! in the accessibility tree.
 
 use gpui::{
-    Context, Div, FontFeatures, FontWeight, IntoElement, Render, Role, Stateful, Window, div,
-    prelude::*, px, relative, text,
+    AnyElement, Context, Div, FontFeatures, FontWeight, IntoElement, Render, Role, SharedString,
+    Stateful, Window, div, prelude::*, px, relative, text,
 };
 
 use super::mixer::Sizes;
-use super::parts::{BODY, FONT, TITLE, button, panel, primary_button, scroll, tab};
+use super::parts::{
+    BODY, FONT, SMALL, TITLE, Tip, any, button, panel, pressable, primary_button, scroll, segment,
+    tab, toggled,
+};
 use super::sources::Lower;
 use super::{
     Cancel, ChooseHeadset, ChooseMicrophone, ChooseWireless, FocusNext, FocusPrevious, Oxicaster,
     Page, frame, theme,
 };
 use crate::mirror::{Mirror, PadTrouble, Status};
+use crate::presets::{Mix, Preset};
 use crate::settings::{self, Group, Source};
 use crate::state::Node;
+
+/// Whether the title bar has room for the presets only in a smaller form.
+fn is_narrow(window: &Window) -> bool {
+    frame::content_size(window).width < px(1140.0)
+}
 
 impl Oxicaster {
     fn header(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
@@ -25,6 +34,8 @@ impl Oxicaster {
             Status::Connected => "Connected",
             Status::Failed(_) => "Not connected",
         };
+        let presets = self.preset_buttons(window, cx);
+        let has_room = presets.is_none() || !is_narrow(window);
         let can_change = Group::ALL.into_iter().any(|group| self.mirror.may(group));
         div()
             .relative()
@@ -45,7 +56,14 @@ impl Oxicaster {
                 header.child(self.pages(cx))
             })
             .child(div().flex_1())
-            .children(self.mirror.device().map(|name| text!(name.to_owned())))
+            .children(presets)
+            .child(div().flex_1())
+            .children(
+                self.mirror
+                    .device()
+                    .filter(|_| has_room)
+                    .map(|name| text!(name.to_owned())),
+            )
             .child(
                 div()
                     .flex()
@@ -53,12 +71,8 @@ impl Oxicaster {
                     .gap_2()
                     .text_color(theme::text_muted())
                     .child(text!(status))
-                    .when(self.mirror.is_connected(), |status| {
-                        status.child(text!(if can_change {
-                            "Changes go to the device at once"
-                        } else {
-                            "Read-only"
-                        }))
+                    .when(self.mirror.is_connected() && !can_change, |status| {
+                        status.child(text!("Read-only"))
                     }),
             )
             .when(
@@ -111,6 +125,82 @@ impl Oxicaster {
             )
     }
 
+    /// The presets and Custom side by side. Only the chosen one in words while none
+    /// can be chosen in this session.
+    fn preset_buttons(&self, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if self.page != Page::Mixer || !self.presets.is_usable() {
+            return None;
+        }
+        let now = Mix::read(self.mirror.tree()?)?;
+        let active = self.presets.active();
+        let is_changed = active.is_some_and(|preset| now != preset.mix());
+        let chosen = active.map_or("Custom", Preset::name);
+        let word = |shown: SharedString| {
+            div()
+                .id("preset-text")
+                .accessibility_id("preset-text")
+                .role(Role::Label)
+                .aria_label(if is_changed {
+                    format!("{chosen}, changed")
+                } else {
+                    chosen.to_owned()
+                })
+                .flex_none()
+                .child(shown)
+        };
+        if !self.mirror.is_approved(Group::MixLevels) {
+            let mark = if is_changed { "*" } else { "" };
+            let word = word(format!("{chosen}{mark}").into());
+            return Some(any(word.text_color(theme::text_muted())));
+        }
+        let is_narrow = is_narrow(window);
+        let buttons = Preset::ALL.map(Some).into_iter().chain([None]).map(|to| {
+            let is_chosen = to == active;
+            let (id, name, words) = match to {
+                Some(preset) => (preset.id(), preset.name(), preset.words()),
+                None => (
+                    "custom".into(),
+                    "Custom",
+                    "Your own mix. Presets leave it as it is",
+                ),
+            };
+            let is_changed = is_chosen && is_changed;
+            let tip: SharedString = if is_changed {
+                format!("{name} was changed. Press to bring it back").into()
+            } else {
+                words.into()
+            };
+            let radio = pressable(format!("preset-{id}"), Role::RadioButton)
+                .aria_label(name)
+                .aria_toggled(toggled(is_chosen));
+            segment(radio, is_chosen)
+                .relative()
+                .when(is_narrow, |button| button.px(px(6.0)).text_size(SMALL))
+                .tooltip(move |_, cx| cx.new(|_| Tip(tip.clone())).into())
+                .on_click(cx.listener(move |this, _, _, cx| this.choose_preset(to, cx)))
+                .child(if is_chosen {
+                    any(word(name.into()))
+                } else {
+                    any(name)
+                })
+                // In the space beside the name, so that no button moves.
+                .when(is_changed, |button| {
+                    button.child(div().absolute().right(px(1.0)).child("*"))
+                })
+        });
+        Some(any(div()
+            .id("preset")
+            .accessibility_id("preset")
+            .role(Role::RadioGroup)
+            .aria_label("Preset")
+            .flex()
+            .flex_none()
+            .gap_1()
+            // Pressing it would move the window.
+            .occlude()
+            .children(buttons)))
+    }
+
     fn connect_button(&self, cx: &mut Context<Self>) -> Stateful<Div> {
         let label = if self.mirror.status().can_connect() {
             "Connect"
@@ -159,6 +249,7 @@ impl Oxicaster {
             self.sound_meanwhile(),
             self.mixing_trouble(),
             self.mixing_unsaved(),
+            self.presets.trouble().map(Into::into),
             self.refused.clone(),
             self.closes
                 .then(|| "oxicaster closes when the transfer is over.".into()),

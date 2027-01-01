@@ -124,6 +124,14 @@ _Avoid_: monitor mix; monitor for the **Headphone mix**
 Said of a source whose two **Mix levels** move together.
 _Avoid_: coupled, synced
 
+**Preset**:
+One of four fixed sets of **Mix levels** for the sources that are no microphones: Streaming, Presentation, Video Call, Gaming.
+_Avoid_: profile, scene, mode
+
+**Custom**:
+The user's own **Mix levels** for the same sources, kept while a **Preset** is chosen.
+_Avoid_: custom preset, custom mode, set
+
 **State tree**:
 Everything the device reports about itself: nested nodes with named, typed properties.
 _Avoid_: config, object tree

@@ -177,7 +177,7 @@ pub fn real_tree() -> (App, Link, Scratch) {
     app.tap("#connect");
     let mut link = device.accept();
     link.send_reports(&streamer_x());
-    app.shows("Changes go to the device at once");
+    app.shows("Connected");
     (app, link, scratch)
 }
 

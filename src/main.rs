@@ -5,6 +5,7 @@ mod curves;
 mod device;
 mod mirror;
 mod mix;
+mod presets;
 #[cfg(test)]
 mod samples;
 mod session;
