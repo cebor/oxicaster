@@ -60,9 +60,9 @@ Fixed decisions:
 - The license is `MIT OR Apache-2.0`.
 - The app is unofficial and says so. No RØDE logo, no "Rode" in the name.
 - The app ID is `io.github.cebor.oxicaster`.
-- Releases are for x86_64 as deb, Flatpak, AppImage and tar.gz, signed with our
-  own GPG key and attested by GitHub. A version tag publishes at once
-  ([CONTRIBUTING.md](CONTRIBUTING.md#releases)).
+- Releases are for x86_64 as AppImage and tar.gz, signed with our own GPG key and
+  attested by GitHub ([ADR 0006](docs/adr/0006-release-only-an-appimage-and-a-tar-gz.md)).
+  A version tag publishes at once ([CONTRIBUTING.md](CONTRIBUTING.md#releases)).
 
 ## 2. Requirements
 
@@ -295,8 +295,7 @@ itself; all else that is not marked was tested with made-up sound cards.
   ([ADR 0005](docs/adr/0005-guard-the-service-with-a-process-of-its-own.md)).
 - If PipeWire itself is gone when it gives up, the default output cannot be changed. The
   session manager then uses another one, because System does not exist.
-- There is never more than one service for a user. The exception is a Flatpak beside
-  another package: they do not share the folder where the service is found.
+- There is never more than one service for a user.
 - What is changed in the app while the service starts again is kept and told to the next one.
   What was turned off stays off, also when no next one comes.
 - After it has given up, "Try again" brings back all that was on, and a switch only what it
@@ -307,26 +306,16 @@ itself; all else that is not marked was tested with made-up sound cards.
   file. When they cannot be written, the virtual sources do not turn on, because the
   default output from before could be lost; the monitor goes on. The app says on every page
   that changes may be lost, and the service tries again every 5 s.
-- While one of the switches is on, the service starts at each login. deb, AppImage and
-  tar.gz have an entry in `~/.config/autostart` for it, the Flatpak asks the Background
-  portal of the desktop, which keeps an entry of its own. When both switches are off, there
-  is none. The app looks after it once the service has said what is on: each time it is
-  opened, the entry gets the path of that oxicaster or AppImage, so one that was moved or
-  updated under another name has to be opened once.
+- While one of the switches is on, the service starts at each login, by an entry in
+  `~/.config/autostart`. When both switches are off, there is none. The app looks after it
+  once the service has said what is on: each time it is opened, the entry gets the path of
+  that oxicaster or AppImage, so one that was moved or updated under another name has to be
+  opened once.
 - Where the system refuses the start at login, the app says so in the panels of what is on,
   and starts the service when it is opened. The same holds when the user turned the entry
-  off in the settings of the desktop; oxicaster does not turn it on again. In a Flatpak it
-  cannot know of the latter, so opening it has the portal turn the entry on again. There,
-  the permission to run in the background decides. Without it, the desktop may also end the
-  service when the window is closed.
+  off in the settings of the desktop; oxicaster does not turn it on again.
 - After a login without PipeWire, the service gives up after some seconds, as after a
   crash. It starts again when the app is opened.
-- In a Flatpak, PipeWire lets the service make devices and move programs because it
-  registers as a manager (`media.category`). That needs no permission beyond the socket of
-  PipeWire, which the live displays use too. Tried with a made-up Streamer X on PipeWire
-  1.4.2 with WirePlumber 0.5.8, and the start at login with the portal 1.22 on PipeWire 1.6.
-- The Background portal needs the part of a desktop that belongs to it. GNOME and KDE have
-  one; with only that of GTK there is none, and the service does not start at login.
 - With `--simulate`, the PipeWire of the user is never touched.
 
 ## 3. Device and protocol
@@ -441,7 +430,7 @@ handle, so holding the device open is enough (kernel sources: `usbhid_close`,
 `hidraw_report_event`). oxicaster starts `oxicaster hold` for this with each
 plug of the device; a lock on the hidraw device keeps it at one. Tested on Felix's
 Streamer X on 2026-12-24: with it, the controls keep working after the app is
-closed. Not tested: after sleep, after logging out, and from Flatpak and AppImage.
+closed. Not tested: after sleep, after logging out, and from the AppImage.
 
 **There is no message that ends a session**, at least none that the RØDECaster App
 sends. Recorded on 2026-12-24 with firmware 1.2.1: closing the app, and leaving the
@@ -885,8 +874,6 @@ and conversion, and is done when a fresh dump has the written value.
 - Is the gain of Wireless in dB?
 - Do mix levels follow the dB table of the Pro II?
 - What is the HID interface of `19f7:0051` for?
-- Do sounds load in the Flatpak: does it see the mounted drive, and files that are dropped
-  on it? Not tested yet.
 - Does the device show another empty bank once bank 4 has a pad?
 - What does `padEffectInput` 7 mean, and does an effect pad act on Headset and Wireless?
 - How do the cuts, delay and decay of reverb and echo convert between their ends?

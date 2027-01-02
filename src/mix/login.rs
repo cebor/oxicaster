@@ -1,35 +1,19 @@
 //! The start of the service at each login. The app looks after it, because only a program
 //! that was just opened knows where it is now.
 
-use std::collections::HashMap;
 use std::env;
 use std::fs;
-use std::future::poll_fn;
 use std::io;
-use std::path::{Path, PathBuf};
-use std::pin::Pin;
-use std::task::Poll;
+use std::path::PathBuf;
 use std::thread;
-use std::time::Duration;
 
 use async_channel::{Receiver, Sender};
-use zbus::export::futures_core::Stream;
-use zbus::message::Type;
-use zbus::{MatchRule, MessageStream, OwnedVariant, Variant, connection, fdo};
 
 use super::{MIX, Place};
 use crate::backup::{self, replace};
 
-/// Not the name of the app itself: the Flatpak takes that one, and may be installed too.
+/// Not the name of the app itself, which its own desktop file has.
 const NAME: &str = "io.github.cebor.oxicaster.mix.desktop";
-
-const PORTAL: &str = "org.freedesktop.portal.Desktop";
-const DESKTOP: &str = "/org/freedesktop/portal/desktop";
-const BACKGROUND: &str = "org.freedesktop.portal.Background";
-const REQUEST: &str = "org.freedesktop.portal.Request";
-
-/// How long the portal may take to take a request. The user may take longer to answer it.
-const ANSWER: Duration = Duration::from_secs(30);
 
 /// Has the service start at each login, or no longer, as often as it is told. Each time it
 /// tells what to say about it: why it did not work, if so.
@@ -39,22 +23,13 @@ pub fn keep(place: &Place) -> (Sender<bool>, Receiver<Option<String>>) {
     // Later, an update may have replaced it.
     let program = Program::this();
     let place = place.clone();
-    let is_flatpak = env::var_os("FLATPAK_ID").is_some();
     // The app must not wait for it.
     thread::spawn(move || {
-        let mut last = None;
         while let Ok(starts) = wanted.recv_blocking() {
-            let done = if is_flatpak {
-                // It may show a question each time.
-                let is_known = last == Some(true);
-                ask(&place, starts, is_known)
-            } else {
-                program
-                    .as_ref()
-                    .map_err(ToString::to_string)
-                    .and_then(|program| set(&place, program, starts))
-            };
-            last = Some(starts && done.is_ok());
+            let done = program
+                .as_ref()
+                .map_err(ToString::to_string)
+                .and_then(|program| set(&place, program, starts));
             if sender.send_blocking(done.err()).is_err() {
                 return;
             }
@@ -137,139 +112,6 @@ fn set(place: &Place, program: &Program, starts: bool) -> Result<(), String> {
         replace(&path, entry.as_bytes())
     };
     written().map_err(failed)
-}
-
-/// Asks the desktop, which a Flatpak must. It may ask the user.
-fn ask(place: &Place, starts: bool, is_known: bool) -> Result<(), String> {
-    let explain = |why: String| {
-        if starts {
-            not_started(why)
-        } else {
-            not_removed(why)
-        }
-    };
-    // Only the desktop knows whether it starts the service, and it cannot be asked. So this
-    // file is there from before it is told to do so until it has stopped.
-    let mark = mark(place).map_err(|e| explain(e.to_string()))?;
-    let was_asked = mark.exists();
-    // Who never turned anything on is not bothered. Another window may have turned it off.
-    if starts == was_asked && (!starts || is_known) {
-        return Ok(());
-    }
-    if matches!(place, Place::Private(_)) && Path::new("/.flatpak-info").exists() {
-        // A desktop starts one thing for each Flatpak, which belongs to the real device. The
-        // tests have a desktop of their own, outside of any Flatpak.
-        return Err(not_started("this is a simulated device"));
-    }
-    if starts {
-        let written = || {
-            if let Some(dir) = mark.parent() {
-                fs::create_dir_all(dir)?;
-            }
-            fs::write(&mark, "")
-        };
-        written().map_err(|e| not_started(format!("{}: {e}", mark.display())))?;
-    }
-    let mut command = vec!["oxicaster"];
-    command.extend(arguments(place).map_err(explain)?);
-    let answer = zbus::block_on(request(command, starts)).map_err(|e| {
-        explain(if is_missing(&e) {
-            "the system has no portal for it".into()
-        } else {
-            format!("the portal of the system does not answer: {e}")
-        })
-    })?;
-    let is_set = |name| {
-        let value = answer.get(name).and_then(|value| value.try_clone().ok());
-        value.is_some_and(|value| bool::try_from(value).unwrap_or(false))
-    };
-    if starts && is_set("autostart") {
-        return Ok(());
-    }
-    if is_set("background") || starts && !was_asked {
-        // Without it, the desktop is asked once more than needed.
-        let _ = fs::remove_file(&mark);
-    }
-    match (starts, is_set("background")) {
-        (false, true) => Ok(()),
-        (false, false) => Err(not_removed("the system does not allow it")),
-        (true, true) => Err(not_started("the system could not set it up")),
-        (true, false) => Err(
-            "The system does not let oxicaster run in the background: this may \
-                              end with the window, and does not start at login."
-                .into(),
-        ),
-    }
-}
-
-fn mark(place: &Place) -> io::Result<PathBuf> {
-    Ok(place.settings()?.join("starts-at-login"))
-}
-
-/// Whether there is nobody who could do it.
-fn is_missing(error: &zbus::Error) -> bool {
-    match error {
-        zbus::Error::Connection(..) => true,
-        zbus::Error::FDO(e) => matches!(
-            **e,
-            fdo::Error::ServiceUnknown(_)
-                | fdo::Error::UnknownMethod(_)
-                | fdo::Error::UnknownInterface(_)
-                | fdo::Error::UnknownObject(_)
-        ),
-        _ => false,
-    }
-}
-
-/// Gives what the portal answers.
-async fn request(command: Vec<&str>, starts: bool) -> zbus::Result<HashMap<String, OwnedVariant>> {
-    const TOKEN: &str = "oxicaster";
-    let bus = connection::Builder::session().method_timeout(ANSWER);
-    let bus = bus.build().await?;
-    let name = bus.unique_name().map(ToString::to_string);
-    let name = name.unwrap_or_default().replace(':', "").replace('.', "_");
-    // The answer may come before the call returns.
-    let rule = MatchRule::builder()
-        .msg_type(Type::Signal)
-        .interface(REQUEST)
-        .member("Response")
-        .path(format!("{DESKTOP}/request/{name}/{TOKEN}"))
-        .build()?;
-    let mut answers = MessageStream::for_match_rule(rule, &bus, None).await?;
-    let options = HashMap::from([
-        ("handle_token", Variant::from(TOKEN)),
-        (
-            "reason",
-            Variant::from("Virtual sources and Monitor go on without the window."),
-        ),
-        ("autostart", Variant::from(starts)),
-        ("commandline", Variant::from(command)),
-    ]);
-    // It may go away while the user thinks about it.
-    let rule = MatchRule::builder()
-        .msg_type(Type::Signal)
-        .sender("org.freedesktop.DBus")
-        .member("NameOwnerChanged")
-        .add_arg(PORTAL)
-        .build()?;
-    let request = (String::new(), options);
-    bus.call_method(
-        Some(PORTAL),
-        DESKTOP,
-        Some(BACKGROUND),
-        "RequestBackground",
-        &request,
-    )
-    .await?;
-    // Before that, it may just have been started for this.
-    let mut changes = MessageStream::for_match_rule(rule, &bus, None).await?;
-    let answer = poll_fn(|cx| match Pin::new(&mut answers).poll_next(cx) {
-        Poll::Pending => Pin::new(&mut changes).poll_next(cx).map(|_| None),
-        answer => answer,
-    });
-    let answer = answer.await.ok_or(zbus::Error::InvalidReply)??;
-    let (_, results): (u32, _) = answer.body().deserialize()?;
-    Ok(results)
 }
 
 fn path(place: &Place) -> io::Result<PathBuf> {

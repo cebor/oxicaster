@@ -8,7 +8,7 @@ Both hold the same lock, because the service inherits it. If only the guard is k
 
 ## Considered Options
 
-- **A systemd user unit**: restarts for free, but a Flatpak cannot install one, and AppImage and tar.gz have no place for it.
+- **A systemd user unit**: restarts for free, but AppImage and tar.gz have no place for it.
 - **The app starts it again**: nobody does while the window is closed, and that is the normal case.
 - **The service in the guard itself, as a thread**: a crash in the C code of PipeWire ends the whole process.
 

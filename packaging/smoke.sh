@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Starts oxicaster from each package that packaging/build.sh made. Installs the
-# deb, so run it as root in a container.
+# libraries it needs from the system, so run it as root in a container.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 fixture=$PWD/tests/fixtures/small.reports
@@ -45,14 +45,11 @@ XDG_STATE_HOME=$(mktemp -d)
 work=$(mktemp -d)
 trap 'kill $(jobs -p) 2> /dev/null || true' EXIT
 
-apt-get install -y --no-install-recommends ./*.deb
-# Without this module, nothing can connect to PipeWire. The packages below bring it too.
+# What every desktop has, and procps for pkill.
+apt-get install -y --no-install-recommends procps pipewire pipewire-bin \
+    libpipewire-0.3-modules libvulkan1 libegl1
+# Without this module, nothing can connect to PipeWire.
 test -f /usr/lib/x86_64-linux-gnu/pipewire-0.3/libpipewire-module-protocol-native.so
-# procps for pkill.
-apt-get install -y procps pipewire pipewire-bin
-test -f /usr/lib/udev/rules.d/70-oxicaster.rules
-try /usr/bin/oxicaster
-has_licenses /usr/share/doc/oxicaster/LICENSES.txt
 
 # A PipeWire of its own. The settings say that the Virtual sources were on.
 socket=$work/pipewire-0
@@ -60,9 +57,7 @@ XDG_RUNTIME_DIR=$work pipewire 2> /dev/null &
 timeout 10 sh -c "until [ -S '$socket' ]; do sleep 0.1; done"
 mkdir -p "$XDG_STATE_HOME/oxicaster/simulated"
 echo '{ "is_on": true }' > "$XDG_STATE_HOME/oxicaster/simulated/virtual-sources.json"
-try_service /usr/bin/oxicaster
 
-# These two take the libraries of the system that the deb has pulled in.
 tar -xzf ./*.tar.gz -C "$work"
 try "$work"/oxicaster-*/bin/oxicaster
 has_licenses "$work"/oxicaster-*/share/doc/oxicaster/LICENSES.txt

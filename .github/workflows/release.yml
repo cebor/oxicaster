@@ -58,9 +58,8 @@ jobs:
 
       - uses: actions/download-artifact@v8
         with:
-          pattern: "{packages,flatpak}"
+          name: packages
           path: dist
-          merge-multiple: true
 
       - name: Checksums and signatures
         working-directory: dist
@@ -68,7 +67,7 @@ jobs:
           RELEASE_GPG_KEY: ${{ secrets.RELEASE_GPG_KEY }}
         run: |
           ls -l
-          for kind in tar.gz deb AppImage flatpak; do
+          for kind in tar.gz AppImage; do
             files=(*."$kind")
             test "${#files[@]}" = 1 && test -f "${files[0]}"
           done

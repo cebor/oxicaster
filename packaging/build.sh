@@ -1,6 +1,5 @@
 #!/usr/bin/env bash
-# Builds oxicaster and packs it as tar.gz, deb and AppImage into target/packages/.
-# The Flatpak is made from target/packages/tree afterwards, see io.github.cebor.oxicaster.yml.
+# Builds oxicaster and packs it as tar.gz and AppImage into target/packages/.
 #
 # Run it on the oldest distribution to support, because the program needs at
 # least the glibc it was built with; CI takes Debian 12. Needs what
@@ -76,36 +75,6 @@ name=oxicaster-$version-x86_64
 cp -R "$tree" "$work/$name"
 tar -C "$work" --sort=name --owner=0 --group=0 --numeric-owner --mtime="@$SOURCE_DATE_EPOCH" \
     -c "$name" | gzip -n9 > "$out/$name.tar.gz"
-
-# deb
-deb=$work/deb
-mkdir -p "$deb/DEBIAN" "$work/debian"
-cp -R "$tree" "$deb/usr"
-gzip -n9 "$deb/usr/share/doc/oxicaster/LICENSES-rust.html"
-touch "$work/debian/control"
-depends=$(cd "$work" && dpkg-shlibdeps -O "$deb/usr/bin/oxicaster" | sed -n 's/^shlibs:Depends=//p')
-install -m755 packaging/deb-postinst "$deb/DEBIAN/postinst"
-# The graphics and Wayland libraries and the modules of PipeWire are loaded at run time.
-# PipeWire itself is only suggested: installing it could replace the sound server of a
-# computer that still uses another one.
-cat > "$deb/DEBIAN/control" <<EOF
-Package: oxicaster
-Version: $version
-Architecture: amd64
-Maintainer: Felix Itzenplitz <felix@stkn.org>
-Installed-Size: $(du -sk "$deb/usr" | cut -f1)
-Depends: $depends, libpipewire-0.3-modules, libvulkan1, libegl1, libwayland-client0
-Recommends: mesa-vulkan-drivers, pipewire-bin, udisks2
-Suggests: pipewire, wireplumber | pipewire-session-manager
-Section: sound
-Priority: optional
-Homepage: https://github.com/cebor/oxicaster
-Description: Unofficial settings app for the RØDE Streamer X
- Sets gain, mix levels, effects and pads of the RØDE Streamer X, which its maker
- supports only on Windows and macOS. Gives programs a level each, and plays the
- stream mix on another sound card as well. Not affiliated with RØDE.
-EOF
-dpkg-deb --root-owner-group -Zxz --build "$deb" "$out/oxicaster_${version}_amd64.deb"
 
 # AppImage. It brings the libraries that not every desktop has; the others
 # (glibc, libxcb, graphics) have to fit the system and come from there.

@@ -94,27 +94,31 @@ Not supported: firmware updates and the multitrack mode.
 
 Take a package from the [latest release](https://github.com/cebor/oxicaster/releases/latest).
 They are for x86_64 and need glibc 2.35 or newer (Debian 12, Ubuntu 22.04, any
-current Arch or Fedora) and a graphics driver with Vulkan or OpenGL. The Flatpak
-brings its own glibc.
+current Arch or Fedora) and a graphics driver with Vulkan or OpenGL.
 
 | Package | Install | Udev rule |
 |---|---|---|
-| **deb** (Debian, Ubuntu) | `sudo apt install ./oxicaster_*_amd64.deb` | included |
-| **Flatpak** | `flatpak install --user ./oxicaster-*-x86_64.flatpak` | [by hand](#the-udev-rule) |
-| **AppImage** | `chmod +x oxicaster-*-x86_64.AppImage`, then start it | [by hand](#the-udev-rule) |
+| **AppImage** | save it as `oxicaster.AppImage`, `chmod +x oxicaster.AppImage`, then start it | [by hand](#the-udev-rule) |
 | **tar.gz** | `sudo tar -xzf oxicaster-*-x86_64.tar.gz -C /usr/local --strip-components=1` | included, plug the device in again |
 
 oxicaster needs the library of PipeWire (`libpipewire-0.3.so.0`) and its modules (on
-Debian and Ubuntu `libpipewire-0.3-modules`), which nearly every desktop has. The deb and
-the Flatpak bring them. The live displays also need PipeWire to
-run, and outside the Flatpak its tools `pw-cat` and `pw-dump`. The Virtual sources and
-the Monitor need PipeWire as the sound system of your desktop, with WirePlumber.
+Debian and Ubuntu `libpipewire-0.3-modules`), which nearly every desktop has. The live
+displays also need PipeWire to run, and its tools `pw-cat` and `pw-dump`. The Virtual
+sources and the Monitor need PipeWire as the sound system of your desktop, with
+WirePlumber.
 
 Loading sounds on pads needs UDisks2, which nearly every desktop has.
 
-The Flatpak may use all devices, because Flatpak has no narrower permission for
-the control interface of the Streamer X. For the sounds of the pads it may also
-talk to UDisks2 and use drives that are mounted in `/run/media` and `/media`.
+### Coming from the deb or the Flatpak
+
+There are no new versions of them. Turn **Virtual sources** and **Monitor** off in the
+old app and close it, remove the package (`sudo apt remove oxicaster` or
+`flatpak uninstall io.github.cebor.oxicaster`), and take the AppImage. The udev rule of
+the deb goes with it, so [set it up](#the-udev-rule) again.
+
+The Flatpak kept its files, such as the saved sounds, in
+`~/.var/app/io.github.cebor.oxicaster/.local/state/oxicaster/`. Copy them to
+`~/.local/state/oxicaster/` to go on with them.
 
 ### The udev rule
 
@@ -213,9 +217,7 @@ happen. A program is only in it when the **Stream** fader of USB 1 is up.
 Drop a WAV or MP3 file on a pad, or press **Load sound**. The file is copied as it
 is. For that moment the Streamer X shows its storage as a drive: do not unplug it
 until the app is done. Before a sound is replaced or cleared, oxicaster saves it on
-your computer, in `~/.local/state/oxicaster/sounds/` (the Flatpak: in
-`~/.var/app/io.github.cebor.oxicaster/.local/state/oxicaster/sounds/`). It never
-deletes anything there.
+your computer, in `~/.local/state/oxicaster/sounds/`. It never deletes anything there.
 
 ### About the live displays
 
@@ -243,7 +245,7 @@ RØDE publishes no documentation of the protocol. What oxicaster knows comes fro
 other open projects, from recordings of RØDE's own app, and from tests on a real
 device. No one can promise you anything here, but these rules are built in:
 
-- **No firmware, ever.** oxicaster cannot start an update; there is no code for it.
+- **No firmware, ever.** oxicaster cannot start a firmware update; there is no code for it.
 - **Only known settings.** It changes what is on a fixed list, and each of these
   settings was tested on a real Streamer X.
 - **Only what is there.** It writes a value only if your device already has it, in
@@ -252,8 +254,7 @@ device. No one can promise you anything here, but these rules are built in:
 - **Unknown firmware, fewer controls.** The mix levels can only be changed, and pads
   only be made or get sounds, on the firmware release this was tested on.
 - **A backup first.** Each time you connect, it saves the state of the device to
-  `~/.local/state/oxicaster/` (the Flatpak: in
-  `~/.var/app/io.github.cebor.oxicaster/.local/state/oxicaster/`), readable only by you. The last ten stay. They are
+  `~/.local/state/oxicaster/`, readable only by you. The last ten stay. They are
   for looking things up; oxicaster cannot load them back.
 
 ## Troubleshooting

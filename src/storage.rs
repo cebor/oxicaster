@@ -435,10 +435,7 @@ fn export(from: &Path, to: &Path) -> io::Result<()> {
     let mut old = File::open(from)?;
     let name = to.file_name().unwrap_or_default().to_string_lossy();
     let beside = to.with_file_name(format!(".{name}.{}", std::process::id()));
-    let Ok(mut new) = File::create_new(&beside) else {
-        // In the Flatpak, only the chosen file itself can be written.
-        return sounds::copy_all(&mut old, &mut File::create(to)?);
-    };
+    let mut new = File::create_new(&beside)?;
     let copied = sounds::copy_all(&mut old, &mut new).and_then(|()| fs::rename(&beside, to));
     if copied.is_err() {
         let _ = fs::remove_file(&beside);

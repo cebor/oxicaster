@@ -87,7 +87,7 @@ device, and never while the app is open.
 |`src/mix/graph.rs`|its connection to PipeWire: the virtual devices, the wires to the Streamer X (or the sound card that stands in for it) and from there to the sound card of the Monitor, the default output, the streams of the programs|
 |`src/mix/levels.rs`|how loud the Virtual sources and the Monitor are, measured from a copy of their sound while somebody watches|
 |`src/mix/programs.rs`|which program a stream belongs to, and keeping programs in their places|
-|`src/mix/login.rs`|the start of the service at each login: an entry for the desktop, or a request to it from a Flatpak|
+|`src/mix/login.rs`|the start of the service at each login, by an entry for the desktop|
 |`src/mix/saved.rs`|what the Virtual sources and the Monitor remember; only the service writes it|
 |`src/presets.rs`|the presets of the mix levels, and Custom, which is kept on the computer while one is chosen|
 |`src/backup.rs`|the dump saved before anything can be changed, and where oxicaster keeps its files|
@@ -97,7 +97,7 @@ device, and never while the app is open.
 | `src/app/` | the app: `mod.rs` state of the view, `controls.rs` hands on controls, `view.rs` the window, `mixer.rs` and `effects.rs` the mixer page, `pads.rs` the page of the pads, `pads/functions.rs` what a pad does as pictures, points and numbers, `frame.rs` shadow, edges and title bar of the window, `graph.rs` pictures of effects, `values.rs` values as points and numbers, `motion.rs` motor faders, `sources.rs` the Virtual sources, `sources/programs.rs` the programs in them, `sources/editor.rs` renaming, adding and removing them, `sources/monitor.rs` the Monitor, `inspector.rs` the device page, `about.rs` the About box with the licenses, `parts.rs` shared parts, `theme.rs` colors |
 | `packaging/` | icon, desktop files, udev rule and the scripts that build the packages, run by `.github/workflows/` |
 | `docs/images/take.sh` | takes the pictures of the README again, headless; run it when the mixer page looks different |
-|`tests/support/`|simulated Streamer X and message encoder, and a private PipeWire with made-up sound cards, and a D-Bus with the Background portal and a media player|
+|`tests/support/`|simulated Streamer X and message encoder, and a private PipeWire with made-up sound cards, and a D-Bus with a media player|
 
 `tests/fixtures/streamer-x.reports` is a redacted dump of Felix's Streamer X
 (all texts replaced), `small.reports` a small tree built by hand. `--simulate`

@@ -5,21 +5,12 @@
 mod support;
 
 use support::app::*;
+use support::bus::{Bus, Player};
 use support::pipewire::{NO_BUS, PipeWire};
-use support::portal::{Bus, Desktop, Player, Wish};
 use support::*;
 
 fn listening(scratch: &Scratch, device: &SimulatedDevice, pipewire: &PipeWire) -> App {
-    listening_in(&[], scratch, device, pipewire)
-}
-
-fn listening_in(
-    desktop: &[(&str, &str)],
-    scratch: &Scratch,
-    device: &SimulatedDevice,
-    pipewire: &PipeWire,
-) -> App {
-    App::start_in(
+    App::start(
         scratch,
         &[
             "--simulate",
@@ -27,7 +18,6 @@ fn listening_in(
             "--pipewire",
             pipewire.socket().to_str().unwrap(),
         ],
-        desktop,
     )
 }
 
@@ -117,11 +107,7 @@ struct Closed {
 
 impl Closed {
     fn open(self) -> Studio {
-        self.open_in(&[])
-    }
-
-    fn open_in(self, desktop: &[(&str, &str)]) -> Studio {
-        let (app, link) = Studio::open(desktop, &self.scratch, &self.device, &self.pipewire);
+        let (app, link) = Studio::open(&self.scratch, &self.device, &self.pipewire);
         Studio {
             app,
             link,
@@ -174,7 +160,7 @@ impl Studio {
         let streamer = pipewire.plug("streamer", "0x19f7", "0x0038");
         pipewire.choose_output("speakers-playback");
         let device = SimulatedDevice::new(&scratch);
-        let (app, link) = Self::open(&[], &scratch, &device, &pipewire);
+        let (app, link) = Self::open(&scratch, &device, &pipewire);
         Self {
             app,
             link,
@@ -186,13 +172,8 @@ impl Studio {
         }
     }
 
-    fn open(
-        desktop: &[(&str, &str)],
-        scratch: &Scratch,
-        device: &SimulatedDevice,
-        pipewire: &PipeWire,
-    ) -> (App, Link) {
-        let app = listening_in(desktop, scratch, device, pipewire);
+    fn open(scratch: &Scratch, device: &SimulatedDevice, pipewire: &PipeWire) -> (App, Link) {
+        let app = listening(scratch, device, pipewire);
         app.enlarge();
         app.tap("#connect");
         let mut link = device.accept();
@@ -1522,101 +1503,6 @@ fn without_a_start_at_login_opening_the_app_starts_it() {
     studio.app.hides("Not started at login");
 }
 
-/// The app in a Flatpak, on the desktop with this address.
-fn in_a_flatpak(studio: Studio, desktop: &str) -> Studio {
-    let variables = [
-        ("FLATPAK_ID", "io.github.cebor.oxicaster"),
-        ("DBUS_SESSION_BUS_ADDRESS", desktop),
-    ];
-    studio.close().open_in(&variables)
-}
-
-#[test]
-fn a_flatpak_asks_the_desktop_for_the_start_at_login() {
-    let desktop = Desktop::new(true);
-    let studio = in_a_flatpak(Studio::new(), &desktop.bus.address);
-    a_moment();
-    // Who does not use it is not asked.
-    assert!(desktop.has_no_wish());
-    studio.turn_on();
-    let socket = studio.pipewire.socket().to_str().unwrap().to_owned();
-    let command = vec!["oxicaster".to_owned(), "mix".into(), socket];
-    let wish = |starts_at_login| Wish {
-        starts_at_login,
-        command: command.clone(),
-    };
-    assert_eq!(desktop.next_wish(), wish(true));
-    turn_monitor_on(&studio.app);
-    a_moment();
-    // Once is enough, because it may show a question each time.
-    assert!(desktop.has_no_wish());
-    studio.app.hides("Not started at login");
-
-    // The desktop may have changed its mind meanwhile.
-    let studio = in_a_flatpak(studio, &desktop.bus.address);
-    assert_eq!(desktop.next_wish(), wish(true));
-    studio.app.reads("virtual-sources", "On");
-    studio.app.tap("#virtual-sources");
-    studio.app.reads("virtual-sources", "Off");
-    studio.app.tap("#choose-monitor");
-    studio.app.tap("#monitor");
-    assert_eq!(desktop.next_wish(), wish(false));
-    // The desktop does it, not the app.
-    assert!(!studio.start_entry().exists());
-}
-
-#[test]
-fn a_flatpak_says_when_the_desktop_refuses() {
-    let desktop = Desktop::new(false);
-    let studio = in_a_flatpak(Studio::new(), &desktop.bus.address);
-    studio.turn_on();
-    assert!(desktop.next_wish().starts_at_login);
-    studio
-        .app
-        .shows("The system does not let oxicaster run in the background: this may end with the window, and does not start at login.");
-    studio.app.kill();
-    studio.kill_service();
-    let studio = in_a_flatpak(studio, &desktop.bus.address);
-    studio.app.reads("virtual-sources", "On");
-    assert!(studio.pipewire.has(SYSTEM));
-}
-
-#[test]
-fn a_flatpak_says_when_there_is_no_portal() {
-    let bus = Bus::new();
-    for desktop in [NO_BUS, &bus.address] {
-        says_that_there_is_no_portal(desktop);
-    }
-}
-
-fn says_that_there_is_no_portal(desktop: &str) {
-    let studio = in_a_flatpak(Studio::new(), desktop);
-    studio.turn_on();
-    studio.app.shows(
-        "Not started at login: the system has no portal for it. Opening oxicaster starts it.",
-    );
-}
-
-#[test]
-fn a_flatpak_takes_the_start_at_login_back_later_if_need_be() {
-    let desktop = Desktop::new(true);
-    let studio = in_a_flatpak(Studio::new(), &desktop.bus.address);
-    studio.turn_on();
-    assert!(desktop.next_wish().starts_at_login);
-    let studio = in_a_flatpak(studio, NO_BUS);
-    studio.app.reads("virtual-sources", "On");
-    studio.turn_off();
-    studio
-        .app
-        .shows("The start at login cannot be removed: the system has no portal for it.");
-    let studio = in_a_flatpak(studio, &desktop.bus.address);
-    assert!(!desktop.next_wish().starts_at_login);
-    studio.app.hides("The start at login cannot be removed");
-    let _studio = in_a_flatpak(studio, &desktop.bus.address);
-    a_moment();
-    assert!(desktop.has_no_wish());
-}
-
 #[test]
 fn there_is_only_one_service() {
     let studio = Studio::new();
@@ -1921,7 +1807,7 @@ fn without_any_sound_card_the_default_output_stays() {
     pipewire.choose_output("speakers-playback");
     drop(speakers);
     let device = SimulatedDevice::new(&scratch);
-    let (app, _link) = Studio::open(&[], &scratch, &device, &pipewire);
+    let (app, _link) = Studio::open(&scratch, &device, &pipewire);
     app.tap("#virtual-sources");
     app.shows(NO_OUTLET);
     let chosen = || pipewire.chosen_output();
@@ -2559,7 +2445,7 @@ fn the_monitor_never_takes_another_microphone() {
     let _room = pipewire.play_tone("webcam-playback");
     let heard = pipewire.record("speakers-capture");
     let device = SimulatedDevice::new(&scratch);
-    let (app, _link) = Studio::open(&[], &scratch, &device, &pipewire);
+    let (app, _link) = Studio::open(&scratch, &device, &pipewire);
     turn_monitor_on(&app);
     a_moment();
     drop(streamer);

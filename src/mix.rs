@@ -115,11 +115,7 @@ impl Place {
                     .map(PathBuf::from)
                     .filter(|path| path.is_absolute())
                     .ok_or_else(|| io::Error::other("XDG_RUNTIME_DIR is not set"))?;
-                match std::env::var_os("FLATPAK_ID") {
-                    // The only part that all windows of a Flatpak share.
-                    Some(id) => runtime.join("app").join(id).join("mix"),
-                    None => runtime.join("oxicaster"),
-                }
+                runtime.join("oxicaster")
             }
         };
         DirBuilder::new().recursive(true).mode(0o700).create(&dir)?;

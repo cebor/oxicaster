@@ -109,7 +109,3 @@ packaging/build-deps.sh
 APPIMAGE_RUNTIME=/opt/appimage-runtime packaging/build.sh
 packaging/smoke.sh
 ```
-
-`packaging/flatpak.sh` then makes the Flatpak, outside the container.
-`packaging/smoke-flatpak.sh` tries it, but installs it and uses the PipeWire of the
-user, so leave that one to CI.

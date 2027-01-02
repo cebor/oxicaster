@@ -402,12 +402,6 @@ impl Oxicaster {
     ) {
         self.show_pad(slot.bank(), slot.position(), cx);
         self.take_sound(slot, path, window, cx);
-        // The Flatpak sees only files from its dialog.
-        if let Some(why) = &mut self.refused
-            && Path::new("/.flatpak-info").exists()
-        {
-            why.push_str(" Use Load sound instead.");
-        }
     }
 
     /// Loads a sound, or asks first where there is something already.

@@ -348,8 +348,6 @@ impl Ground {
 fn connect(context: &ContextRc, place: &Place) -> Option<CoreRc> {
     let properties = Some(properties! {
         *keys::APP_NAME => "oxicaster",
-        // Without it, a Flatpak may make no devices and move no programs.
-        *keys::MEDIA_CATEGORY => "Manager",
     });
     match place {
         Place::User => context.connect_rc(properties).ok(),
