@@ -173,6 +173,7 @@ mod tests {
         let program = Program {
             path: r#"/a b/$HOME\"x"/oxicaster"#.into(),
             options: &[],
+            is_app_image: false,
         };
         let entry = entry(&Place::User, &program).unwrap();
         let line = |start| entry.lines().find(|line| line.starts_with(start)).unwrap();

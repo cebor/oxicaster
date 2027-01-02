@@ -9,6 +9,7 @@ use std::path::PathBuf;
 pub struct Program {
     pub path: PathBuf,
     pub options: &'static [&'static str],
+    pub is_app_image: bool,
 }
 
 impl Program {
@@ -30,11 +31,13 @@ impl Program {
                 } else {
                     &[]
                 },
+                is_app_image: true,
             });
         }
         Ok(Self {
             path,
             options: &[],
+            is_app_image: false,
         })
     }
 }

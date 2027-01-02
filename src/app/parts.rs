@@ -44,6 +44,7 @@ assets![
     "icons/chevron-down.svg",
     "icons/chevron-right.svg",
     "icons/copy.svg",
+    "icons/download.svg",
     "icons/gamepad-2.svg",
     "icons/globe.svg",
     "icons/guitar.svg",

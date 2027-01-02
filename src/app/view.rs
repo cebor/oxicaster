@@ -37,6 +37,9 @@ impl Oxicaster {
         let presets = self.preset_buttons(window, cx);
         let has_room = presets.is_none() || !is_narrow(window);
         let can_change = Group::ALL.into_iter().any(|group| self.mirror.may(group));
+        let update = self.update_button(has_room, cx);
+        // The word for the usual state gives way first.
+        let has_status = has_room || update.is_none() || !self.mirror.is_connected();
         div()
             .relative()
             .flex()
@@ -82,13 +85,14 @@ impl Oxicaster {
                     .filter(|_| has_room)
                     .map(|name| text!(name.to_owned())),
             )
+            .children(update)
             .child(
                 div()
                     .flex()
                     .items_center()
                     .gap_2()
                     .text_color(theme::text_muted())
-                    .child(text!(status))
+                    .when(has_status, |shown| shown.child(text!(status)))
                     .when(self.mirror.is_connected() && !can_change, |status| {
                         status.child(text!("Read-only"))
                     }),
@@ -269,8 +273,11 @@ impl Oxicaster {
             self.mixing_unsaved(),
             self.presets.trouble().map(Into::into),
             self.refused.clone(),
-            self.closes
-                .then(|| "oxicaster closes when the transfer is over.".into()),
+            self.updates.trouble().map(Into::into),
+            (self.closes && self.mirror.transfer().is_some()).then(|| {
+                let what = self.restart.map_or("closes", |_| "restarts");
+                format!("oxicaster {what} when the transfer is over.")
+            }),
             trouble.backup.as_ref().map(|why| {
                 format!("Nothing can be changed without a backup, and it could not be saved: {why}")
             }),

@@ -132,6 +132,10 @@ _Avoid_: profile, scene, mode
 The user's own **Mix levels** for the same sources, kept while a **Preset** is chosen.
 _Avoid_: custom preset, custom mode, set
 
+**Update**:
+A newer version of oxicaster that takes the place of the running one. Never the firmware of the Streamer X.
+_Avoid_: upgrade; update (alone) for the firmware (say: firmware update)
+
 **State tree**:
 Everything the device reports about itself: nested nodes with named, typed properties.
 _Avoid_: config, object tree

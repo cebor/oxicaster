@@ -11,10 +11,11 @@ use crate::mix;
 use crate::session::Session;
 use crate::sound::Feed;
 use crate::storage::Place;
+use crate::updates;
 
 pub const USAGE: &str = "\
 usage: oxicaster [--simulate PATH [--sound FILE] [--pipewire SOCKET]
-                 [--storage DIR]]
+                 [--storage DIR] [--updates URL]]
        oxicaster dump [--raw FILE] [--simulate PATH]
 
 Without a command, the app starts. `dump` prints the state tree of the
@@ -29,7 +30,8 @@ Streamer X as JSON.
                    use the PipeWire with this socket instead of none, for the
                    Virtual sources and, without --sound, the live displays
   --storage DIR    use a directory as the drive with the sounds of the pads; it
-                   needs a directory `pads`";
+                   needs a directory `pads`
+  --updates URL    look for updates at this URL instead of nowhere";
 
 pub enum Command {
     App(app::Options),
@@ -48,6 +50,7 @@ pub fn parse(args: impl Iterator<Item = OsString>) -> Result<Command, String> {
     let mut sound = None;
     let mut pipewire = None;
     let mut storage = None;
+    let mut updates = None;
     while let Some(arg) = args.next() {
         let mut path = || {
             args.next()
@@ -61,6 +64,7 @@ pub fn parse(args: impl Iterator<Item = OsString>) -> Result<Command, String> {
             Some("--sound") if !dump => sound = Some(path()?),
             Some("--pipewire") if !dump => pipewire = Some(path()?),
             Some("--storage") if !dump => storage = Some(path()?),
+            Some("--updates") if !dump => updates = Some(path()?),
             _ => return Err(format!("unknown argument {}", arg.display())),
         }
     }
@@ -72,6 +76,9 @@ pub fn parse(args: impl Iterator<Item = OsString>) -> Result<Command, String> {
     }
     if storage.is_some() && simulate.is_none() {
         return Err("--storage needs --simulate".into());
+    }
+    if updates.is_some() && simulate.is_none() {
+        return Err("--updates needs --simulate".into());
     }
     // PipeWire's tools take a relative path for a name beside the user's own socket.
     let pipewire = pipewire
@@ -93,6 +100,10 @@ pub fn parse(args: impl Iterator<Item = OsString>) -> Result<Command, String> {
         (Some(_), Some(directory)) => Place::Directory(directory),
         (Some(_), None) => Place::None,
     };
+    let updates = match (&simulate, updates) {
+        (None, _) => Some(updates::Feed::GitHub),
+        (Some(_), url) => url.map(|url| updates::Feed::At(url.display().to_string())),
+    };
     let source = simulate.map_or(Source::Usb, Source::Simulated);
     Ok(if dump {
         Command::Dump { source, raw }
@@ -102,6 +113,7 @@ pub fn parse(args: impl Iterator<Item = OsString>) -> Result<Command, String> {
             sound,
             storage,
             mix,
+            updates,
         })
     })
 }

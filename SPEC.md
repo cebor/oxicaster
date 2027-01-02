@@ -318,6 +318,25 @@ itself; all else that is not marked was tested with made-up sound cards.
   crash. It starts again when the app is opened.
 - With `--simulate`, the PipeWire of the user is never touched.
 
+### 2.6 Updates
+
+- When the window opens and then once a day, the app asks GitHub for the newest release,
+  without an account and without the API: the signed `SHA256SUMS` names the version and
+  the checksum of the AppImage. A switch in the About box turns that off. Without a
+  network, or when the signature does not fit, nothing is said.
+- Only a version that our key has signed and that is newer than the running one is
+  offered, by a button in the title bar. An AppImage in a folder that the user can write
+  to replaces itself: the old file stays until the new one is complete and its checksum
+  right. Everything else opens the page of the release. A build in the target directory of
+  cargo looks for nothing.
+- A change of the release key needs one release that is signed with the old key and brings
+  the new one.
+- Nothing restarts by itself. Restart waits for the end of a transfer, starts the program
+  again with the same arguments, and has it connect if it was connected. The Virtual sources
+  and the Monitor change over as after any update ([2.5](#25-virtual-sources-and-the-monitor)).
+- With `--simulate`, nothing is asked unless `--updates` gives a server that stands in for
+  GitHub, and headless, GitHub is never asked.
+
 ## 3. Device and protocol
 
 RØDE publishes no specification that we found. Everything here comes from reverse

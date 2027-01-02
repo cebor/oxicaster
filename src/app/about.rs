@@ -166,7 +166,7 @@ impl Oxicaster {
         let panel = if about.shows_licenses {
             license_view(panel, about, cx)
         } else {
-            first_view(panel, about, window, cx)
+            first_view(panel, about, self.about_updates(cx), window, cx)
         };
         Some(self.over(panel, window))
     }
@@ -203,6 +203,7 @@ fn close_button(cx: &mut Context<Oxicaster>) -> Stateful<Div> {
 fn first_view(
     panel: Stateful<Div>,
     about: &About,
+    updates: Option<Div>,
     window: &Window,
     cx: &mut Context<Oxicaster>,
 ) -> Stateful<Div> {
@@ -234,6 +235,7 @@ fn first_view(
                         .child(text!(env!("CARGO_PKG_DESCRIPTION"))),
                 ),
         )
+        .children(updates)
         .child(text!(
             "Not affiliated with, endorsed by or supported by RØDE."
         ))

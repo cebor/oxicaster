@@ -109,6 +109,19 @@ WirePlumber.
 
 Loading sounds on pads needs UDisks2, which nearly every desktop has.
 
+### Updates
+
+When there is a new version, a button for it appears in the title bar. The AppImage
+replaces itself: press the button, go on with what you do, and press **Restart** when it
+suits you. An update keeps the name of the file, which is why `oxicaster.AppImage` is a
+better name than one with a version in it. If you installed the tar.gz or built oxicaster
+yourself, the button opens the page of the release.
+
+For that, oxicaster asks GitHub when the window opens and once a day, and GitHub sees your
+IP address. The switch for it is in the About box, behind the name **oxicaster** in the
+title bar. Only files that are signed with [the release key](#verify-a-download) are
+installed.
+
 ### Coming from the deb or the Flatpak
 
 There are no new versions of them. Turn **Virtual sources** and **Monitor** off in the

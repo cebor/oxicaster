@@ -15,6 +15,7 @@ mod sound;
 mod sounds;
 mod state;
 mod storage;
+mod updates;
 
 use std::process::ExitCode;
 

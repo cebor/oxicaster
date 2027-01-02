@@ -12,6 +12,7 @@ mod pads;
 mod parts;
 mod sources;
 mod theme;
+mod updates;
 mod values;
 mod view;
 
@@ -39,6 +40,7 @@ use crate::sound::{self, Feed, Frame};
 use crate::sounds;
 use crate::state::{Node, Path, Shift, Value};
 use crate::storage::{self, Place};
+use crate::updates::Feed as UpdateFeed;
 
 actions!(
     oxicaster,
@@ -68,6 +70,8 @@ pub struct Options {
     pub storage: Place,
     /// The PipeWire for the Virtual sources. `None` for none.
     pub mix: Option<mix::Place>,
+    /// Where newer versions come from. `None` for none.
+    pub updates: Option<UpdateFeed>,
 }
 
 pub fn run(options: Options) {
@@ -205,8 +209,11 @@ pub struct Oxicaster {
     /// Why a file was not taken as a sound.
     refused: Option<String>,
     window: AnyWindowHandle,
+    updates: updates::Updates,
     /// Whether the window closes when the transfer is over.
     closes: bool,
+    /// Whether the installed version starts then, and if so, whether it connects.
+    restart: Option<bool>,
     drag: Option<controls::Drag>,
     /// Whether the last drag moved something.
     has_moved: bool,
@@ -268,6 +275,7 @@ impl Oxicaster {
         #[cfg(not(feature = "remote"))]
         let is_kept_out = false;
         let place = options.mix.clone().filter(|_| !is_kept_out);
+        let updates = updates::Updates::new(&options);
         let mut app = Self {
             options,
             page: Page::Mixer,
@@ -301,7 +309,9 @@ impl Oxicaster {
             patience: None,
             refused: None,
             window: window.window_handle(),
+            updates,
             closes: false,
+            restart: None,
             drag: None,
             has_moved: false,
             pointed: None,
@@ -335,6 +345,10 @@ impl Oxicaster {
         // Whatever decides about it makes the view draw again.
         cx.observe_self(|this, cx| this.watch_mixing(cx)).detach();
         app.resume_mixing(cx);
+        app.look_for_updates(cx);
+        if std::env::var_os(updates::CONNECT).is_some() {
+            app.connect(window, cx);
+        }
         app
     }
 
@@ -470,8 +484,8 @@ impl Oxicaster {
         result
     }
 
-    /// Gives the device its time for an answer, and closes the window when that had to
-    /// wait.
+    /// Gives the device its time for an answer, and closes the window, or changes to the
+    /// installed version, when that had to wait.
     fn watch(&mut self, cx: &mut Context<Self>) {
         let turn = self.mirror.turn();
         if turn != self.turn {
@@ -488,11 +502,13 @@ impl Oxicaster {
         }
         if self.closes && self.mirror.transfer().is_none() {
             let window = self.window;
-            cx.spawn(async move |_, cx| {
+            cx.spawn(async move |this, cx| {
                 // The end of transfer mode is still on its way to the device.
                 cx.background_executor().timer(mirror::SETTLE).await;
-                // Fails only when the window is gone.
-                let _ = window.update(cx, |_, window, _| window.remove_window());
+                if this.update(cx, Self::goes_now).unwrap_or(true) {
+                    // Fails only when the window is gone.
+                    let _ = window.update(cx, |_, window, _| window.remove_window());
+                }
             })
             .detach();
         }

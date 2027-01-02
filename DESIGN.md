@@ -186,6 +186,7 @@ Tonal: `background`, `surface`, `raised`, and `groove` for what lies below the s
 - **Lights:** the ten steps of the megaphone, rising. The only values a click sets, because each step is a button.
 - **Estimates** begin with the word "Estimate". The device does not say what its effects do. The curves of echo, reverb, fades and ducking are drawn and not measured.
 - **About:** opens from the name of the app in the title bar, which looks like a button only under the pointer or the keyboard. The logo is drawn and not a picture: as the box opens, its fader rises once and the voice grows with it. The licenses of everything in the program are text in the same box, and their button is missing where no package has installed them.
+- **Update:** a button in the title bar, only while there is something to do: a new version to get, or an installed one to change to. It has no color of a source, and no dialog ever asks. In a narrow window it is a picture without its word, and "Connected" gives way to it.
 - **Motion:** 320 ms, ease-out-quint, for faders, curves and the color together, around the color wheel. Steps of up to 3 % are not animated. The mark of a level bar falls on its own terms. Nothing moves at rest.
 
 ## Icon

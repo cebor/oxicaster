@@ -5,6 +5,7 @@
 mod support;
 
 use support::app::*;
+use support::releases::{self, Releases};
 use support::*;
 
 const EFFECT: i32 = 2;
@@ -845,6 +846,10 @@ struct Studio {
 
 impl Studio {
     fn new(tree: &N) -> Self {
+        Self::start(tree, App::start)
+    }
+
+    fn start(tree: &N, start: impl FnOnce(&Scratch, &[&str]) -> App) -> Self {
         let scratch = Scratch::new();
         let device = SimulatedDevice::new(&scratch);
         std::fs::create_dir_all(scratch.path("drive/pads/10")).unwrap();
@@ -853,7 +858,7 @@ impl Studio {
         let path = |name: &str| scratch.path(name).to_str().unwrap().to_owned();
         let simulated = device.path().to_str().unwrap().to_owned();
         let args = ["--simulate", &simulated, "--storage", &path("drive")];
-        let app = App::start(&scratch, &args);
+        let app = start(&scratch, &args);
         app.enlarge();
         let link = app.connect(&device, tree);
         app.tap("#page-pads");
@@ -1162,6 +1167,35 @@ fn the_window_closes_after_the_transfer() {
     studio.expects(transfer_mode(0));
     quit.wait().unwrap();
     assert!(studio.app.host.wait().unwrap().success());
+    assert_eq!(studio.kept().len(), 1);
+}
+
+#[test]
+fn a_new_version_starts_after_the_transfer() {
+    let releases = Releases::new();
+    let mut studio = Studio::start(&at_rest(with_sound(OLD, "Mine")), |scratch, args| {
+        releases::start(&releases, scratch, args)
+    });
+    studio.app.tap_when_shown("#update");
+    studio.app.shows("Restart");
+    studio.app.tap("#clear-pad");
+    studio.app.tap_when_shown("#confirm");
+    studio.expects(transfer_mode(2));
+    studio.expects(property_changed(&[1, 0], "padFilePath", V::Text("")));
+    studio.expects(child_removed(&[1], 0));
+    studio.link.expect_handshake();
+    studio.app.tap("#update");
+    studio
+        .app
+        .shows("oxicaster restarts when the transfer is over.");
+    assert!(studio.app.host.try_wait().unwrap().is_none());
+    assert_eq!(releases::files(&studio.scratch), ["my.AppImage"]);
+    let cleared = with_transfer_mode(two_pads(false), 2);
+    studio.link.send(&full_sync(&cleared));
+    studio.remounts();
+    studio.expects(transfer_mode(0));
+    assert!(studio.app.host.wait().unwrap().success());
+    assert_eq!(releases::started(&studio.scratch)[0], "connect=1");
     assert_eq!(studio.kept().len(), 1);
 }
 
