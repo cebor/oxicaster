@@ -6,6 +6,7 @@ mod device;
 mod mirror;
 mod mix;
 mod presets;
+mod program;
 #[cfg(test)]
 mod samples;
 mod session;

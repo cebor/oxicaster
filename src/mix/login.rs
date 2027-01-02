@@ -1,7 +1,6 @@
 //! The start of the service at each login. The app looks after it, because only a program
 //! that was just opened knows where it is now.
 
-use std::env;
 use std::fs;
 use std::io;
 use std::path::PathBuf;
@@ -11,6 +10,7 @@ use async_channel::{Receiver, Sender};
 
 use super::{MIX, Place};
 use crate::backup::{self, replace};
+use crate::program::Program;
 
 /// Not the name of the app itself, which its own desktop file has.
 const NAME: &str = "io.github.cebor.oxicaster.mix.desktop";
@@ -20,7 +20,6 @@ const NAME: &str = "io.github.cebor.oxicaster.mix.desktop";
 pub fn keep(place: &Place) -> (Sender<bool>, Receiver<Option<String>>) {
     let (wants, wanted) = async_channel::unbounded();
     let (sender, troubles) = async_channel::unbounded();
-    // Later, an update may have replaced it.
     let program = Program::this();
     let place = place.clone();
     // The app must not wait for it.
@@ -44,37 +43,6 @@ fn not_started(why: impl std::fmt::Display) -> String {
 
 fn not_removed(why: impl std::fmt::Display) -> String {
     format!("The start at login cannot be removed: {why}.")
-}
-
-/// What a login has to start.
-struct Program {
-    path: PathBuf,
-    options: &'static [&'static str],
-}
-
-impl Program {
-    /// This program, or the AppImage it is in.
-    fn this() -> io::Result<Self> {
-        let path = env::current_exe()?;
-        // Both are also there in a program that another AppImage has started.
-        if let (Some(image), Some(dir)) = (env::var_os("APPIMAGE"), env::var_os("APPDIR"))
-            && let Ok(dir) = fs::canonicalize(dir)
-            && path.starts_with(&dir)
-        {
-            // Who starts it unpacked has no FUSE, so it would not start in another way.
-            let name = dir.file_name().unwrap_or_default().to_string_lossy();
-            let is_unpacked = name.starts_with("appimage_extracted");
-            return Ok(Self {
-                path: image.into(),
-                options: if is_unpacked {
-                    &["--appimage-extract-and-run"]
-                } else {
-                    &[]
-                },
-            });
-        }
-        Ok(Self { path, options: &[] })
-    }
 }
 
 fn set(place: &Place, program: &Program, starts: bool) -> Result<(), String> {
