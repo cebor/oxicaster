@@ -31,10 +31,39 @@ for size in 16 24 32 48 64 128 256 512; do
 done
 install -Dm644 packaging/70-oxicaster.rules -t "$tree/lib/udev/rules.d"
 install -Dm644 LICENSE-MIT LICENSE-APACHE packaging/copyright -t "$doc"
-install -Dm644 assets/fonts/OFL.txt "$doc/LICENSE-Barlow"
-install -Dm644 assets/icons/LICENSE "$doc/LICENSE-Lucide"
-cargo about generate --locked --fail packaging/licenses.hbs -o "$doc/LICENSES-crates.html"
-chmod 644 "$doc/LICENSES-crates.html"
+
+# Everything that is in the program, as one text, which the app shows too. Its lines
+# have to fit into the About box.
+licenses=$doc/LICENSES.txt
+readable() { tr -d '\f\r' | expand | fold -s -w 90; }
+section() { # title; the text comes from stdin
+    printf '\n%s\n%s\n%s\n\n' "${bar:=$(printf '=%.0s' {1..80})}" "$1" "$bar"
+    readable
+}
+{
+    echo "What oxicaster contains, and the licenses of it."
+    section "The typeface Barlow" < assets/fonts/OFL.txt
+    section "Icons from Lucide" < assets/icons/LICENSE
+    section "The standard library of Rust" <<'EOF'
+Copyright The Rust Project Developers (https://thanks.rust-lang.org), licensed under
+the Apache License, Version 2.0, or the MIT license, at your option. The file
+LICENSES-rust.html beside this one has the notices of everything in it.
+EOF
+} > "$licenses"
+is_complete=true
+cargo about generate --locked --fail packaging/licenses.hbs 2> "$out/about.log" |
+    readable >> "$licenses" || is_complete=false
+cat "$out/about.log" >&2
+# It only warns, and takes a text without a name instead.
+if grep -q "failed to validate" "$out/about.log"; then
+    echo "about.toml does not fit the crates any more" >&2
+    is_complete=false
+fi
+rm "$out/about.log"
+$is_complete || exit 1
+install -Dm644 "$(rustc --print sysroot)/share/doc/rust/COPYRIGHT-library.html" \
+    "$doc/LICENSES-rust.html"
+chmod 644 "$licenses"
 
 desktop-file-validate "$tree/share/applications/$id.desktop"
 appstreamcli validate --no-net "$tree/share/metainfo/$id.metainfo.xml"
@@ -52,7 +81,7 @@ tar -C "$work" --sort=name --owner=0 --group=0 --numeric-owner --mtime="@$SOURCE
 deb=$work/deb
 mkdir -p "$deb/DEBIAN" "$work/debian"
 cp -R "$tree" "$deb/usr"
-gzip -n9 "$deb/usr/share/doc/oxicaster/LICENSES-crates.html"
+gzip -n9 "$deb/usr/share/doc/oxicaster/LICENSES-rust.html"
 touch "$work/debian/control"
 depends=$(cd "$work" && dpkg-shlibdeps -O "$deb/usr/bin/oxicaster" | sed -n 's/^shlibs:Depends=//p')
 install -m755 packaging/deb-postinst "$deb/DEBIAN/postinst"
@@ -87,8 +116,11 @@ for lib in libxkbcommon.so.0 libxkbcommon-x11.so.0 libxcb-xkb.so.1; do
     cp -L "/usr/lib/x86_64-linux-gnu/$lib" "$app/usr/lib/"
     patchelf --set-rpath '$ORIGIN' "$app/usr/lib/$lib"
     package=$(dpkg-query -S "/usr/lib/x86_64-linux-gnu/$lib" | cut -d: -f1)
-    cp "/usr/share/doc/$package/copyright" "$app/usr/share/doc/oxicaster/LICENSE-$package"
+    section "$package" < "/usr/share/doc/$package/copyright" \
+        >> "$app/usr/share/doc/oxicaster/LICENSES.txt"
 done
+section "The runtime of the AppImage" < packaging/appimage-runtime.txt \
+    >> "$app/usr/share/doc/oxicaster/LICENSES.txt"
 patchelf --set-rpath '$ORIGIN/../lib' "$app/usr/bin/oxicaster"
 ln -s usr/bin/oxicaster "$app/AppRun"
 ln -s "usr/share/applications/$id.desktop" "$app/$id.desktop"

@@ -15,6 +15,7 @@ fetch() { # url sha256 file
     echo "$2  $3" | sha256sum -c -
 }
 github=https://github.com
+# Its licenses are in packaging/appimage-runtime.txt: bring them along with a new version.
 fetch $github/AppImage/type2-runtime/releases/download/20251108/runtime-x86_64 \
     2fca8b443c92510f1483a883f60061ad09b46b978b2631c807cd873a47ec260d /opt/appimage-runtime
 fetch $github/AppImage/appimagetool/releases/download/1.9.1/appimagetool-x86_64.AppImage \

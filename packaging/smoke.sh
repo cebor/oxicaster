@@ -30,6 +30,16 @@ try_service() {
     return 1
 }
 
+has_licenses() { # file, then what it must contain besides
+    local file=$1 words
+    shift
+    echo "== $file"
+    for words in "The Barlow Project Authors" "Lucide Icons and Contributors" \
+        "the respective contributors, as shown by the AUTHORS file" "$@"; do
+        grep -qF "$words" "$file"
+    done
+}
+
 export XDG_STATE_HOME
 XDG_STATE_HOME=$(mktemp -d)
 work=$(mktemp -d)
@@ -42,6 +52,7 @@ test -f /usr/lib/x86_64-linux-gnu/pipewire-0.3/libpipewire-module-protocol-nativ
 apt-get install -y procps pipewire pipewire-bin
 test -f /usr/lib/udev/rules.d/70-oxicaster.rules
 try /usr/bin/oxicaster
+has_licenses /usr/share/doc/oxicaster/LICENSES.txt
 
 # A PipeWire of its own. The settings say that the Virtual sources were on.
 socket=$work/pipewire-0
@@ -54,8 +65,13 @@ try_service /usr/bin/oxicaster
 # These two take the libraries of the system that the deb has pulled in.
 tar -xzf ./*.tar.gz -C "$work"
 try "$work"/oxicaster-*/bin/oxicaster
+has_licenses "$work"/oxicaster-*/share/doc/oxicaster/LICENSES.txt
 try_service "$work"/oxicaster-*/bin/oxicaster
 
 chmod +x ./*.AppImage
 try ./*.AppImage --appimage-extract-and-run
+appimage=$(realpath ./*.AppImage)
+(cd "$work" && "$appimage" --appimage-extract usr/share/doc/oxicaster/LICENSES.txt > /dev/null)
+has_licenses "$work/squashfs-root/usr/share/doc/oxicaster/LICENSES.txt" \
+    "GNU LESSER GENERAL PUBLIC LICENSE" "libxkbcommon"
 try_service ./*.AppImage --appimage-extract-and-run

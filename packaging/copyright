@@ -7,7 +7,5 @@ Licensed under either of the MIT license (LICENSE-MIT) or the Apache License,
 Version 2.0 (LICENSE-APACHE, on Debian also
 /usr/share/common-licenses/Apache-2.0) at your option.
 
-The program contains
-- the typeface Barlow, SIL Open Font License 1.1: LICENSE-Barlow
-- icons from Lucide, ISC and MIT: LICENSE-Lucide
-- Rust crates under the licenses in LICENSES-crates.html
+The program contains the typeface Barlow, icons from Lucide, Rust crates and the
+standard library of Rust, whose licenses are in LICENSES.txt and LICENSES-rust.html.
