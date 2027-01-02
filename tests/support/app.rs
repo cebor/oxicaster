@@ -17,10 +17,20 @@ impl App {
 
     /// The same with these variables, as in another desktop.
     pub fn start_in(scratch: &Scratch, args: &[&str], desktop: &[(&str, &str)]) -> Self {
+        let program = Path::new(env!("CARGO_BIN_EXE_oxicaster"));
+        Self::start_program(program, scratch, args, desktop)
+    }
+
+    /// The same with oxicaster at another place, as if it was installed there.
+    pub fn start_program(
+        program: &Path,
+        scratch: &Scratch,
+        args: &[&str],
+        desktop: &[(&str, &str)],
+    ) -> Self {
         let control = scratch.path("control");
-        let program = oxicaster();
-        let host = with_the_test(program.get_program())
-            .envs(program.get_envs().filter_map(|(k, v)| Some((k, v?))))
+        let host = with_the_test(program)
+            .envs(oxicaster().get_envs().filter_map(|(k, v)| Some((k, v?))))
             .args(["--headless", "--control"])
             .arg(&control)
             .args(args)

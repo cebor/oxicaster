@@ -67,6 +67,60 @@ fn the_keyboard_works_after_connecting() {
 }
 
 #[test]
+fn the_name_in_the_title_bar_opens_the_about_box() {
+    let (app, device, _scratch) = setup();
+    app.tap("#about-open");
+    app.shows(concat!("Version ", env!("CARGO_PKG_VERSION")));
+    // A build from source has no file with them.
+    app.hides("about-licenses");
+    app.ctl(&["key", "escape"]);
+    app.ctl(&["wait-gone", "#about"]);
+    app.tap("#about-open");
+    app.tap_when_shown("#about-close");
+    app.ctl(&["wait-gone", "#about"]);
+
+    app.tap("#connect");
+    let mut link = device.accept();
+    link.send_reports(&streamer_x());
+    app.shows("Connected");
+    app.tap("#about-open");
+    app.ctl(&["wait-for", "#about"]);
+    app.ctl(&["key", "2"]);
+    assert!(link.changes().is_empty());
+    app.ctl(&["key", "escape"]);
+    app.ctl(&["wait-gone", "#about"]);
+    app.ctl(&["key", "2"]);
+    assert_eq!(link.changes().len(), 1);
+}
+
+#[test]
+fn the_about_box_shows_the_installed_licenses() {
+    let installed = Path::new(env!("CARGO_TARGET_TMPDIR")).join("about");
+    let (programs, docs) = (installed.join("bin"), installed.join("share/doc/oxicaster"));
+    std::fs::create_dir_all(&programs).unwrap();
+    std::fs::create_dir_all(&docs).unwrap();
+    let program = programs.join("oxicaster");
+    let _ = std::fs::remove_file(&program);
+    std::fs::hard_link(env!("CARGO_BIN_EXE_oxicaster"), &program).unwrap();
+    let lines: String = (1..=500).map(|i| format!("line {i}\n")).collect();
+    std::fs::write(docs.join("LICENSES.txt"), lines).unwrap();
+
+    let scratch = Scratch::new();
+    let app = App::start_program(&program, &scratch, &[], &[]);
+    app.tap("#about-open");
+    app.tap_when_shown("#about-licenses");
+    app.shows("line 1");
+    app.hides("line 500");
+    app.tap("#licenses");
+    app.ctl(&["key", "end"]);
+    app.shows("line 500");
+    app.ctl(&["key", "home"]);
+    app.shows("line 1");
+    app.tap("#about-back");
+    app.shows(concat!("Version ", env!("CARGO_PKG_VERSION")));
+}
+
+#[test]
 fn searches_nodes_and_properties_in_closed_branches() {
     let (app, device, _scratch) = setup();
     let _link = app.connect(&device, &small_tree());

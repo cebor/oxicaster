@@ -39,6 +39,14 @@ fn travelled(start: Instant) -> f64 {
     f64::from(ease_out_quint()(part.min(1.0)))
 }
 
+/// Which part of its way something has done that started then, from 0 to 1.
+pub fn journey(start: Instant, window: &Window) -> f32 {
+    if start.elapsed() < TRAVEL {
+        window.request_animation_frame();
+    }
+    travelled(start) as f32
+}
+
 /// The places in the window that show a position, each with a motor.
 #[derive(Default)]
 pub struct Motors {

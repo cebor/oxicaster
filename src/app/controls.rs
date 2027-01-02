@@ -321,6 +321,8 @@ impl Oxicaster {
 
     pub(super) fn ask(&mut self, what: Asked, window: &mut Window, cx: &mut Context<Self>) {
         if self.mirror.resetting().is_none() {
+            // A file dialog may answer while it is open.
+            self.about = None;
             self.asking = Some(what);
             window.focus(&self.dialog_focus, cx);
             cx.notify();

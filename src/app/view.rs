@@ -47,9 +47,27 @@ impl Oxicaster {
             .children(self.title_bar(window, cx))
             .children(self.window_buttons(true, window, cx))
             .child(
-                div()
+                pressable("about-open", Role::Button)
+                    .aria_label("About oxicaster")
+                    // Behind everything else: the first is what one came for.
+                    .tab_index(1)
+                    // Pressing it would move the window.
+                    .occlude()
+                    .flex()
+                    .items_center()
+                    .h(px(32.0))
+                    .px_2()
+                    // The word stands as if it had no space and no edge around it.
+                    .mx(px(-9.0))
+                    .rounded_md()
+                    .border_1()
+                    .border_color(gpui::transparent_black())
+                    .hover(|s| s.bg(theme::raised()))
+                    .active(|s| s.bg(theme::raised_pressed()))
                     .text_size(TITLE)
                     .font_weight(FontWeight::SEMIBOLD)
+                    .tooltip(|_, cx| cx.new(|_| Tip("About oxicaster".into())).into())
+                    .on_click(cx.listener(|this, _, window, cx| this.open_about(window, cx)))
                     .child(text!("oxicaster")),
             )
             .when(self.mirror.tree().is_some(), |header| {
@@ -376,15 +394,8 @@ impl Oxicaster {
         })
     }
 
-    /// A box over the window. A press beside it is like `dismiss`.
-    fn dialog(
-        &self,
-        what: String,
-        dismiss: Stateful<Div>,
-        go_on: Stateful<Div>,
-        window: &Window,
-        cx: &mut Context<Self>,
-    ) -> Div {
+    /// Puts something over the window, which nothing below it can be pressed through.
+    pub(super) fn over(&self, panel: impl IntoElement, window: &Window) -> Div {
         frame::round(div(), window)
             .track_focus(&self.dialog_focus)
             .absolute()
@@ -394,24 +405,35 @@ impl Oxicaster {
             .items_center()
             .justify_center()
             .bg(theme::scrim())
+            .child(panel)
+    }
+
+    /// A box over the window. A press beside it is like `dismiss`.
+    fn dialog(
+        &self,
+        what: String,
+        dismiss: Stateful<Div>,
+        go_on: Stateful<Div>,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let panel = panel()
+            .on_mouse_down_out(cx.listener(|this, _, window, cx| this.dismiss(window, cx)))
+            .max_w(px(480.0))
+            .p_4()
+            .gap_4()
+            .border_1()
+            .border_color(theme::edge())
+            .child(text!(what))
             .child(
-                panel()
-                    .on_mouse_down_out(cx.listener(|this, _, window, cx| this.dismiss(window, cx)))
-                    .max_w(px(480.0))
-                    .p_4()
-                    .gap_4()
-                    .border_1()
-                    .border_color(theme::edge())
-                    .child(text!(what))
-                    .child(
-                        div()
-                            .flex()
-                            .gap_2()
-                            .justify_end()
-                            .child(dismiss)
-                            .child(go_on),
-                    ),
-            )
+                div()
+                    .flex()
+                    .gap_2()
+                    .justify_end()
+                    .child(dismiss)
+                    .child(go_on),
+            );
+        self.over(panel, window)
     }
 
     fn question(&self, window: &Window, cx: &mut Context<Self>) -> Option<Div> {
@@ -444,7 +466,7 @@ impl Render for Oxicaster {
             (Some(tree), Page::Pads) => self.pads(tree, window, cx).into_any_element(),
             (Some(_), Page::Device) => self.inspector(cx).into_any_element(),
         };
-        let has_dialog = self.asking.is_some();
+        let has_dialog = self.asking.is_some() || self.about.is_some();
         let content = div()
             .id("oxicaster")
             .track_focus(&self.focus)
@@ -469,6 +491,8 @@ impl Render for Oxicaster {
                     this.cancel_drag(cx);
                 } else if cx.stop_active_drag(window) {
                     // The program stays where it is.
+                } else if this.about.is_some() {
+                    this.close_about(window, cx);
                 } else if this.asking.is_some() {
                     this.dismiss(window, cx);
                 } else {
@@ -492,7 +516,8 @@ impl Render for Oxicaster {
             .children(self.notices(cx))
             .child(page)
             .child(Self::drag_listener(cx))
-            .children(self.question(window, cx));
+            .children(self.question(window, cx))
+            .children(self.about_box(window, cx));
         frame::around(content, window)
     }
 }

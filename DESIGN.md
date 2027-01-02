@@ -185,11 +185,12 @@ Tonal: `background`, `surface`, `raised`, and `groove` for what lies below the s
 - **Point:** stands where its value can be seen, such as the end of a fade or a band of the equalizer, and follows the pointer; the keyboard has the numbers. One with two values goes in both directions. In the pictures of an effect it has its name beside it, except for the times in a low window. Only the ratio moves slower than the hand: its whole range is a few dB in the picture, too little to aim at. Only what can be dragged looks like a point.
 - **Lights:** the ten steps of the megaphone, rising. The only values a click sets, because each step is a button.
 - **Estimates** begin with the word "Estimate". The device does not say what its effects do. The curves of echo, reverb, fades and ducking are drawn and not measured.
+- **About:** opens from the name of the app in the title bar, which looks like a button only under the pointer or the keyboard. The logo is drawn and not a picture: as the box opens, its fader rises once and the voice grows with it. The licenses of everything in the program are text in the same box, and their button is missing where no package has installed them.
 - **Motion:** 320 ms, ease-out-quint, for faders, curves and the color together, around the color wheel. Steps of up to 3 % are not animated. The mark of a level bar falls on its own terms. Nothing moves at rest.
 
 ## Icon
 
-The signature in one picture: the wave of a voice whose middle is a motor fader, in the color of the Microphone on matte black. The source is `packaging/io.github.cebor.oxicaster.svg`; the packages make the bitmaps from it. No blur in it, because not every desktop draws that.
+The signature in one picture: the wave of a voice whose middle is a motor fader, in the color of the Microphone on matte black. The source is `packaging/io.github.cebor.oxicaster.svg`; the packages make the bitmaps from it. No blur in it, because not every desktop draws that. The About box shows it too, the one place in the window where the pink belongs to no microphone.
 
 ## Do's and Don'ts
 

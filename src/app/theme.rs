@@ -59,6 +59,11 @@ pub fn unlit() -> Rgba {
     rgb(0x7b7b7b)
 }
 
+/// The body of the app's icon, at its top and its bottom.
+pub fn icon_body() -> [Rgba; 2] {
+    [rgb(0x333333), rgb(0x0f0f0f)]
+}
+
 /// Over the window, behind a dialog.
 pub fn scrim() -> Rgba {
     rgba(0x000000b3)

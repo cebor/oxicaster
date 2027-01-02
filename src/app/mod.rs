@@ -1,5 +1,6 @@
 //! The app: what it knows about the device, and how that changes.
 
+mod about;
 mod controls;
 mod effects;
 mod frame;
@@ -213,6 +214,7 @@ pub struct Oxicaster {
     pointed: Option<Setting>,
     /// What was asked for, while the app asks whether to go on.
     asking: Option<controls::Asked>,
+    about: Option<about::About>,
     /// The name of a pad or one of its numbers, while it is typed.
     typing: Option<controls::Typing>,
     name_focus: FocusHandle,
@@ -304,6 +306,7 @@ impl Oxicaster {
             has_moved: false,
             pointed: None,
             asking: None,
+            about: None,
             typing: None,
             name_focus,
             number_focus,
