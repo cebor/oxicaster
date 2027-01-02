@@ -25,6 +25,86 @@ fn a_headless_app_without_a_simulated_device_refuses_to_connect() {
     app.shows("Headless, oxicaster needs --simulate.");
 }
 
+/// The app with a recording that the user may not open, and with this script for the
+/// `pkexec` of the system, if it has one.
+fn locked_out(pkexec: Option<&str>) -> (App, Scratch) {
+    let scratch = Scratch::new();
+    let recording = scratch.path("recording");
+    std::fs::copy("tests/fixtures/small.reports", &recording).unwrap();
+    set_mode(&recording, 0o000);
+    let programs = scratch.path("programs");
+    std::fs::create_dir(&programs).unwrap();
+    // The test starts the app with it.
+    std::os::unix::fs::symlink("/usr/bin/setpriv", programs.join("setpriv")).unwrap();
+    if let Some(script) = pkexec {
+        answer_with(&scratch, script);
+    }
+    let desktop = [("PATH", programs.to_str().unwrap())];
+    let args = ["--simulate", recording.to_str().unwrap()];
+    let app = App::start_in(&scratch, &args, &desktop);
+    app.tap("#connect");
+    app.shows_part("No access to ");
+    (app, scratch)
+}
+
+/// Replaces the made-up `pkexec`. Its script runs in the scratch directory.
+fn answer_with(scratch: &Scratch, script: &str) {
+    let (new, program) = (scratch.path("new"), scratch.path("programs/pkexec"));
+    let folder = scratch.path("").display().to_string();
+    let script = format!("#!/bin/sh\nPATH=/usr/bin:/bin\ncd '{folder}'\n{script}\n");
+    std::fs::write(&new, script).unwrap();
+    set_mode(&new, 0o755);
+    std::fs::rename(new, program).unwrap();
+}
+
+fn set_mode(path: &Path, mode: u32) {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(path, PermissionsExt::from_mode(mode)).unwrap();
+}
+
+#[test]
+fn the_access_can_be_set_up_from_the_app() {
+    let allows = "printf '%s\\n' \"$@\" > asked; chmod 644 recording";
+    let (app, scratch) = locked_out(Some(allows));
+    app.tap("#allow-access");
+    app.shows("Connected");
+    app.hides("id=allow-access ");
+    app.hides("No access to");
+    let asked = std::fs::read_to_string(scratch.path("asked")).unwrap();
+    assert!(asked.starts_with("/bin/sh\n-c\n"), "{asked}");
+    let rule = std::fs::read_to_string("packaging/70-oxicaster.rules").unwrap();
+    assert!(asked.trim_end().ends_with(rule.trim_end()), "{asked}");
+}
+
+#[test]
+fn the_access_can_be_tried_again() {
+    // Until it is answered, there is no second question.
+    let (app, scratch) = locked_out(Some("until [ -e go-on ]; do sleep 0.05; done; exit 126"));
+    app.tap("#allow-access");
+    app.ctl(&["wait-gone", "#allow-access"]);
+    std::fs::write(scratch.path("go-on"), "").unwrap();
+    app.ctl(&["wait-for", "#allow-access"]);
+    app.hides("could not be set up");
+
+    answer_with(
+        &scratch,
+        "printf 'Not authorized\\n\\nThis incident has been reported.\\n' >&2; exit 127",
+    );
+    app.tap("#allow-access");
+    app.shows("The access could not be set up: Not authorized.");
+
+    answer_with(&scratch, "chmod 644 recording");
+    app.tap_when_shown("#allow-access");
+    app.shows("Connected");
+    app.hides("could not be set up");
+}
+
+#[test]
+fn without_a_way_to_ask_for_the_password_there_is_no_button() {
+    let (app, _scratch) = locked_out(None);
+    app.hides("id=allow-access ");
+}
+
 #[test]
 fn shows_the_device_and_browses_its_state_tree() {
     let (app, device, _scratch) = setup();

@@ -10,6 +10,6 @@ oxicaster offers a newer version inside the app, and installs it with one press.
 
 ## Consequences
 
-The AppImage brings no udev rule, no menu entry and no dependencies, as the deb did. The app can set up the udev rule itself.
+The AppImage brings no udev rule, no menu entry and no dependencies, as the deb did. The app can set up the udev rule itself, for which the system asks for the password.
 
 Who has the deb or the Flatpak installed is not told by it that there will be no newer one. The README says how to change over.

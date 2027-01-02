@@ -309,6 +309,17 @@ impl Oxicaster {
                         .enumerate()
                         .map(|(i, words)| text!(id = ("notice", i), words)),
                 )
+                .when(self.mirror.needs_access() && self.can_allow, |notices| {
+                    notices.child(
+                        div().flex().child(
+                            button("allow-access", "Allow access")
+                                .text_color(theme::text())
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.allow_access(window, cx);
+                                })),
+                        ),
+                    )
+                })
                 .when(is_left, |notices| {
                     notices.child(
                         div()

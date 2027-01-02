@@ -81,8 +81,8 @@ const OPEN_SESSION: [u8; 256] = {
     report
 };
 
-/// The rule the packages install.
-const UDEV_RULE: &str = include_str!("../packaging/70-oxicaster.rules");
+/// The rule that gives the user access.
+pub const UDEV_RULE: &str = include_str!("../packaging/70-oxicaster.rules");
 
 /// The environment variable that keeps oxicaster away from the real device. The
 /// tests set it, so that no mistake in a test or in the app can reach it.
@@ -305,7 +305,7 @@ impl Device {
                 let (file, is_known_release) = open_usb()?;
                 (Link::Hidraw(file), is_known_release)
             }
-            Source::Simulated(path) => (open_simulated(path).map_err(OpenError::Io)?, true),
+            Source::Simulated(path) => (open_simulated(path)?, true),
         };
         let sent = match &mut link {
             Link::Hidraw(file) => shake_hands(file),
@@ -438,11 +438,17 @@ pub fn hold() -> io::Result<()> {
     }
 }
 
-fn open_simulated(path: &Path) -> io::Result<Link> {
-    Ok(if fs::metadata(path)?.file_type().is_socket() {
-        Link::Socket(UnixStream::connect(path)?)
-    } else {
-        Link::Recording(File::open(path)?)
+fn open_simulated(path: &Path) -> Result<Link, OpenError> {
+    let open = || {
+        Ok(if fs::metadata(path)?.file_type().is_socket() {
+            Link::Socket(UnixStream::connect(path)?)
+        } else {
+            Link::Recording(File::open(path)?)
+        })
+    };
+    open().map_err(|e: io::Error| match e.kind() {
+        io::ErrorKind::PermissionDenied => OpenError::NoAccess(path.to_owned()),
+        _ => OpenError::Io(e),
     })
 }
 

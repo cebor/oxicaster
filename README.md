@@ -98,7 +98,7 @@ current Arch or Fedora) and a graphics driver with Vulkan or OpenGL.
 
 | Package | Install | Udev rule |
 |---|---|---|
-| **AppImage** | save it as `oxicaster.AppImage`, `chmod +x oxicaster.AppImage`, then start it | [by hand](#the-udev-rule) |
+| **AppImage** | save it as `oxicaster.AppImage`, `chmod +x oxicaster.AppImage`, then start it | [from the app](#the-udev-rule) |
 | **tar.gz** | `sudo tar -xzf oxicaster-*-x86_64.tar.gz -C /usr/local --strip-components=1` | included, plug the device in again |
 
 oxicaster needs the library of PipeWire (`libpipewire-0.3.so.0`) and its modules (on
@@ -135,8 +135,13 @@ The Flatpak kept its files, such as the saved sounds, in
 
 ### The udev rule
 
-Without its first line, only root may talk to the device. The second keeps the
-desktop from opening the drive with the sounds while one is loaded:
+Only root may talk to the device until a rule says otherwise. When it is missing,
+**Connect** says so: press **Allow access**, and after you gave your password the app sets
+it up and connects.
+
+You can do the same by hand, for example where the button is missing because the system has
+no `pkexec`. The first line of the rule gives you the access. The second keeps the desktop
+from opening the drive with the sounds while one is loaded:
 
 ```sh
 sudo tee /etc/udev/rules.d/70-oxicaster.rules <<'EOF'
@@ -292,8 +297,8 @@ supply, and plug them in again. That can take a few tries.
 <details>
 <summary><b>"No access to /dev/hidraw…"</b></summary>
 
-The udev rule is missing or not active yet. Add [the rule](#the-udev-rule), and do
-not forget to unplug the device.
+The udev rule is missing or not active yet. Press **Allow access** below the message, or
+add [the rule](#the-udev-rule) by hand, and do not forget to unplug the device then.
 </details>
 
 <details>

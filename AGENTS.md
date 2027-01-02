@@ -71,7 +71,8 @@ device, and never while the app is open.
 | File | Contents |
 |---|---|
 | `src/device.rs` | finds and opens the control interface, sends the handshake and changes, receives reports; the only code that writes to the device |
-| `src/session.rs` | reading thread, messages from reports, the dump at the start |
+|`src/access.rs`|the udev rule, set up from the app after the system has asked for the password; never run it on Felix's computer|
+|`src/session.rs`| reading thread, messages from reports, the dump at the start |
 | `src/state.rs` | state tree, decoder, changes |
 | `src/mirror.rs` | the state tree with the app's own changes in it, and what may be changed now; without GPUI |
 | `src/mirror/link.rs` | the threads that read a session and send the changes |

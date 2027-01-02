@@ -30,6 +30,7 @@ use gpui::{
     prelude::*, px, size,
 };
 
+use crate::access;
 use crate::device::Source;
 use crate::mirror::link::{Update, run_session};
 use crate::mirror::{self, Changed, Mirror, News, What};
@@ -206,8 +207,11 @@ pub struct Oxicaster {
     /// The wait of the mirror for the device, by its number, and the end of its time.
     turn: Option<u64>,
     patience: Option<Task<()>>,
-    /// Why a file was not taken as a sound.
+    /// Why the last thing that was asked for, such as a sound for a pad, did not work.
     refused: Option<String>,
+    /// Whether the app can set up the access to the device, which is not so while the
+    /// system asks for the password.
+    can_allow: bool,
     window: AnyWindowHandle,
     updates: updates::Updates,
     /// Whether the window closes when the transfer is over.
@@ -308,6 +312,7 @@ impl Oxicaster {
             turn: None,
             patience: None,
             refused: None,
+            can_allow: access::can_ask(),
             window: window.window_handle(),
             updates,
             closes: false,
@@ -416,6 +421,33 @@ impl Oxicaster {
             updates,
             _taking: taking,
         });
+    }
+
+    /// Sets up the access to the device, and connects then.
+    fn allow_access(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.refused = None;
+        self.can_allow = false;
+        cx.notify();
+        let (sender, answer) = async_channel::bounded(1);
+        std::thread::spawn(move || drop(sender.send_blocking(access::allow())));
+        cx.spawn_in(window, async move |this, cx| {
+            let Ok(allowed) = answer.recv().await else {
+                return;
+            };
+            // Fails only when the window is gone.
+            let _ = this.update_in(cx, |this, window, cx| {
+                this.can_allow = true;
+                match allowed {
+                    Ok(true) => this.connect(window, cx),
+                    Ok(false) => {}
+                    Err(why) => {
+                        this.refused = Some(format!("The access could not be set up: {why}."));
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     /// Listens as long as the live displays are wanted and the device is there.

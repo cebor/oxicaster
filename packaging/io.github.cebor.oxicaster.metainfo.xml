@@ -18,7 +18,7 @@
       <li>the stream mix on another sound card as well</li>
       <li>pads: their sounds, name, color and what they do</li>
     </ul>
-    <p>oxicaster is not affiliated with, endorsed by or supported by RØDE. It never touches the firmware. The device needs a udev rule before your user may open it; the app shows it when it is missing.</p>
+    <p>oxicaster is not affiliated with, endorsed by or supported by RØDE. It never touches the firmware. The device needs a udev rule before your user may open it; the app can set it up when it is missing.</p>
   </description>
   <launchable type="desktop-id">io.github.cebor.oxicaster.desktop</launchable>
   <provides>

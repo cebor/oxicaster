@@ -1,5 +1,4 @@
-//! Newer versions of oxicaster, from a server of the test's own, and the access to the
-//! device. Nothing here reaches GitHub.
+//! Newer versions of oxicaster, from a server of the test's own. Nothing here reaches GitHub.
 #![cfg(feature = "remote")]
 
 mod support;

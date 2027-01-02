@@ -71,6 +71,9 @@ Fixed decisions:
 - Find the control interface by vendor, product, interface number and report
   descriptor. The number of the hidraw device changes. Send nothing to an
   interface with another descriptor.
+- When the user may not open the device, show the udev rule and offer to set it up: the
+  system asks for the password (`pkexec`), and a fixed script writes the rule and has udev
+  look at the devices again. It sends nothing to the device.
 - Send the two messages of the handshake, then read at once and without pause for
   as long as the session is open. The start of the dump is lost when reading
   begins late.

@@ -16,9 +16,9 @@ use std::time::Duration;
 pub use self::transfer::{Task, Transfer};
 
 use self::link::Update;
-use crate::device::Access;
+use crate::device::{Access, OpenError};
 use crate::presets::Mix;
-use crate::session::Event;
+use crate::session::{Error, Event};
 use crate::settings::{self, Control, Group, Kind, Reset, Setting, Slot, Source, Step, Write};
 use crate::state::{Change, Message, Node, Path, Shift, Value};
 use crate::storage::Job;
@@ -135,6 +135,8 @@ pub struct Mirror {
     device: Option<String>,
     tree: Option<Node>,
     access: Access,
+    /// Whether the user may not open the device.
+    needs_access: bool,
     trouble: Trouble,
     pad_trouble: Option<PadTrouble>,
     /// What went wrong with the last transfer.
@@ -153,6 +155,11 @@ pub struct Mirror {
 impl Mirror {
     pub fn status(&self) -> &Status {
         &self.status
+    }
+
+    /// Whether the last session did not start because the user may not open the device.
+    pub fn needs_access(&self) -> bool {
+        self.needs_access
     }
 
     /// The name of the device.
@@ -264,6 +271,7 @@ impl Mirror {
     ) {
         self.status = Status::Connecting;
         self.access = Access::default();
+        self.needs_access = false;
         self.trouble.write = None;
         self.trouble.backup = None;
         self.pad_trouble = None;
@@ -309,6 +317,7 @@ impl Mirror {
             Update::WriteFailed(why) => self.trouble.write = Some(why),
             Update::Storage(done) => self.stored(done),
             Update::Ended(why) => {
+                self.needs_access = matches!(why, Error::Open(OpenError::NoAccess(_)));
                 self.fail(why.to_string());
                 self.news.push(News::Ended);
                 // The drive is closed when there can be no more jobs.
