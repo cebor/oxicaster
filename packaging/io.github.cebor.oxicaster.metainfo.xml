@@ -55,6 +55,12 @@
     <display_length compare="ge">960</display_length>
   </requires>
   <releases>
+    <release version="0.3.2" date="2027-01-02">
+      <url>https://github.com/cebor/oxicaster/releases/tag/v0.3.2</url>
+      <description>
+        <p>The AppImage updates itself from the title bar, and the app can set up the access to the device. The deb and the Flatpak are gone.</p>
+      </description>
+    </release>
     <release version="0.3.1" date="2027-01-02">
       <url>https://github.com/cebor/oxicaster/releases/tag/v0.3.1</url>
       <description>
